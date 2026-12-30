@@ -370,6 +370,7 @@ static bool bgMeshDirty = true;
 
 // Sidebar / top-bar auto-reveal overlay when collapsed.
 static bool autoRevealing = false;
+static bool topEdgeHover = false;
 static bool autoRevealTimerArmed = false;
 
 // Drag-and-drop tab reordering state.
@@ -674,8 +675,8 @@ static RectF cardRect() {
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
-    else if (chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
-        top = std::max(pad, 14.f); // Give the top edge a draggable strip above the page while the sidebar is open.
+    else if (topEdgeHover && chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
+        top = std::max(pad, 14.f); // Expand the top drag strip only while hovering near it.
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
     float bot = pad;

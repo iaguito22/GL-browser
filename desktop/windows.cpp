@@ -1605,7 +1605,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
         if (w == TIMER_AUTOREVEAL_HIDE) {
             autoRevealTimerArmed = false;
-            if (!sidebar && autoRevealing && !popoverOpen() && !overChromeStrip()) {
+            if (topEdgeHover) {
+            topEdgeHover = false;
+            layoutPanelOnly();
+            redraw();
+        }
+        if (!sidebar && autoRevealing && !popoverOpen() && !overChromeStrip()) {
                 autoRevealing = false;
                 layout();
             }
@@ -1675,6 +1680,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             updateDragTarget(mx / dpi, my / dpi);
             redraw();
             return 0;
+        }
+        // Expand the top drag strip only while hovering near the top edge with the sidebar open.
+        if (!mode && chromeShown() && !isHorizontal() && (!IsZoomed(h) && !IsWindowArranged(h))) {
+            bool want = my <= px(topEdgeHover ? 16.f : 10.f);
+            if (want != topEdgeHover) {
+                topEdgeHover = want;
+                layoutPanelOnly();
+                redraw();
+            }
+        } else if (topEdgeHover) {
+            topEdgeHover = false;
+            layoutPanelOnly();
+            redraw();
         }
         // Reveal a hidden sidebar or top bar at the window edge.
         if (!mode && !sidebar && settingsState.sidebarAutoReveal) {
