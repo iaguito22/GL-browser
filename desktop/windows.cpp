@@ -461,6 +461,8 @@ static void tickAnim() {
         anyDirty |= !tabPillSpring.settled();
         spring(tabPillSpring);
     }
+    anyDirty |= !hTabStartSpring.settled();
+    spring(hTabStartSpring);
     for (auto &ws : hTabWidthSprings) {
         anyDirty |= !ws.settled();
         spring(ws);
@@ -1026,6 +1028,9 @@ static void click(int a, int i) {
         break;
     case ACT_SET_REDUCED:
         toggleSetting(&SettingsState::reducedMotion);
+        break;
+    case ACT_SET_TAB_DOCK:
+        toggleSetting(&SettingsState::tabDock);
         break;
     case ACT_SET_COMPACT_FLOAT:
         toggleSetting(&SettingsState::compactFloatUrl);

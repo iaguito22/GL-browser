@@ -36,6 +36,8 @@ static int controlState(int action, int i) {
         return s.sidebarAutoReveal;
     case ACT_SET_COMPACT_FLOAT:
         return s.compactFloatUrl;
+    case ACT_SET_TAB_DOCK:
+        return s.tabDock;
     case ACT_SET_REDUCED:
         return s.reducedMotion;
     case ACT_SET_COSMETIC:

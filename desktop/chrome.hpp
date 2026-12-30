@@ -1348,7 +1348,8 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
                         focusX = mxDip;
                     }
         }
-        const bool open = nowSec() < openUntil;
+        const bool dock = settingsState.tabDock;
+        const bool open = dock && nowSec() < openUntil;
         if (open && !barHover)
             SetTimer(win, TIMER_REPAINT, UINT((openUntil - nowSec()) * 1000.0) + 20u, nullptr);
         if (!open) {
@@ -1370,21 +1371,19 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
         }
 
         const float activeW = (n == 1) ? std::min(availW, 320.f) : std::clamp(availW * 0.3f, 168.f, 260.f);
-        // Only the tab under the pointer and the one after it open. Nothing to the left of the pointer
-        // changes width, and all open tabs are equally wide, so the tab being aimed at stays under it.
+        // The tab under the pointer and one on each side open. The strip is centred and anchored on that
+        // tab's resting centre, so it grows both ways and the tab being aimed at stays put.
         const bool pick = open && focus >= 0 && focus < n;
-        const auto opens = [&](int i) { return pick && i != selected && (i == focus || i == focus + 1); };
-        const int wide = int(opens(focus)) + int(opens(focus + 1));
-        const float rest = (availW - totalGap - activeW - float(wide) * 170.f) / float(std::max(1, n - 1 - wide));
+        const auto opens = [&](int i) { return pick && i >= 0 && i < n && i != selected && std::abs(i - focus) <= 1; };
+        const float restTotal = activeW + float(n - 1) * kIconW + totalGap;
+        const float openW = std::clamp(kIconW + (availW - restTotal) / 3.f, 96.f, 150.f);
         vector<float> tgtW(size_t(n), kIconW);
         float sumTgt = 0.f;
         for (int i = 0; i < n; i++) {
             if (i == selected)
                 tgtW[size_t(i)] = activeW;
             else if (opens(i))
-                tgtW[size_t(i)] = 170.f;
-            else if (pick)
-                tgtW[size_t(i)] = std::clamp(rest, 24.f, kIconW);
+                tgtW[size_t(i)] = openW;
             sumTgt += tgtW[size_t(i)];
         }
         float maxSum = std::max(float(n) * 24.f, availW - totalGap);
@@ -1404,11 +1403,29 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
                 anyNeedKick = true;
             }
         }
+        // Where the strip starts. It moves on a spring like the widths, so the anchored tab holds still.
+        float startX = x;
+        if (dock) {
+            startX = x + (availW - restTotal) * 0.5f;
+            if (pick)
+                startX -= (opens(focus - 1) ? openW - kIconW : 0.f) +
+                          (opens(focus) ? (openW - kIconW) * 0.5f : 0.f);
+            float total = totalGap;
+            for (float w : tgtW)
+                total += w;
+            startX = std::max(x, std::min(startX, stripRight - total));
+        }
+        if (!effectiveAnim() || !dock || hTabStartSpring.target <= 0.f) {
+            hTabStartSpring = Spring{startX, 0.f, startX, 460.f, 38.f, 0.35f};
+        } else if (std::abs(hTabStartSpring.target - startX) > 0.5f) {
+            hTabStartSpring.target = startX;
+            anyNeedKick = true;
+        }
         if (anyNeedKick)
             kickAnim();
 
         lastHTabSlots.clear(); // kept until here: the pointer is matched against the last frame
-        float tx = x;
+        float tx = dock ? std::max(x, hTabStartSpring.pos) : x;
         float activeTargetX = -1.f, activeTargetW = 0.f;
         for (int i = 0; i < n; i++) {
             float tw = std::max(24.f, hTabWidthSprings[size_t(i)].pos);

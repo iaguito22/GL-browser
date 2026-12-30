@@ -246,6 +246,7 @@ struct SettingsState {
     bool compactTabs = false;
     bool reducedMotion = false;
     bool compactFloatUrl = false;
+    bool tabDock = true; // horizontal tabs: centred, opening around the pointer
     int tabLayout = 0; // 0 = Left Sidebar, 1 = Right Sidebar, 2 = Single-Row Horizontal
     vector<wstring> allowlist;
     vector<DomainZoom> zooms;
@@ -288,6 +289,7 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"compact_tabs", &SettingsState::compactTabs},
     {"reduced_motion", &SettingsState::reducedMotion},
     {"compact_float_url", &SettingsState::compactFloatUrl},
+    {"tab_dock", &SettingsState::tabDock},
 };
 struct Event {
     U code = 0, index = 0, owner = 0, y = UINT64_MAX;
@@ -417,6 +419,7 @@ static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
 static Spring popSpring{0.f, 0.f, 0.f, 620.f, 44.f, 0.004f};
 static vector<Spring> hTabWidthSprings;
 static vector<float> hTabPrevCenters;
+static Spring hTabStartSpring;
 static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
 static int lastTabLayoutMode = 0;

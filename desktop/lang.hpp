@@ -86,6 +86,8 @@ static const wchar_t *T(const wchar_t *en) {
         {L"Auto-reveal sidebar", L"Mostrar al acercar el ratón"},
         {L"Show it when the pointer touches the edge", L"La barra oculta aparece al tocar el borde"},
         {L"Floating URL pill", L"Dirección flotante"},
+        {L"Dock-style top tabs", L"Pestañas superiores tipo Dock"},
+        {L"Centred, and they open under the pointer", L"Centradas, y se abren bajo el puntero"},
         {L"Show the address while the sidebar is hidden", L"Se ve la dirección con la barra oculta"},
         {L"Reduced motion", L"Menos movimiento"},
         {L"Turn off animations", L"Quita las animaciones"},

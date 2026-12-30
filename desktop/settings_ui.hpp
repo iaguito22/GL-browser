@@ -26,6 +26,7 @@ constexpr int ACT_SET_IMPORT = 212;
 constexpr int ACT_SET_LAN_TOGGLE = 213;
 constexpr int ACT_SET_LAN_COPY = 214;
 constexpr int ACT_SET_COMPACT_FLOAT = 215;
+constexpr int ACT_SET_TAB_DOCK = 260;
 constexpr int ACT_SET_NIGHT_SHADE = 216;
 constexpr int ACT_SET_SPACE_ICON = 217;
 constexpr int ACT_SET_TAB_LAYOUT = 218;
@@ -842,6 +843,8 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
                       settingsState.sidebarAutoReveal, ACT_SET_AUTOREVEAL);
         drawRowToggle(T(L"Floating URL pill"), T(L"Show the address while the sidebar is hidden"),
                       settingsState.compactFloatUrl, ACT_SET_COMPACT_FLOAT);
+        drawRowToggle(T(L"Dock-style top tabs"), T(L"Centred, and they open under the pointer"),
+                      settingsState.tabDock, ACT_SET_TAB_DOCK);
         drawRowToggle(T(L"Reduced motion"), T(L"Turn off animations"),
                       settingsState.reducedMotion, ACT_SET_REDUCED, false);
         endGroup();

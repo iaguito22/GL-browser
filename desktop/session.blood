@@ -80,6 +80,7 @@ pub struct Settings {
     search_engine: u64 = 0
     compact_tabs: bool = false
     compact_float_url: bool = false
+    tab_dock: bool = true
     tab_layout: u64 = 0
     show_favorites_newtab: bool = false
     reduced_motion: bool = false
@@ -441,6 +442,7 @@ pub fn reset_appearance(mut st: Settings) {
     st.corner_radius = 10
     st.compact_tabs = false
     st.compact_float_url = false
+    st.tab_dock = true
     st.tab_layout = 0
     st.reduced_motion = false
 }
@@ -588,6 +590,10 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let b = parse_bool_val(v) ?? return false
             s.settings.compact_float_url = b
         },
+        "tab_dock" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.tab_dock = b
+        },
         "tab_layout" => {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.tab_layout = std.num.clamp(n, 0u64, 2u64)
@@ -630,6 +636,7 @@ priv struct SettingsPatch {
     search_engine: Option<u64> = .None
     compact_tabs: Option<bool> = .None
     compact_float_url: Option<bool> = .None
+    tab_dock: Option<bool> = .None
     tab_layout: Option<u64> = .None
     show_favorites_newtab: Option<bool> = .None
     reduced_motion: Option<bool> = .None
@@ -702,6 +709,7 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.search_engine is .Some(v) { s.settings.search_engine = v }
     if patch.compact_tabs is .Some(v) { s.settings.compact_tabs = v }
     if patch.compact_float_url is .Some(v) { s.settings.compact_float_url = v }
+    if patch.tab_dock is .Some(v) { s.settings.tab_dock = v }
     if patch.tab_layout is .Some(v) { s.settings.tab_layout = v }
     if patch.show_favorites_newtab is .Some(v) { s.settings.show_favorites_newtab = v }
     if patch.reduced_motion is .Some(v) { s.settings.reduced_motion = v }
