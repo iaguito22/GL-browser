@@ -1407,6 +1407,11 @@ static bool overChromeStrip() {
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_NCACTIVATE:
+        // Update activation state without letting DefWindowProc paint the classic dark caption bar over acrylic.
+        return DefWindowProcW(h, m, w, -1);
+    case WM_NCPAINT:
+        return 0;
     case WM_NCCALCSIZE:
         if (w && IsZoomed(h)) {
             MONITORINFO info = {};
