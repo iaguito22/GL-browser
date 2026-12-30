@@ -1384,6 +1384,8 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
                 tgtW[size_t(i)] = activeW;
             else if (opens(i))
                 tgtW[size_t(i)] = openW;
+            else if (!dock) // plain tabs stay wide, and narrow only once the strip is full
+                tgtW[size_t(i)] = std::clamp((availW - totalGap - activeW) / float(n - 1), kIconW, 180.f);
             sumTgt += tgtW[size_t(i)];
         }
         float maxSum = std::max(float(n) * 24.f, availW - totalGap);
