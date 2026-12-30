@@ -300,6 +300,17 @@ static LRESULT CALLBACK splitCloseProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND:
     case WM_NCPAINT:
         return m == WM_ERASEBKGND ? 1 : 0;
+    case WM_NCACTIVATE:
+        // Prevent DefWindowProc from painting native caption text over custom DComp chrome.
+        return TRUE;
+    case WM_SETTEXT: {
+        // Keep taskbar/GetWindowTextW updated without DefWindowProc painting classic caption text.
+        LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
+        SetWindowLongPtrW(h, GWL_STYLE, st & ~WS_VISIBLE);
+        LRESULT res = DefWindowProcW(h, m, w, l);
+        SetWindowLongPtrW(h, GWL_STYLE, st);
+        return res;
+    }
     case WM_MOUSEMOVE: {
         if (!splitCloseHover) {
             splitCloseHover = true;
@@ -755,9 +766,11 @@ static void tickAnim() {
     }
 
     float ease = 1.f - expf(-16.f * dt);
-    float trafX0 = isHorizontal() ? 8.f : (ox + 8.f);
+    float trafX0 = isHorizontal()     ? (width - 78.f)
+                   : isRightSidebar() ? (ox + side - 76.f)
+                                      : (ox + 8.f);
     float trafY0 = isHorizontal() ? 6.f : 12.f;
-    bool tTarget = !mode && RectF{trafX0, trafY0, 64.f, 28.f}.Contains(mx / dpi, my / dpi);
+    bool tTarget = !mode && RectF{trafX0, trafY0, 76.f, 28.f}.Contains(mx / dpi, my / dpi);
     float tGoal = tTarget ? 1.f : 0.f;
     if (std::abs(trafficHover - tGoal) > 0.008f) {
         trafficHover += (tGoal - trafficHover) * ease;
@@ -1730,6 +1743,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND:
     case WM_NCPAINT:
         return m == WM_ERASEBKGND ? 1 : 0;
+    case WM_NCACTIVATE:
+        // Prevent DefWindowProc from painting native caption text over custom DComp chrome.
+        return TRUE;
+    case WM_SETTEXT: {
+        // Keep taskbar/GetWindowTextW updated without DefWindowProc painting classic caption text.
+        LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
+        SetWindowLongPtrW(h, GWL_STYLE, st & ~WS_VISIBLE);
+        LRESULT res = DefWindowProcW(h, m, w, l);
+        SetWindowLongPtrW(h, GWL_STYLE, st);
+        return res;
+    }
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_SETTINGCHANGE:
         updateAnimPref();

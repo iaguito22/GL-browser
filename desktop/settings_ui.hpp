@@ -256,11 +256,11 @@ static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin, float alpha)
     RectF miniCard{};
 
     if (settingsState.tabLayout == 2) {
-        // Single-row horizontal bar with compact Dock-collapsed icons + expanded active tab.
-        dot(ctx, mx0 + 8.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
-        dot(ctx, mx0 + 13.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
-        dot(ctx, mx0 + 18.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
-        RectF actPill{mx0 + 30.f, my0 + 3.5f, 76.f, 10.f};
+        // Single-row horizontal bar with compact Dock-collapsed icons + window controls on right.
+        dot(ctx, mx0 + mw - 18.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        dot(ctx, mx0 + mw - 13.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        dot(ctx, mx0 + mw - 8.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        RectF actPill{mx0 + 12.f, my0 + 3.5f, 76.f, 10.f};
         if (tStyle == 1) {
             box(ctx, actPill, 3.f, scaleAlpha(0x0fffffff, alpha));
             box(ctx, {actPill.X + 6.f, actPill.GetBottom() - 1.5f, actPill.Width - 12.f, 1.5f}, 0.75f,
@@ -272,15 +272,21 @@ static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin, float alpha)
         }
         box(ctx, {actPill.X + 8.f, actPill.Y + 3.5f, 52.f, 3.f}, 1.5f, scaleAlpha(0xccffffff, alpha));
         for (int i = 0; i < 4; i++)
-            box(ctx, {mx0 + 111.f + float(i) * 14.f, my0 + 3.5f, 10.f, 10.f}, 3.f, scaleAlpha(0x20ffffff, alpha));
+            box(ctx, {mx0 + 93.f + float(i) * 14.f, my0 + 3.5f, 10.f, 10.f}, 3.f, scaleAlpha(0x20ffffff, alpha));
         miniCard = {mx0 + miniPad, my0 + 17.f + miniPad * 0.4f, mw - miniPad * 2.f,
                     mh - 17.f - miniPad * 1.4f};
     } else {
         bool isRight = settingsState.tabLayout == 1;
         float sx0 = isRight ? (mx0 + mw - miniSideW) : mx0;
-        dot(ctx, sx0 + 8.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
-        dot(ctx, sx0 + 13.5f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
-        dot(ctx, sx0 + 19.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        if (isRight) {
+            dot(ctx, sx0 + miniSideW - 19.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+            dot(ctx, sx0 + miniSideW - 13.5f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+            dot(ctx, sx0 + miniSideW - 8.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        } else {
+            dot(ctx, sx0 + 8.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+            dot(ctx, sx0 + 13.5f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+            dot(ctx, sx0 + 19.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        }
         box(ctx, {sx0 + 6.f, my0 + 15.f, miniSideW - 12.f, 9.f}, 3.f, scaleAlpha(0x24000000, alpha));
         float ty = my0 + 29.f;
         if (settingsState.favLayout == 0) {

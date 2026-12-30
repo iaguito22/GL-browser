@@ -913,20 +913,32 @@ static void drawDownloadsGlyph(ID2D1DeviceContext *ctx, float dx, float fy, DWOR
     glyph(ctx, L"\uE896", dx, fy, 13.5f, prog >= 0.f ? accCol : 0xffdedde5);
 }
 
-static void drawTrafficDots(ID2D1DeviceContext *ctx, float x0, float yCenter) {
-    RectF trafficZone{x0 - 12.f, yCenter - 14.f, 64.f, 28.f};
+static void drawTrafficDots(ID2D1DeviceContext *ctx, float x0, float yCenter, bool rightCorner = false) {
+    // Left sidebar: Close · Maximize · Minimize (left -> right).
+    // Right sidebar & Horizontal 1-row: Minimize · Maximize · Close (flush to top-right corner).
+    const int acts[3] = {rightCorner ? 51 : 50, 52, rightCorner ? 50 : 51};
+    const bool zoomed = win && IsZoomed(win);
+    const wchar_t *glyphs[3] = {
+        rightCorner ? L"\uE921" : L"\uE8BB",
+        zoomed ? L"\uE923" : L"\uE922",
+        rightCorner ? L"\uE8BB" : L"\uE921",
+    };
+    RectF trafficZone{x0 - 12.f, yCenter - 14.f, 74.f, 28.f};
     bool tHot = over(trafficZone);
-    static const DWORD tColors[3] = {0xffff5f57, 0xffffbd2e, 0xff28c840};
     for (int i = 0; i < 3; i++) {
-        float x = x0 + 20.f * float(i);
-        RectF r{x - 9.f, yCenter - 12.f, 18.f, 24.f};
-        hit(r, 50 + i);
-        DWORD col = lerpColor(0x28ffffff, tColors[i], trafficHover);
-        dot(ctx, x, yCenter, 5.8f, col);
-        ring(ctx, x, yCenter, 5.8f, lerpColor(0x14ffffff, 0x22000000, trafficHover), 0.8f);
-        if (tHot && trafficHover > 0.25f)
-            label(ctx, i == 0 ? L"×" : i == 1 ? L"−" : L"+", r, 10.5f, scaleAlpha(0xd8201218, trafficHover),
-                  true, true);
+        float x = x0 + 23.f * float(i);
+        RectF r{x - 10.f, yCenter - 12.f, 20.f, 24.f};
+        bool btnHot = over(r);
+        hit(r, acts[i]);
+        bool isClose = (acts[i] == 50);
+        DWORD restFill = lerpColor(0x1effffff, 0x28ffffff, trafficHover);
+        DWORD hoverFill = isClose ? 0xd9e04f47 : 0x38ffffff;
+        DWORD fill = btnHot ? hoverFill : restFill;
+        dot(ctx, x, yCenter, 8.f, fill);
+        DWORD iconCol = btnHot ? 0xffffffff
+                        : tHot ? 0xebffffff
+                               : lerpColor(0x9ce2e0ea, 0xd8f5f5f7, trafficHover);
+        glyph(ctx, glyphs[i], x, yCenter, 7.2f, iconCol);
     }
 }
 
@@ -942,12 +954,21 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     float rowH = compact ? 30.f : (airy ? 42.f : 37.f);
     float rowPitch = compact ? 33.f : (airy ? 46.f : 41.f);
 
-    // Traffic lights + Navigation controls (exact smoke.py coords in Left mode: back 140, fwd 172, reload 206).
-    drawTrafficDots(ctx, ox + 20.f, 26.f);
-    button(ctx, ox + 96.f, 26.f, L"\uE700", 12);
-    button(ctx, ox + 140.f, 26.f, L"\uE72B", 53, canBack);
-    button(ctx, ox + 172.f, 26.f, L"\uE72A", 54, canForward);
-    button(ctx, ox + 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
+    // Window controls: Left sidebar = Close · Max · Min (left edge);
+    // Right sidebar = Min · Max · Close (flush to top-right window corner).
+    if (isRightSidebar()) {
+        button(ctx, ox + 24.f, 26.f, L"\uE700", 12);
+        button(ctx, ox + 58.f, 26.f, L"\uE72B", 53, canBack);
+        button(ctx, ox + 88.f, 26.f, L"\uE72A", 54, canForward);
+        button(ctx, ox + 118.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
+        drawTrafficDots(ctx, ox + curSideW - 64.f, 26.f, true);
+    } else {
+        drawTrafficDots(ctx, ox + 20.f, 26.f, false);
+        button(ctx, ox + 100.f, 26.f, L"\uE700", 12);
+        button(ctx, ox + 140.f, 26.f, L"\uE72B", 53, canBack);
+        button(ctx, ox + 172.f, 26.f, L"\uE72A", 54, canForward);
+        button(ctx, ox + 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
+    }
 
     // Ultra-clean borderless recessed URL pill (zero heavy border when inactive!).
     RectF bar{ox + 10.f, 49.f, std::max(40.f, curSideW - 20.f), 38.f};
@@ -1312,21 +1333,20 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     float cy = barH * 0.5f;
 
-    // Left cluster: Traffic dots + Navigation + naked Space Icon.
-    drawTrafficDots(ctx, 20.f, cy);
-    button(ctx, 88.f, cy, L"\uE72B", 53, canBack);
-    button(ctx, 114.f, cy, L"\uE72A", 54, canForward);
-    button(ctx, 140.f, cy, loading ? L"\uE711" : L"\uE72C", 22, current());
+    // Left cluster: Navigation + naked Space Icon (window buttons sit on the far right!).
+    button(ctx, 20.f, cy, L"\uE72B", 53, canBack);
+    button(ctx, 46.f, cy, L"\uE72A", 54, canForward);
+    button(ctx, 72.f, cy, loading ? L"\uE711" : L"\uE72C", 22, current());
 
-    RectF spBtn{158.f, cy - 13.f, 26.f, 26.f};
+    RectF spBtn{90.f, cy - 13.f, 26.f, 26.f};
     hit(spBtn, ACT_SPACE_CTX, space);
     if (over(spBtn))
         box(ctx, spBtn, 7.f, 0x16ffffff);
-    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), 171.f, cy, 13.f, accCol);
+    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), 103.f, cy, 13.f, accCol);
 
-    float x = 190.f;
-    // Right cluster reserved width: [🛡] [↓] [⚙]
-    float rightStart = width - 102.f;
+    float x = 122.f;
+    // Right cluster reserved width: [🛡] [↓] [⚙] │ [Min] [Max] [Close]
+    float rightStart = width - 178.f;
 
     // Compact borderless Favorites icons before the hairline divider (only if they fit comfortably!).
     int maxFavsFit = int((rightStart - x - 340.f) / 28.f);
@@ -1526,7 +1546,9 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             dot(ctx, sx + 8.f, cy - 8.f, 2.8f, accCol);
     }
     drawDownloadsGlyph(ctx, rightStart + 46.f, cy, accCol);
-    button(ctx, rightStart + 78.f, cy, L"\uE713", ACT_OPEN_SETTINGS);
+    button(ctx, rightStart + 76.f, cy, L"\uE713", ACT_OPEN_SETTINGS);
+    line(ctx, width - 84.f, cy - 9.f, width - 84.f, cy + 9.f, 0x1cffffff);
+    drawTrafficDots(ctx, width - 66.f, cy, true);
 
     ctx->PopAxisAlignedClip();
 }
