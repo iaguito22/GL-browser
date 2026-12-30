@@ -1,7 +1,13 @@
 #pragma once
-#include <cstdlib>
+#include <algorithm>
 #include <cwchar>
+#include <iterator>
 #include <windows.h>
+
+struct Translation {
+    const wchar_t *en, *es;
+    bool operator<(const Translation &o) const { return wcscmp(en, o.en) < 0; }
+};
 
 // Settings follows the Windows display language: Spanish, otherwise the English written in the code.
 // GL_LANG=en or es overrides it.
@@ -14,12 +20,10 @@ static const wchar_t *T(const wchar_t *en) {
     }();
     if (!spanish)
         return en;
-    static const wchar_t *const table[][2] = {
-        {L"Aurora", L"Aurora"},
+    static Translation table[] = {
         {L"Sunset", L"Atardecer"},
         {L"Nordic", L"Nórdico"},
         {L"Ember", L"Brasa"},
-        {L"Sakura", L"Sakura"},
         {L"Forest", L"Bosque"},
         {L"Midnight", L"Medianoche"},
         {L"Clear", L"Cristal"},
@@ -100,11 +104,8 @@ static const wchar_t *T(const wchar_t *en) {
         {L"Hide ad gaps", L"Ocultar huecos"},
         {L"Remove the empty boxes that blocked ads leave", L"Quita las cajas vacías de los anuncios"},
         {L"Night Shade", L"Modo noche"},
-        {L"Dark colors on this site", L"Colores oscuros en esta web"},
-        {L"Open a page to turn it on for that site", L"Abre una página para activarlo en esa web"},
         {L"Sites where ads are allowed", L"Webs con anuncios permitidos"},
         {L"Remove ", L"Quitar "},
-        {L"+ Allow ", L"+ Permitir "},
         {L"None. Blocking is on everywhere.", L"Ninguna. Se bloquea en todas."},
         {L"Put a page in the background to sleep after", L"Dormir una página en segundo plano tras"},
         {L"Manual only", L"Solo a mano"},
@@ -161,15 +162,14 @@ static const wchar_t *T(const wchar_t *en) {
         {L"Close color picker", L"Cerrar selector"},
         {L"Space icon ", L"Icono del Space "},
         {L"Space accent ", L"Color del Space "},
-        {L"Remove current site from allowlist", L"Quitar esta web de la lista"},
-        {L"Allow current site", L"Permitir esta web"},
         {L"Export JSON", L"Exportar JSON"},
         {L"Import JSON", L"Importar JSON"},
         {L"Copy sync address", L"Copiar dirección"},
         {L"Ctrl + ,  ·  Appearance, privacy, performance, sync", L"Ctrl + ,  ·  Apariencia, privacidad, rendimiento, sync"},
     };
-    for (const auto &pair : table)
-        if (wcscmp(en, pair[0]) == 0)
-            return pair[1];
-    return en;
+    // Settings looks up every label on every frame, so the table is sorted once and searched by halves.
+    static const bool sorted = (std::sort(std::begin(table), std::end(table)), true);
+    (void)sorted;
+    const Translation *found = std::lower_bound(std::begin(table), std::end(table), Translation{en, nullptr});
+    return found != std::end(table) && wcscmp(found->en, en) == 0 ? found->es : en;
 }

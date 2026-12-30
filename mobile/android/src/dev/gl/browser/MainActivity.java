@@ -6,7 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.util.AtomicFile;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -14,11 +14,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.util.AtomicFile;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
@@ -83,6 +85,7 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         GLCore.ensureLoaded();
         state = loadState();
+        GLCore.setAdblockLevel(state.blocking ? state.adblockLevel : 0);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         state.showHistoryOnNewTab = prefs.getBoolean(KEY_NTP_HISTORY, true);
@@ -121,7 +124,6 @@ public final class MainActivity extends Activity {
         bottomScrim = new View(this);
         bottomScrim.setClickable(false);
         bottomScrim.setFocusable(false);
-        bottomScrim.setAlpha(1f);
         FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 108), Gravity.BOTTOM);
         root.addView(bottomScrim, scrimLp);
@@ -489,11 +491,11 @@ public final class MainActivity extends Activity {
         return null;
     }
 
-    @SuppressWarnings("deprecation")
     /** A short screen cannot spare the status bar: it is hidden in landscape, a swipe brings it back. */
+    @SuppressWarnings("deprecation")
     private void fitStatusBar() {
         boolean landscape = getResources().getConfiguration().orientation
-                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+                == Configuration.ORIENTATION_LANDSCAPE;
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController ctrl = getWindow().getInsetsController();
             if (ctrl == null) return;
@@ -501,14 +503,14 @@ public final class MainActivity extends Activity {
             if (landscape) ctrl.hide(WindowInsets.Type.statusBars());
             else ctrl.show(WindowInsets.Type.statusBars());
         } else if (landscape) {
-            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         } else {
-            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         }
     }
 
     @Override
-    public void onConfigurationChanged(android.content.res.Configuration config) {
+    public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         fitStatusBar();
     }
@@ -519,6 +521,7 @@ public final class MainActivity extends Activity {
         if (hasFocus) fitStatusBar();
     }
 
+    @SuppressWarnings("deprecation")
     private void setupEdgeToEdge() {
         Window w = getWindow();
         w.setStatusBarColor(ThemePalette.DARK_BG);
@@ -544,10 +547,6 @@ public final class MainActivity extends Activity {
     // Set for a page whose bottom controls cannot be lifted; kept until another page loads.
     private boolean pageNeedsBottomSpace;
     private String bottomSpaceUrl = "";
-
-    private boolean reservesBottomSpace() {
-        return pageNeedsBottomSpace;
-    }
 
     private void fitPageControls() {
         String url = engine.getCurrentUrl();
@@ -632,7 +631,7 @@ public final class MainActivity extends Activity {
         }
 
         if (bottomScrim != null) {
-            float targetScrimAlpha = (reservesBottomSpace() || bottomBar.isBarHidden() || keyboardOpen) ? 0f : 1f;
+            float targetScrimAlpha = (pageNeedsBottomSpace || bottomBar.isBarHidden() || keyboardOpen) ? 0f : 1f;
             bottomScrim.animate().cancel();
             bottomScrim.setAlpha(targetScrimAlpha);
         }
@@ -935,7 +934,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onHideProgress(float hiddenFraction) {
             if (navBarFill == null) return;
-            if (reservesBottomSpace() && !barHiddenForIme) {
+            if (pageNeedsBottomSpace && !barHiddenForIme) {
                 float extra = Math.max(0f, getBarClearancePx() - sysBottomInset);
                 int h = navBarFill.getLayoutParams().height;
                 if (h > sysBottomInset) {

@@ -3,10 +3,12 @@ package dev.gl.browser;
 import android.graphics.Bitmap;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -214,7 +216,7 @@ public final class BrowserState {
             s.zoomDefault = root.optInt("zoom", 100);
             JSONObject zooms = root.optJSONObject("zooms");
             if (zooms != null) {
-                for (java.util.Iterator<String> it = zooms.keys(); it.hasNext(); ) {
+                for (Iterator<String> it = zooms.keys(); it.hasNext(); ) {
                     String host = it.next();
                     s.domainZooms.put(host, zooms.getInt(host));
                 }
@@ -231,13 +233,13 @@ public final class BrowserState {
         }
     }
 
-    private static JSONArray pagesToJson(List<Page> pages) throws org.json.JSONException {
+    private static JSONArray pagesToJson(List<Page> pages) throws JSONException {
         JSONArray out = new JSONArray();
         for (Page p : pages) out.put(new JSONObject().put("url", p.url).put("title", p.title));
         return out;
     }
 
-    private static void pagesFromJson(JSONArray in, List<Page> out) throws org.json.JSONException {
+    private static void pagesFromJson(JSONArray in, List<Page> out) throws JSONException {
         if (in == null) return;
         for (int i = 0; i < in.length(); i++) {
             JSONObject p = in.getJSONObject(i);

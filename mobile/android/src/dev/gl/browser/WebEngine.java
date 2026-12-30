@@ -27,6 +27,7 @@ import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.net.URISyntaxException;
+import java.util.function.Consumer;
 
 /**
  * Single-WebView Pool Engine for extreme minimal RAM usage:
@@ -515,12 +516,17 @@ public final class WebEngine {
     /**
      * The bottom bar floats over the page. Fixed and sticky controls that would sit under it are moved
      * up by the covered fraction of the view. Reports true for an app-like page that cannot scroll and
-     * has other controls there, which only a shorter view can uncover.
+     * has other controls there, which only a shorter view can uncover. Called after every scroll, so it
+     * leaves controls that are already in place alone: moving them again would replay their transitions.
      */
-    public void liftBottomControls(float covered, java.util.function.Consumer<Boolean> needsSpace) {
+    public void liftBottomControls(float covered, Consumer<Boolean> needsSpace) {
         if (BrowserState.START_URL.equals(currentUrl)) return;
-        String js = "(function(f){var W=innerWidth,H=innerHeight,N=Math.round(H*f);"
-                + "document.querySelectorAll('[data-gl-lift]').forEach(function(e){"
+        String js = "(function(f){var W=innerWidth,H=innerHeight,N=Math.round(H*f),"
+                + "old=[].slice.call(document.querySelectorAll('[data-gl-lift]'));"
+                + "if(N>0&&N===window.__glLift&&old.length&&old.every(function(e){"
+                + "return e.getClientRects().length&&e.style.transform.indexOf('translateY(-'+N+'px)')===0;}))return false;"
+                + "window.__glLift=N;"
+                + "old.forEach(function(e){"
                 + "e.style.transform=e.getAttribute('data-gl-lift');e.removeAttribute('data-gl-lift');});"
                 + "if(N<=0)return false;var lift=[],loose=false;"
                 + "[0.08,0.3,0.5,0.7,0.92].forEach(function(x){[4,N/2,N-4].forEach(function(y){"

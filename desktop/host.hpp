@@ -91,7 +91,6 @@ constexpr U FLAG_SPLIT = 64;
 
 // `mode` values. The others (10, 11, 19, 90, 92, 93) are flavours of the command bar.
 constexpr int MODE_ACTIONS = 90;
-constexpr int MODE_SETTINGS = 91;
 constexpr int MODE_HISTORY = 94;
 
 struct Spring {
@@ -418,7 +417,6 @@ static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
 static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
 static Spring popSpring{0.f, 0.f, 0.f, 620.f, 44.f, 0.004f};
 static vector<Spring> hTabWidthSprings;
-static vector<float> hTabPrevCenters;
 static Spring hTabStartSpring;
 static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
@@ -448,7 +446,7 @@ static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion
 
 // Values that ease towards a target, keyed by what they animate. One that is not asked for during a frame is
 // forgotten, so whatever appears later starts again at `from`.
-enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, ModalHeight, RowY, RowIn, RowHover };
+enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, RowY, RowIn, RowHover };
 struct Glide {
     U key;
     float pos, target;
@@ -663,17 +661,21 @@ static bool splitActive() {
 static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
 static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
 static bool settingsTabActive() { return current() && isSettingsUrl(tabs[selected].url); }
-static bool settingsOpen() { return mode == MODE_SETTINGS || (!mode && settingsTabActive()); }
+// The Settings page is on screen and takes the input.
+static bool settingsOpen() { return !mode && settingsTabActive(); }
 static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
 // The native EDIT that owns the keyboard, or null when no text field is on screen.
 static HWND activeField() {
     if (mode)
-        return mode == MODE_SETTINGS ? nullptr : edit;
+        return edit;
     return findOpen ? findEdit : nullptr;
 }
 static bool compactFloatPillVisible() {
     return isSidebarLayout() && settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode && !findOpen;
 }
+// Neither maximised nor snapped, so Windows rounds the corners.
+static bool windowFloating() { return !IsZoomed(win) && !IsWindowArranged(win); }
+static float cardRadius() { return chromeShown() ? activeCornerRadius() : windowFloating() ? 7.f : 0.f; }
 // Page area in DIPs, shared by the native panels and everything painted around them.
 static RectF cardRect() {
     float pad = activeCardPadding(), top = pad;
@@ -687,8 +689,7 @@ static RectF cardRect() {
         top = pad + (std::max(pad, TOP_GRAB) - pad) * topEdgeSpring.pos;
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
-    float bot = pad;
-    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - bot)};
+    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - pad)};
 }
 // Splits a page area into the primary and secondary panes.
 static void splitPanes(const RectF &card, RectF &a, RectF &b) {

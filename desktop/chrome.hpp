@@ -85,7 +85,7 @@ static RectF modal;
 static int modalVisualMode = 10;
 
 static RectF modalRect() {
-    return modalVisualMode == MODE_SETTINGS ? settingsRect : modalVisualMode == MODE_HISTORY ? historyRect : modal;
+    return modalVisualMode == MODE_HISTORY ? historyRect : modal;
 }
 // Glides the highlight to a row of the command bar or History.
 static void selectChoice(int i) {
@@ -169,12 +169,6 @@ static void filterHistory(const wstring &q) {
             filteredHistoryIndices.push_back(i);
 }
 static void suggestions() {
-    if (mode == MODE_SETTINGS) {
-        float mw = std::min(width - 56.f, 780.f), mh = settingsMaxHeight();
-        settingsRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
-        redraw();
-        return;
-    }
     auto q = fieldText(edit);
     if (mode == MODE_HISTORY) {
         float mw = std::min(width - 64.f, 580.f), mh = std::min(height - 80.f, 470.f);
@@ -353,26 +347,20 @@ static void palette(int kind) {
         modalSpring.target = 1.f;
     else
         modalSpring.snap(1.f);
-    if (kind == MODE_SETTINGS) {
-        settingsFit = settingsOffset = settingsScrollTarget = 0.f;
-        SetFocus(win);
-        ShowWindow(edit, SW_HIDE);
-    } else {
-        wstring initText;
-        if (kind == 11 && current())
-            initText = tabs[selected].url;
-        else if (kind == 19 && renameSpaceIdx >= 0 && renameSpaceIdx < int(spaces.size()))
-            initText = spaces[renameSpaceIdx].name;
-        else if (kind == 93)
-            for (auto &f : folders)
-                if (f.id == renameFolderId)
-                    initText = f.name;
-        historyOffset = historyScrollTarget = historyScrollBarAlpha = 0.f;
-        SetWindowTextW(edit, initText.c_str());
-        ShowWindow(edit, SW_SHOWNOACTIVATE);
-        SetFocus(edit);
-        SendMessageW(edit, EM_SETSEL, 0, -1);
-    }
+    wstring initText;
+    if (kind == 11 && current())
+        initText = tabs[selected].url;
+    else if (kind == 19 && renameSpaceIdx >= 0 && renameSpaceIdx < int(spaces.size()))
+        initText = spaces[renameSpaceIdx].name;
+    else if (kind == 93)
+        for (auto &f : folders)
+            if (f.id == renameFolderId)
+                initText = f.name;
+    historyOffset = historyScrollTarget = historyScrollBarAlpha = 0.f;
+    SetWindowTextW(edit, initText.c_str());
+    ShowWindow(edit, SW_SHOWNOACTIVATE);
+    SetFocus(edit);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
     suggestions();
     updateView();
     if (effectiveAnim())
@@ -1331,9 +1319,9 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
         constexpr float kGap = 4.f;
         constexpr float kIconW = 32.f;
         float totalGap = float(std::max(0, n - 1)) * kGap;
-        bool barHover = !mode && !contextOpen && mx >= 0 && my >= 0 && (my / dpi) <= barH + 8.f &&
-                        (mx / dpi) >= x - 16.f && (mx / dpi) <= stripRight + 24.f;
-        float mxDip = mx / dpi;
+        const float mxDip = mx / dpi;
+        bool barHover = !mode && !contextOpen && mx >= 0 && my >= 0 && my / dpi <= barH + 8.f &&
+                        mxDip >= x - 16.f && mxDip <= stripRight + 24.f;
         // A short grace period, so a small slip off the strip does not close them.
         static double openUntil = 0.0;
         static int focus = -1;
@@ -1357,20 +1345,16 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             focusX = -1.f;
         }
 
+        const float activeW = (n == 1) ? std::min(availW, 320.f) : std::clamp(availW * 0.3f, 168.f, 260.f);
         // Resize per-tab width springs cleanly when tab count changes.
         if (int(hTabWidthSprings.size()) != n) {
             hTabWidthSprings.resize(size_t(n));
-            hTabPrevCenters.resize(size_t(n), x + kIconW * 0.5f);
-            float seedX = x;
             for (int i = 0; i < n; i++) {
-                float w0 = (i == selected) ? std::clamp(availW * 0.34f, 168.f, 290.f) : kIconW;
+                float w0 = i == selected ? activeW : kIconW;
                 hTabWidthSprings[size_t(i)] = Spring{w0, 0.f, w0, 460.f, 38.f, 0.35f};
-                hTabPrevCenters[size_t(i)] = seedX + w0 * 0.5f;
-                seedX += w0 + kGap;
             }
         }
 
-        const float activeW = (n == 1) ? std::min(availW, 320.f) : std::clamp(availW * 0.3f, 168.f, 260.f);
         // The tab under the pointer and one on each side open. The strip is centred and anchored on that
         // tab's resting centre, so it grows both ways and the tab being aimed at stays put.
         const bool pick = open && focus >= 0 && focus < n;
@@ -1412,10 +1396,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             if (pick)
                 startX -= (opens(focus - 1) ? openW - kIconW : 0.f) +
                           (opens(focus) ? (openW - kIconW) * 0.5f : 0.f);
-            float total = totalGap;
-            for (float w : tgtW)
-                total += w;
-            startX = std::max(x, std::min(startX, stripRight - total));
+            startX = std::max(x, std::min(startX, stripRight - totalGap - std::min(sumTgt, maxSum)));
         }
         if (!effectiveAnim() || !dock || hTabStartSpring.target <= 0.f) {
             hTabStartSpring = Spring{startX, 0.f, startX, 460.f, 38.f, 0.35f};
@@ -1436,7 +1417,6 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             if (tw < 20.f)
                 break;
             lastHTabSlots.push_back({i, tx, tw});
-            hTabPrevCenters[size_t(i)] = tx + tw * 0.5f;
             if (i == selected) {
                 activeTargetX = tx;
                 activeTargetW = tw;
@@ -1596,15 +1576,9 @@ static void renderChromeOnce() {
     layoutPanelOnly();
     // The shadow uses its own render target, so it must be ready before BeginDraw.
     const bool wantModal = mode || modalSpring.pos > 0.004f;
-    if (wantModal && modalVisualMode == MODE_SETTINGS && settingsFit > 0.f)
-        settingsRect.Height = glide(Ease::ModalHeight, 0, std::min(settingsFit, settingsMaxHeight()));
     const RectF modalAt = modalRect();
-    // Settings changes height as it animates. Its shadow and blur keep the full size so nothing is reallocated.
-    RectF modalFull = modalAt;
-    if (modalVisualMode == MODE_SETTINGS)
-        modalFull.Height = settingsMaxHeight();
     if (wantModal && modalAt.Width > 0.f)
-        gpu.ensureModalShadow(int(std::round(modalFull.Width)), int(std::round(modalFull.Height)));
+        gpu.ensureModalShadow(int(std::round(modalAt.Width)), int(std::round(modalAt.Height)));
 
     if (!gpu.beginFrame())
         return;
@@ -1614,12 +1588,11 @@ static void renderChromeOnce() {
     drawWindowBackdrop(ctx, width, height);
 
     hits.clear();
-    if (mode != MODE_SETTINGS && !(!mode && settingsTabActive()))
-        controls.clear();
+    controls.clear();
     const RectF card = cardRect();
-    if (!mode && settingsTabActive()) {
-        settingsRect = cardRect();
-        drawSettingsModal(ctx);
+    if (settingsOpen()) {
+        settingsRect = card;
+        drawSettingsPage(ctx);
     } else if (!IsWindowVisible(panel)) {
         backdrop(ctx, card);
         if (!mode && !peekOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
@@ -1665,7 +1638,7 @@ static void renderChromeOnce() {
                 gpu.bakeBlurSlot(slot, r.X, r.Y, r.Width, r.Height, std::max(1.f, sigma));
             };
             if (wantModal && modalAt.Width > 0.f)
-                bake(0, modalFull, blurSigma);
+                bake(0, modalAt, blurSigma);
             if (wantShield || wantDl)
                 bake(1, wantShield ? shieldPopRect : dlPopRect, blurSigma);
             if (wantCtx)
@@ -1686,7 +1659,7 @@ static void renderChromeOnce() {
     if (!gpu.solid)
         return;
     // Window outline: always a crisp 1 px hairline while floating, plus the optional Edge sheen on top.
-    const bool floating = !IsZoomed(win) && !IsWindowArranged(win);
+    const bool floating = windowFloating();
     float rimA = activeRimAlpha();
     DWORD rimCol = rimA > 0.01f ? scaleAlpha(0x28ffffff, rimA) : 0;
     if (floating && (rimCol >> 24) < 0x44)
@@ -1704,9 +1677,7 @@ static void renderChromeOnce() {
         size_t below = hits.size();
         {
             Fade fade(ctx, modalAt, modalSpring.pos, 14.f);
-            if (modalVisualMode == MODE_SETTINGS)
-                drawSettingsModal(ctx);
-            else if (modalVisualMode == MODE_HISTORY)
+            if (modalVisualMode == MODE_HISTORY)
                 drawHistoryModal(ctx);
             else
                 drawCommandBar(ctx);

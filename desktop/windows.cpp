@@ -305,10 +305,10 @@ static void layoutPanelOnly() {
         return;
     static PaneState states[3];
     RectF a = cardRect(), b;
-    const bool windowRound = !IsZoomed(win) && !IsWindowArranged(win);
+    const bool windowRound = windowFloating();
     laidOutSplit = splitActive();
     const bool flush = chromeShown() && !laidOutSplit && activeCardPadding() <= 0.5f;
-    const float radius = chromeShown() ? activeCornerRadius() : (windowRound ? 7.f : 0.f);
+    const float radius = cardRadius();
     if (laidOutSplit) {
         splitPanes(cardRect(), a, b);
         splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
@@ -326,11 +326,12 @@ static void layoutPanelOnly() {
     }
 }
 
+static bool windowActive = false;
 static void watchEdges() {
-    // Watch for the pointer only while there is hidden chrome it can bring back.
+    // Watch for the pointer only in the active window, while there is hidden chrome it can bring back.
     static bool watching = false;
     // A maximised page can reach the top of the screen, so the drag strip there needs watching too.
-    const bool watch = (!sidebar && settingsState.sidebarAutoReveal) || (sidebar && !isHorizontal() && IsZoomed(win));
+    const bool watch = windowActive && (sidebar ? !isHorizontal() && IsZoomed(win) : settingsState.sidebarAutoReveal);
     if (watch != watching) {
         watching = watch;
         if (watch)
@@ -526,7 +527,7 @@ static void tickAnim() {
     tickScrollbarAlpha(scrollBarAlpha, scrollLastSec, isSidebarLayout() && !mode && limit > 0.f);
     tickScrollbarAlpha(historyScrollBarAlpha, historyScrollLastSec, mode == MODE_HISTORY && historyLimit > 0.f);
     tickScrollbarAlpha(settingsScrollBarAlpha, settingsScrollLastSec,
-                       (mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsLimit > 0.f);
+                       settingsOpen() && settingsLimit > 0.f);
 
     float twGoal = sbHot ? 5.f : 2.5f;
     if (std::abs(scrollThumbW - twGoal) > 0.05f) {
@@ -803,20 +804,11 @@ static void click(int a, int i) {
         if (i >= 0 && i <= 4)
             settingsCat = i;
         settingsCatSpring.snap(float(settingsCat));
-        {
-            int found = -1;
-            for (int k = 0; k < int(tabs.size()); k++) {
-                if (isSettingsUrl(tabs[k].url)) {
-                    found = k;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                enqueue(Event(1, found));
-            } else {
-                enqueue(Event(10, 0, L"gl://settings"));
-            }
-        }
+        if (auto it = std::find_if(tabs.begin(), tabs.end(), [](const auto &t) { return isSettingsUrl(t.url); });
+            it != tabs.end())
+            enqueue(Event(1, U(it - tabs.begin())));
+        else
+            enqueue(Event(10, 0, L"gl://settings"));
         uia::dialogOpened();
         break;
     case ACT_OPEN_HISTORY:
@@ -884,9 +876,8 @@ static void click(int a, int i) {
     case ACT_DL_CLEAR:
         downloads::clearFinished();
         break;
-    case ACT_SHIELD_NIGHT:
-    case ACT_SET_NIGHT_SHADE: {
-        int ti = (a == ACT_SHIELD_NIGHT && i >= 0 && i < int(tabs.size())) ? i : selected;
+    case ACT_SHIELD_NIGHT: {
+        int ti = (i >= 0 && i < int(tabs.size())) ? i : selected;
         if (ti >= 0 && ti < int(tabs.size())) {
             wstring host = tabs[ti].host;
             toggleLocalNightShade(host);
@@ -956,7 +947,6 @@ static void click(int a, int i) {
         toggleSetting(&SettingsState::cosmeticFilter);
         break;
     case ACT_SHIELD_ALLOW:
-    case ACT_SET_ALLOW_CUR:
         if (current())
             enqueue(Event(38, 0, tabs[selected].host));
         redraw();
@@ -1014,9 +1004,7 @@ static void click(int a, int i) {
         redraw();
         break;
     case ACT_SET_CLOSE:
-        if (mode == MODE_SETTINGS)
-            palette(0);
-        else if (settingsTabActive())
+        if (settingsTabActive())
             enqueue(Event(2, selected));
         break;
     case ACT_SET_TAB_LAYOUT:
@@ -1524,7 +1512,7 @@ static void edgeHover(HWND h, int x, int y) {
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_LBUTTONDBLCLK:
-        if (mode == MODE_SETTINGS || (!mode && settingsTabActive())) {
+        if (settingsOpen()) {
             int at = atPoint(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (at >= 0 && hits[at].action == ACT_SET_SLIDER) {
                 int i = hits[at].index;
@@ -1538,6 +1526,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     case WM_NCACTIVATE:
+        windowActive = w != 0;
+        watchEdges();
         // Update activation state without letting DefWindowProc paint the classic dark caption bar over acrylic.
         return DefWindowProcW(h, m, w, -1);
     case WM_NCPAINT:
@@ -1613,7 +1603,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_COMMAND:
-        if (HIWORD(w) == EN_CHANGE && HWND(l) == edit && mode && mode != MODE_SETTINGS) {
+        if (HIWORD(w) == EN_CHANGE && HWND(l) == edit && mode) {
             choice = 0;
             historyOffset = historyScrollTarget = 0.f;
             suggestions();
@@ -1694,7 +1684,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
         if (w == TIMER_AUTOREVEAL_HIDE) {
             autoRevealTimerArmed = false;
-        if (!sidebar && autoRevealing && !popoverOpen() && !overChromeStrip()) {
+            if (!sidebar && autoRevealing && !popoverOpen() && !overChromeStrip()) {
                 autoRevealing = false;
                 layout();
             }
@@ -1845,7 +1835,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else
                 kickAnim();
             redraw();
-        } else if ((mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsLimit > 0.f) {
+        } else if (settingsOpen() && settingsLimit > 0.f) {
             settingsScrollTarget = std::clamp(settingsScrollTarget - wheelDelta * 0.55f, 0.f, settingsLimit);
             settingsScrollLastSec = tNow;
             if (!effectiveAnim())
@@ -1964,7 +1954,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_KEYDOWN:
-        if ((mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsKey(UINT(w)))
+        if (settingsOpen() && settingsKey(UINT(w)))
             return 0;
         break;
     case WM_APPCOMMAND: {

@@ -42,8 +42,6 @@ static int controlState(int action, int i) {
         return s.reducedMotion;
     case ACT_SET_COSMETIC:
         return s.cosmeticFilter;
-    case ACT_SET_NIGHT_SHADE:
-        return currentPageNightShade();
     case ACT_SET_LAN_TOGGLE:
         return lan::isRunning();
     }
@@ -96,8 +94,6 @@ static wstring nameOf(const Control &c) {
         return T(L"Space accent ") + n;
     case ACT_SET_RESET_APPEARANCE:
         return T(L"Reset appearance");
-    case ACT_SET_ALLOW_CUR:
-        return currentPageAllowlisted() ? T(L"Remove current site from allowlist") : T(L"Allow current site");
     case ACT_SET_ALLOW_DEL:
         return c.index < int(settingsState.allowlist.size()) ? T(L"Remove ") + settingsState.allowlist[size_t(c.index)]
                                                              : wstring{};

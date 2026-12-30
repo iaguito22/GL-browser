@@ -17,7 +17,6 @@ constexpr int ACT_SET_AUTOREVEAL = 203;
 constexpr int ACT_SET_REDUCED = 204;
 constexpr int ACT_SET_ADBLOCK = 205;
 constexpr int ACT_SET_COSMETIC = 206;
-constexpr int ACT_SET_ALLOW_CUR = 207;
 constexpr int ACT_SET_ALLOW_DEL = 208;
 constexpr int ACT_SET_HIBERNATE_NOW = 209;
 constexpr int ACT_SET_ENGINE = 210;
@@ -27,7 +26,6 @@ constexpr int ACT_SET_LAN_TOGGLE = 213;
 constexpr int ACT_SET_LAN_COPY = 214;
 constexpr int ACT_SET_COMPACT_FLOAT = 215;
 constexpr int ACT_SET_TAB_DOCK = 260;
-constexpr int ACT_SET_NIGHT_SHADE = 216;
 constexpr int ACT_SET_SPACE_ICON = 217;
 constexpr int ACT_SET_TAB_LAYOUT = 218;
 constexpr int ACT_SET_SLIDER = 220; // index = 0..9
@@ -155,8 +153,6 @@ struct Control {
 static vector<Control> controls;
 static Hit kbFocus{{}, 0, 0}; // action 0 = no visible keyboard focus
 static float settingsPaneTop = 0.f, settingsPaneBottom = 0.f;
-static float settingsFit = 0.f; // height the open page needs, known once it has been drawn
-static float settingsMaxHeight() { return std::min(height - 52.f, 620.f); }
 
 static const wchar_t *cornerLabel(size_t count, size_t idx) {
     if (count <= 1)
@@ -395,28 +391,20 @@ static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin) {
     box(ctx, miniWin, 10.f, 0, 0x1effffff);
 }
 
-static void drawSettingsModal(ID2D1DeviceContext *ctx) {
+static void drawSettingsPage(ID2D1DeviceContext *ctx) {
     constexpr DWORD kText = 0xfff5f5f7;
     constexpr DWORD kSub = 0xffb4b4bf;
     constexpr DWORD kDim = 0xff9a9aa6;
     constexpr DWORD kLine = 0x12ffffff;
 
-    const bool inTab = !mode && settingsTabActive();
-    RectF m = inTab ? cardRect() : settingsRect;
-    settingsRect = m;
-    controls.clear();
+    RectF m = settingsRect;
     auto addControl = [&](RectF r, RectF visible, int action, int idx, const wchar_t *name = nullptr) {
         controls.push_back({r, action, idx, name});
         if (visible.Width > 1.f && visible.Height > 1.f)
             hits.push_back({visible, action, idx});
     };
 
-    if (inTab) {
-        float rad = chromeShown() ? activeCornerRadius() : ((!IsZoomed(win) && !IsWindowArranged(win)) ? 7.f : 0.f);
-        box(ctx, m, rad, 0xe8141318, 0x16ffffff);
-    } else {
-        drawModalSurface(ctx, m, 18.f, 0xd8141318, 0xe0100f14);
-    }
+    box(ctx, m, cardRadius(), 0xe8141318, 0x16ffffff);
 
     const bool slim = m.Width < 700.f; // icons only
     // A wide window gets a centred page, not controls stretched from edge to edge.
@@ -488,12 +476,12 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
     const float simH = wide ? std::clamp(colW * 0.66f, 130.f, 280.f) : std::clamp(colW * 0.4f, 110.f, 160.f);
     auto drawSimulator = [&](float top, RectF clip) {
         RectF canvas{colX, top, colW, simH};
-        const float k = simH / 150.f, simW = canvas.Width;
+        const float k = simH / 150.f;
         D2D1_MATRIX_3X2_F outer;
         ctx->GetTransform(&outer);
         ctx->SetTransform(D2D1::Matrix3x2F::Scale(k, k, {canvas.X, canvas.Y}) *
                           *D2D1::Matrix3x2F::ReinterpretBaseType(&outer));
-        drawMiniPreview(ctx, {canvas.X, canvas.Y, simW / k, 150.f});
+        drawMiniPreview(ctx, {canvas.X, canvas.Y, colW / k, 150.f});
         ctx->SetTransform(outer);
 
         const size_t cnt = settingsState.bgMode == 1 ? settingsState.bgColors.size() : 0;
@@ -687,49 +675,48 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
             y += 26.f;
         }
         if (settingsState.bgMode == 1 && selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size())) {
-                size_t cnt = settingsState.bgColors.size();
-                DWORD curRgb = settingsState.bgColors[size_t(selectedCornerIdx)];
-                label(ctx, cornerFullLabel(cnt, size_t(selectedCornerIdx)), {colX, y, 160.f, 20.f}, 11.5f,
-                      kText, true);
-                bool justCopied = nowSec() < hexCopiedUntilSec;
-                RectF hexHit{colX + colW - 140.f, y, 68.f, 20.f};
-                addPaneHit(hexHit, ACT_SET_PICKER_COPY, 0);
-                label(ctx, justCopied ? T(L"Copied") : formatHexRGB(curRgb), hexHit, 10.5f,
-                      justCopied ? kText : kSub, justCopied, true, justCopied ? 0 : 3);
-                RectF pasteHit{colX + colW - 68.f, y, 42.f, 20.f};
-                addPaneHit(pasteHit, ACT_SET_PICKER_PASTE, 0);
-                label(ctx, T(L"Paste"), pasteHit, 10.5f,
-                      pasteHit.Contains(mx / dpi, my / dpi) ? kText : kDim, false, true);
-                RectF clsP{colX + colW - 22.f, y, 22.f, 20.f};
-                addPaneHit(clsP, ACT_SET_PICKER_CLOSE, 0);
-                glyph(ctx, L"\uE711", clsP.X + 11.f, clsP.Y + 10.f, 9.f, kSub);
-                y += 26.f;
+            size_t cnt = settingsState.bgColors.size();
+            DWORD curRgb = settingsState.bgColors[size_t(selectedCornerIdx)];
+            label(ctx, cornerFullLabel(cnt, size_t(selectedCornerIdx)), {colX, y, 160.f, 20.f}, 11.5f,
+                  kText, true);
+            bool justCopied = nowSec() < hexCopiedUntilSec;
+            RectF hexHit{colX + colW - 140.f, y, 68.f, 20.f};
+            addPaneHit(hexHit, ACT_SET_PICKER_COPY, 0);
+            label(ctx, justCopied ? T(L"Copied") : formatHexRGB(curRgb), hexHit, 10.5f,
+                  justCopied ? kText : kSub, justCopied, true, justCopied ? 0 : 3);
+            RectF pasteHit{colX + colW - 68.f, y, 42.f, 20.f};
+            addPaneHit(pasteHit, ACT_SET_PICKER_PASTE, 0);
+            label(ctx, T(L"Paste"), pasteHit, 10.5f,
+                  pasteHit.Contains(mx / dpi, my / dpi) ? kText : kDim, false, true);
+            RectF clsP{colX + colW - 22.f, y, 22.f, 20.f};
+            addPaneHit(clsP, ACT_SET_PICKER_CLOSE, 0);
+            glyph(ctx, L"\uE711", clsP.X + 11.f, clsP.Y + 10.f, 9.f, kSub);
+            y += 26.f;
 
-                RectF svRect{colX, y, colW, 110.f};
-                pickerSVRect = svRect;
-                addPaneHit(svRect, ACT_SET_PICKER_SV, 0);
-                drawSVSquare(ctx, svRect, pickerH, pickerS, pickerV);
-                y += 118.f;
+            RectF svRect{colX, y, colW, 110.f};
+            pickerSVRect = svRect;
+            addPaneHit(svRect, ACT_SET_PICKER_SV, 0);
+            drawSVSquare(ctx, svRect, pickerH, pickerS, pickerV);
+            y += 118.f;
 
-                RectF hueRect{colX, y, colW, 16.f};
-                pickerHueRect = hueRect;
-                addPaneHit(hueRect, ACT_SET_PICKER_HUE, 0);
-                drawHueSlider(ctx, hueRect, pickerH);
-                y += 26.f;
+            RectF hueRect{colX, y, colW, 16.f};
+            pickerHueRect = hueRect;
+            addPaneHit(hueRect, ACT_SET_PICKER_HUE, 0);
+            drawHueSlider(ctx, hueRect, pickerH);
+            y += 26.f;
 
-                float step = (colW - 22.f) / 9.f;
-                for (int si = 0; si < 10; si++) {
-                    float cx = colX + 11.f + float(si) * step;
-                    float cy = y + 9.f;
-                    addPaneHit({cx - 11.f, cy - 11.f, 22.f, 22.f}, ACT_SET_PICKER_SWATCH, si);
-                    bool match = ((curRgb & 0x00ffffffu) == (kDesignerSwatches[si] & 0x00ffffffu));
-                    if (match)
-                        ring(ctx, cx, cy, 10.5f, kText, 1.5f);
-                    dot(ctx, cx, cy, 7.8f, 0xff000000u | kDesignerSwatches[si]);
-                }
-                y += 30.f;
+            float step = (colW - 22.f) / 9.f;
+            for (int si = 0; si < 10; si++) {
+                float cx = colX + 11.f + float(si) * step;
+                float cy = y + 9.f;
+                addPaneHit({cx - 11.f, cy - 11.f, 22.f, 22.f}, ACT_SET_PICKER_SWATCH, si);
+                bool match = ((curRgb & 0x00ffffffu) == (kDesignerSwatches[si] & 0x00ffffffu));
+                if (match)
+                    ring(ctx, cx, cy, 10.5f, kText, 1.5f);
+                dot(ctx, cx, cy, 7.8f, 0xff000000u | kDesignerSwatches[si]);
             }
-        else {
+            y += 30.f;
+        } else {
             const bool oneRow = !wide && colW >= 320.f;
             const int perRow = oneRow ? 8 : 4;
             const float cw = colW / float(perRow), d = std::min(46.f, cw - 10.f), cellH = oneRow ? d + 8.f : d + 26.f;
@@ -758,16 +745,14 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
     };
 
     if (settingsCat == 0) {
-        float colH = 0.f;
         if (wide) {
             // The column follows the scroll only as far as it needs to show its own end.
-            static float lastColH = 0.f;
-            colH = drawColorColumn(paneTop + 4.f - std::min(settingsOffset, std::max(0.f, lastColH - paneH)));
-            lastColH = colH;
+            static float lastColumnH = 0.f;
+            columnH = drawColorColumn(paneTop + 4.f - std::min(settingsOffset, std::max(0.f, lastColumnH - paneH)));
+            lastColumnH = columnH;
         } else {
             y += drawColorColumn(y) + 20.f;
         }
-        columnH = colH;
 
         beginGroup(T(L"Backdrop"));
         drawRowToggle(T(L"Window transparency"), T(L"Frosted glass behind the interface"),
@@ -862,24 +847,10 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
         y += 8.f;
 
         drawRowToggle(T(L"Hide ad gaps"), T(L"Remove the empty boxes that blocked ads leave"),
-                      settingsState.cosmeticFilter, ACT_SET_COSMETIC);
-        if (!inTab) {
-        drawRowToggle(T(L"Night Shade"),
-                      current() ? T(L"Dark colors on this site")
-                                : T(L"Open a page to turn it on for that site"),
-                      currentPageNightShade(), ACT_SET_NIGHT_SHADE, false);
-        }
-
+                      settingsState.cosmeticFilter, ACT_SET_COSMETIC, false);
         endGroup();
 
         beginGroup(T(L"Sites where ads are allowed"));
-        if (current() && !inTab) {
-            bool isAl = currentPageAllowlisted();
-            RectF addBtn{px0 + pw - 190.f, y - 36.f, 200.f, 22.f};
-            addPaneHit(addBtn, ACT_SET_ALLOW_CUR, 0);
-            label(ctx, (isAl ? T(L"Remove ") : T(L"+ Allow ")) + tabs[selected].host, addBtn, 11.5f,
-                  addBtn.Contains(mx / dpi, my / dpi) ? kText : kSub, false, false, 0, false, true);
-        }
         if (settingsState.allowlist.empty()) {
             label(ctx, T(L"None. Blocking is on everywhere."), {px0, y, pw, 28.f}, 12.f,
                   kDim);
@@ -1047,12 +1018,12 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
         box(ctx, {px0 - 16.f, paneTop, fullW + 32.f, paneH}, 0.f, scaleAlpha(0xff131217, hidden));
 
     const float needed = std::max({330.f, y - yStart + 66.f, columnH + 66.f});
-    if (std::abs(needed - settingsFit) > 0.5f) {
-        settingsFit = needed;
+    const float limit = std::max(0.f, needed - m.Height);
+    if (std::abs(limit - settingsLimit) > 0.5f) {
         animDirty = true;
         kickAnim();
     }
-    settingsLimit = std::max(0.f, needed - (inTab ? m.Height : settingsMaxHeight()));
+    settingsLimit = limit;
     settingsOffset = std::clamp(settingsOffset, 0.f, settingsLimit);
     settingsScrollTarget = std::clamp(settingsScrollTarget, 0.f, settingsLimit);
     if (kbFocus.action) {
