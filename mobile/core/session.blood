@@ -1,0 +1,547 @@
+namespace lumen_mobile
+
+pub const MAX_SPACES: u64 = 9
+pub const MAX_FAVORITES: u64 = 8
+pub const MAX_BOOKMARKS: u64 = 64
+pub const MAX_HISTORY: u64 = 64
+pub const MAX_DOWNLOADS: u64 = 32
+pub const MIN_ZOOM_PCT: u64 = 50
+pub const MAX_ZOOM_PCT: u64 = 200
+pub const ZOOM_STEP_PCT: u64 = 10
+
+@derive(std.Json)
+pub struct Page {
+    url: str
+    title: str
+}
+
+@derive(std.Json)
+pub struct Tab {
+    id: u64
+    page: Page
+    scroll: u64 = 0
+    pinned: bool = false
+    hibernated: bool = false
+    zoom_pct: u64 = 100
+    desktop_site: bool = false
+    night_shade: bool = false
+    last_active_ms: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Space {
+    name: str
+    accent: u32 = 0xFFE5484D
+    tabs: Vec<Tab> = []
+    selected: u64 = 0
+    folded: bool = false
+}
+
+@derive(std.Json)
+pub struct DownloadItem {
+    id: u64
+    url: str
+    filename: str
+    status: str = "pending"
+}
+
+@derive(std.Json)
+pub struct Session {
+    spaces: Vec<Space>
+    current: u64 = 0
+    serial: u64 = 0
+    favorites: Vec<Page> = []
+    bookmarks: Vec<Page> = []
+    recent: Vec<Page> = []
+    downloads: Vec<DownloadItem> = []
+    blocking: bool = true
+    blocked_total: u64 = 0
+    night_shade_global: bool = false
+    sleeping: bool = false
+    zoom_default: u64 = 100
+}
+
+pub fn fresh() -> Session {
+    Session {
+        spaces: [
+            Space { name: "Personal", accent: 0xFFE5484D },
+            Space { name: "Work", accent: 0xFF3B82F6 },
+            Space { name: "Studio", accent: 0xFF8B5CF6 },
+        ]
+        favorites: [
+            Page { url: "https://blood-lang.org/", title: "Blood" },
+            Page { url: "https://es.wikipedia.org/", title: "Wikipedia" },
+            Page { url: "https://github.com/", title: "GitHub" },
+            Page { url: "https://www.youtube.com/", title: "YouTube" },
+            Page { url: "https://www.reddit.com/", title: "Reddit" },
+            Page { url: "https://chatgpt.com/", title: "ChatGPT" },
+            Page { url: "https://discord.com/app", title: "Discord" },
+            Page { url: "https://open.spotify.com/", title: "Spotify" },
+        ]
+    }
+}
+
+pub fn active(s: Session) -> u64 {
+    if s.spaces.is_empty() || s.current >= s.spaces.len() { return 0 }
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return 0 }
+    let i = s.spaces[w].selected
+    if i >= s.spaces[w].tabs.len() { return 0 }
+    s.spaces[w].tabs[i].id
+}
+
+pub fn add_space(mut s: Session, name: str = "") {
+    let n = s.spaces.len()
+    if n >= MAX_SPACES { return }
+    let clean = name.trim()
+    let label = if clean.is_empty() || clean.len() > 80 { "Space ${n + 1}" } else { clean }
+    let accent = match n % 6 {
+        0 => 0xFFE5484D,
+        1 => 0xFF3B82F6,
+        2 => 0xFF8B5CF6,
+        3 => 0xFF10B981,
+        4 => 0xFFF59E0B,
+        _ => 0xFFEC4899,
+    }
+    s.spaces.push(Space { name: label, accent: accent })
+    s.current = n
+}
+
+pub fn switch_space(mut s: Session, index: u64) {
+    if index < s.spaces.len() {
+        s.current = index
+        wake_active(mut s)
+    }
+}
+
+pub fn delete_space(mut s: Session, index: u64) {
+    if s.spaces.len() <= 1 || index >= s.spaces.len() { return }
+    let _ = s.spaces.try_remove(index)
+    if s.current > index || s.current >= s.spaces.len() {
+        if s.current > 0 { s.current -= 1 }
+    }
+}
+
+pub fn open_tab(mut s: Session, move page: Page) {
+    let w = s.current
+    s.serial += 1
+    let zoom = std.num.clamp(s.zoom_default, MIN_ZOOM_PCT, MAX_ZOOM_PCT)
+    let index = s.spaces[w].tabs.len()
+    s.spaces[w].tabs.push(Tab {
+        id: s.serial,
+        page: move page,
+        zoom_pct: zoom,
+        night_shade: s.night_shade_global,
+    })
+    s.spaces[w].selected = index
+}
+
+pub fn close_tab(mut w: Space, index: u64) {
+    if index >= w.tabs.len() { return }
+    let _ = w.tabs.try_remove(index)
+    if w.selected > index || (w.selected > 0 && w.selected == w.tabs.len()) {
+        w.selected -= 1
+    }
+}
+
+pub fn select_tab(mut s: Session, index: u64) {
+    let w = s.current
+    if index >= s.spaces[w].tabs.len() { return }
+    s.spaces[w].selected = index
+    s.spaces[w].tabs[index].hibernated = false
+    if s.spaces[w].tabs[index].pinned { s.spaces[w].folded = false }
+}
+
+pub fn cycle_tab(mut w: Space, reverse: bool) {
+    let n = w.tabs.len()
+    if n > 1 {
+        w.selected = (w.selected + (if reverse { n - 1 } else { 1 })) % n
+        w.tabs[w.selected].hibernated = false
+        if w.tabs[w.selected].pinned { w.folded = false }
+    }
+}
+
+pub fn toggle_pin(mut s: Session, index: u64) {
+    let w = s.current
+    if index >= s.spaces[w].tabs.len() { return }
+    s.spaces[w].tabs[index].pinned = !s.spaces[w].tabs[index].pinned
+    s.spaces[w].folded = false
+}
+
+pub fn toggle_favorite(mut s: Session, page: Page) {
+    if !web(page.url) { return }
+    for i in 0..s.favorites.len() {
+        if s.favorites[i].url == page.url {
+            let _ = s.favorites.try_remove(i)
+            return
+        }
+    }
+    if s.favorites.len() < MAX_FAVORITES {
+        s.favorites.push(page.clone())
+    }
+}
+
+pub fn toggle_bookmark(mut s: Session, page: Page) {
+    if !web(page.url) { return }
+    for i in 0..s.bookmarks.len() {
+        if s.bookmarks[i].url == page.url {
+            let _ = s.bookmarks.try_remove(i)
+            return
+        }
+    }
+    if s.bookmarks.len() >= MAX_BOOKMARKS {
+        let _ = s.bookmarks.try_remove(0)
+    }
+    s.bookmarks.push(page.clone())
+}
+
+pub fn remember_history(mut s: Session, page: Page) {
+    if !web(page.url) { return }
+    if !s.recent.is_empty() && s.recent[s.recent.len() - 1].url == page.url {
+        let i = s.recent.len() - 1
+        s.recent[i].title = page.title.clone()
+        return
+    }
+    for i in 0..s.recent.len() {
+        if s.recent[i].url == page.url {
+            let _ = s.recent.try_remove(i)
+            break
+        }
+    }
+    if s.recent.len() >= MAX_HISTORY {
+        let _ = s.recent.try_remove(0)
+    }
+    s.recent.push(page.clone())
+}
+
+pub fn clear_history(mut s: Session) {
+    s.recent.clear()
+}
+
+pub fn add_download(mut s: Session, url: str, filename: str) {
+    if url.is_empty() { return }
+    if s.downloads.len() >= MAX_DOWNLOADS {
+        let _ = s.downloads.try_remove(0)
+    }
+    s.serial += 1
+    let fname = if filename.trim().is_empty() { "download" } else { filename.trim() }
+    s.downloads.push(DownloadItem {
+        id: s.serial,
+        url: url.clone(),
+        filename: fname,
+        status: "pending",
+    })
+}
+
+pub fn set_download_status(mut s: Session, id: u64, status: str) {
+    let clean = status.trim()
+    if clean.is_empty() { return }
+    for i in 0..s.downloads.len() {
+        if s.downloads[i].id == id {
+            s.downloads[i].status = clean
+            return
+        }
+    }
+}
+
+pub fn set_tab_scroll(mut s: Session, y: u64) {
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return }
+    let i = s.spaces[w].selected
+    s.spaces[w].tabs[i].scroll = y
+}
+
+pub fn set_tab_zoom(mut s: Session, zoom_pct: u64) {
+    let clamped = std.num.clamp(zoom_pct, MIN_ZOOM_PCT, MAX_ZOOM_PCT)
+    s.zoom_default = clamped
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return }
+    let i = s.spaces[w].selected
+    s.spaces[w].tabs[i].zoom_pct = clamped
+}
+
+pub fn step_zoom(mut s: Session, direction: i64) {
+    let w = s.current
+    let cur = if s.spaces[w].tabs.is_empty() {
+        s.zoom_default
+    } else {
+        s.spaces[w].tabs[s.spaces[w].selected].zoom_pct
+    }
+    let next = if direction >= 0 {
+        std.num.min(cur + ZOOM_STEP_PCT, MAX_ZOOM_PCT)
+    } else if cur > MIN_ZOOM_PCT + ZOOM_STEP_PCT {
+        cur - ZOOM_STEP_PCT
+    } else {
+        MIN_ZOOM_PCT
+    }
+    set_tab_zoom(mut s, next)
+}
+
+pub fn toggle_desktop_site(mut s: Session) {
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return }
+    let i = s.spaces[w].selected
+    s.spaces[w].tabs[i].desktop_site = !s.spaces[w].tabs[i].desktop_site
+}
+
+pub fn toggle_night_shade(mut s: Session) {
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() {
+        s.night_shade_global = !s.night_shade_global
+        return
+    }
+    let i = s.spaces[w].selected
+    let next = !s.spaces[w].tabs[i].night_shade
+    s.spaces[w].tabs[i].night_shade = next
+    s.night_shade_global = next
+}
+
+pub fn toggle_night_shade_global(mut s: Session) {
+    let next = !s.night_shade_global
+    s.night_shade_global = next
+    for wi in 0..s.spaces.len() {
+        for ti in 0..s.spaces[wi].tabs.len() {
+            s.spaces[wi].tabs[ti].night_shade = next
+        }
+    }
+}
+
+pub fn toggle_blocking(mut s: Session) {
+    s.blocking = !s.blocking
+}
+
+pub fn hibernate_inactive(mut s: Session) -> u64 {
+    let keep = active(s)
+    let count: u64 = 0
+    for wi in 0..s.spaces.len() {
+        for ti in 0..s.spaces[wi].tabs.len() {
+            if s.spaces[wi].tabs[ti].id != keep {
+                if !s.spaces[wi].tabs[ti].hibernated {
+                    count += 1
+                }
+                s.spaces[wi].tabs[ti].hibernated = true
+            } else {
+                s.spaces[wi].tabs[ti].hibernated = false
+            }
+        }
+    }
+    count
+}
+
+pub fn wake_active(mut s: Session) {
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return }
+    let i = s.spaces[w].selected
+    s.spaces[w].tabs[i].hibernated = false
+}
+
+pub fn wake_tab(mut s: Session, id: u64) -> bool {
+    if id == 0 { return false }
+    for wi in 0..s.spaces.len() {
+        for ti in 0..s.spaces[wi].tabs.len() {
+            if s.spaces[wi].tabs[ti].id == id {
+                s.spaces[wi].tabs[ti].hibernated = false
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn page_changed(mut s: Session, owner: u64, move page: Page) {
+    if owner == 0 || active(s) != owner || !web(page.url) { return }
+    let w = s.current
+    let i = s.spaces[w].selected
+    if page.url != s.spaces[w].tabs[i].page.url {
+        s.spaces[w].tabs[i].scroll = 0
+    }
+    s.spaces[w].tabs[i].hibernated = false
+    remember_history(mut s, page)
+    s.spaces[w].tabs[i].page = move page
+}
+
+pub fn rename_tab_title(mut s: Session, owner: u64, title: str) {
+    if owner == 0 || active(s) != owner { return }
+    let clean = title.trim()
+    if clean.is_empty() { return }
+    let w = s.current
+    let i = s.spaces[w].selected
+    s.spaces[w].tabs[i].page.title = clean
+}
+
+pub fn valid(s: Session) -> bool {
+    if s.spaces.is_empty() || s.spaces.len() > MAX_SPACES || s.current >= s.spaces.len() ||
+        s.favorites.len() > MAX_FAVORITES || s.bookmarks.len() > MAX_BOOKMARKS ||
+        s.recent.len() > MAX_HISTORY || s.downloads.len() > MAX_DOWNLOADS ||
+        s.serial > 9007199254740991 {
+        return false
+    }
+    let ids = Set.new<u64>()
+    for w in s.spaces {
+        if w.selected != 0 && w.selected >= w.tabs.len() { return false }
+        for tab in w.tabs {
+            if tab.id == 0 || tab.id > s.serial || !ids.insert(tab.id) { return false }
+            // Empty url represents the Start/New Tab page.
+            if !tab.page.url.is_empty() && !web(tab.page.url) { return false }
+        }
+    }
+    for f in s.favorites { if !web(f.url) { return false } }
+    for b in s.bookmarks { if !web(b.url) { return false } }
+    for h in s.recent { if !web(h.url) { return false } }
+    for d in s.downloads { if d.id == 0 || d.id > s.serial { return false } }
+    true
+}
+
+pub fn clamp_session(mut s: Session) {
+    s.zoom_default = std.num.clamp(s.zoom_default, MIN_ZOOM_PCT, MAX_ZOOM_PCT)
+    for wi in 0..s.spaces.len() {
+        for ti in 0..s.spaces[wi].tabs.len() {
+            s.spaces[wi].tabs[ti].zoom_pct = std.num.clamp(
+                s.spaces[wi].tabs[ti].zoom_pct,
+                MIN_ZOOM_PCT,
+                MAX_ZOOM_PCT,
+            )
+        }
+    }
+}
+
+pub fn serialize(s: Session) -> str {
+    std.json.encode(s)
+}
+
+pub fn deserialize(text: str) -> Session {
+    let s = std.json.decode<Session>(text) ?? return fresh()
+    if !valid(s) { return fresh() }
+    clamp_session(mut s)
+    s
+}
+
+priv fn split_pair(arg: str) -> (str, str) {
+    let nl = std.text.find(arg, "\n") ?? return (arg.trim(), "")
+    let first: view str = arg[0..nl]
+    let second: view str = arg[nl + 1..arg.len()]
+    (first.trim().clone(), second.trim().clone())
+}
+
+pub fn apply_cmd(mut s: Session, code: i32, arg_i64: i64, arg: str) {
+    let w = s.current
+    let n = s.spaces[w].tabs.len()
+    let idx = if arg_i64 >= 0 { arg_i64.to_u64() } else { 0 }
+    match code {
+        CMD_SELECT_TAB => select_tab(mut s, idx),
+        CMD_CLOSE_TAB => close_tab(mut s.spaces[w], idx),
+        CMD_SWITCH_SPACE => switch_space(mut s, idx),
+        CMD_OPEN_FAVORITE => if idx < s.favorites.len() {
+            let page = s.favorites[idx].clone()
+            for j in 0..n {
+                if s.spaces[w].tabs[j].page.url == page.url {
+                    select_tab(mut s, j)
+                    return
+                }
+            }
+            open_tab(mut s, move page)
+        },
+        CMD_TOGGLE_PIN => toggle_pin(mut s, idx),
+        CMD_TOGGLE_FOLD => s.spaces[w].folded = !s.spaces[w].folded,
+        CMD_ADD_SPACE => add_space(mut s, arg),
+        CMD_TOGGLE_FAVORITE => if !arg.trim().is_empty() {
+            let (u, t) = split_pair(arg)
+            let url = resolve(u)
+            if web(url) {
+                let title = if t.is_empty() { display_host(url) } else { t }
+                toggle_favorite(mut s, Page { url: move url, title: move title })
+            }
+        } else if n > 0 {
+            let p = s.spaces[w].tabs[s.spaces[w].selected].page.clone()
+            toggle_favorite(mut s, p)
+        },
+        CMD_TOGGLE_BLOCKING => toggle_blocking(mut s),
+        CMD_OPEN_TAB | CMD_NAVIGATE_ACTIVE => {
+            let url = resolve(arg)
+            if !url.is_empty() {
+                let title = display_host(url)
+                let page = Page { url: move url, title: if title.is_empty() { "Page" } else { title } }
+                if code == CMD_NAVIGATE_ACTIVE && n > 0 {
+                    let i = s.spaces[w].selected
+                    s.spaces[w].tabs[i].page = move page
+                    s.spaces[w].tabs[i].scroll = 0
+                    s.spaces[w].tabs[i].hibernated = false
+                } else {
+                    open_tab(mut s, move page)
+                }
+            }
+        },
+        CMD_CYCLE_NEXT | CMD_CYCLE_PREV => cycle_tab(mut s.spaces[w], code == CMD_CYCLE_PREV),
+        CMD_OPEN_HISTORY => if idx < s.recent.len() {
+            let p = s.recent[idx].clone()
+            open_tab(mut s, move p)
+        },
+        CMD_CLEAR_HISTORY => clear_history(mut s),
+        CMD_RENAME_SPACE => {
+            let clean = arg.trim()
+            if !clean.is_empty() && clean.len() <= 80 {
+                s.spaces[w].name = clean
+            }
+        },
+        CMD_REMOVE_FAVORITE => if idx < s.favorites.len() {
+            let _ = s.favorites.try_remove(idx)
+        },
+        CMD_CLOSE_ACTIVE_TAB => if n > 0 {
+            let sel = s.spaces[w].selected
+            close_tab(mut s.spaces[w], sel)
+        },
+        CMD_TOGGLE_BOOKMARK => if !arg.trim().is_empty() {
+            let (u, t) = split_pair(arg)
+            let url = resolve(u)
+            if web(url) {
+                let title = if t.is_empty() { display_host(url) } else { t }
+                toggle_bookmark(mut s, Page { url: move url, title: move title })
+            }
+        } else if n > 0 {
+            let p = s.spaces[w].tabs[s.spaces[w].selected].page.clone()
+            toggle_bookmark(mut s, p)
+        },
+        CMD_REMOVE_BOOKMARK => if idx < s.bookmarks.len() {
+            let _ = s.bookmarks.try_remove(idx)
+        },
+        CMD_ADD_DOWNLOAD => {
+            let (u, f) = split_pair(arg)
+            if !u.is_empty() {
+                add_download(mut s, u, f)
+            }
+        },
+        CMD_SET_DOWNLOAD_STATUS => set_download_status(mut s, idx, arg),
+        CMD_CLEAR_DOWNLOADS => s.downloads.clear(),
+        CMD_SET_SCROLL => set_tab_scroll(mut s, idx),
+        CMD_SET_ZOOM => set_tab_zoom(mut s, idx),
+        CMD_STEP_ZOOM => step_zoom(mut s, arg_i64),
+        CMD_TOGGLE_DESKTOP_SITE => toggle_desktop_site(mut s),
+        CMD_TOGGLE_NIGHT_SHADE => toggle_night_shade(mut s),
+        CMD_TOGGLE_NIGHT_SHADE_GLOBAL => toggle_night_shade_global(mut s),
+        CMD_HIBERNATE_INACTIVE => { let _ = hibernate_inactive(mut s) },
+        CMD_WAKE_TAB => { let _ = wake_tab(mut s, idx) },
+        CMD_PAGE_CHANGED => if arg.trim().starts_with("{") {
+            let p = std.json.decode<Page>(arg) ?? return
+            page_changed(mut s, idx, move p)
+        } else {
+            let (u, t) = split_pair(arg)
+            if !u.is_empty() {
+                let title = if t.is_empty() { display_host(u) } else { t }
+                page_changed(mut s, idx, Page { url: move u, title: move title })
+            }
+        },
+        CMD_RESET_BLOCKED_COUNT => s.blocked_total = 0,
+        CMD_RENAME_TAB_TITLE => rename_tab_title(mut s, idx, arg),
+        CMD_SET_SPACE_ACCENT => if arg_i64 >= 0 {
+            s.spaces[w].accent = (arg_i64 & 0xFFFFFFFF).to_u32()
+        },
+        CMD_DELETE_SPACE => delete_space(mut s, idx),
+        CMD_OPEN_BOOKMARK => if idx < s.bookmarks.len() {
+            let p = s.bookmarks[idx].clone()
+            open_tab(mut s, move p)
+        },
+        CMD_NEW_EMPTY_TAB => open_tab(mut s, Page { url: "", title: "New Tab" }),
+        CMD_SET_SLEEPING => s.sleeping = arg_i64 != 0,
+        _ => {},
+    }
+}

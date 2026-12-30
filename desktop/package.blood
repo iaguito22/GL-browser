@@ -1,0 +1,12 @@
+Package {
+    name: "lumen"
+    version: "0.1.0"
+    entry: "lumen.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["lumen_*"]
+        windows: Link {
+            libs: ["lumenhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "gdiplus", "comctl32", "windowscodecs", "urlmon", "uuid"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

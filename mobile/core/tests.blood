@@ -1,0 +1,193 @@
+namespace lumen_mobile
+
+test "resolve, display_host, favicon_badge and ad blocker rules" {
+    assert resolve(" blood-lang.org ") == "https://blood-lang.org"
+    assert resolve("localhost:8080/api") == "http://localhost:8080/api"
+    assert resolve("127.0.0.1:3000") == "http://127.0.0.1:3000"
+    assert resolve("[::1]:8000") == "http://[::1]:8000"
+    assert resolve("blood lang&fast") == "https://www.google.com/search?q=blood%20lang%26fast"
+    assert resolve("javascript:alert(1)").starts_with("https://www.google.com/")
+    assert resolve("https://user:pass@example.org") == ""
+    assert !web("file:///etc/passwd")
+    assert !web("https://evil@site.com")
+
+    assert display_host("https://www.blood-lang.org/docs") == "blood-lang.org"
+    assert display_host("https://m.youtube.com/watch?v=1") == "youtube.com"
+    assert display_host("https://es.wikipedia.org/wiki/Blood") == "es.wikipedia.org"
+    assert display_host("") == "New Tab"
+
+    let b1 = favicon_badge("https://blood-lang.org")
+    assert b1.ch == 66 && b1.argb == 0xFFE8253E
+    let b2 = favicon_badge("https://es.wikipedia.org/wiki/Test")
+    assert b2.ch == 87 && b2.argb == 0xFF2B2B2F
+    let b3 = favicon_badge("https://discord.com/app")
+    assert b3.ch == 68 && b3.argb == 0xFF5865F2
+    let b4 = favicon_badge("https://open.spotify.com/")
+    assert b4.ch == 83 && b4.argb == 0xFF1DB954
+    let b5 = favicon_badge("https://open.example.org/")
+    assert b5.ch == 69
+
+    assert blocked_host("ad.doubleclick.net")
+    assert blocked_host("SUB.TABOOLA.COM")
+    assert !blocked_host("nondoubleclick.net")
+    assert !blocked_host("doubleclick.net.test")
+    for host in BLOCK_RULES {
+        assert blocked_host(host)
+        assert blocked_host("ads.$host")
+        assert !blocked_host("safe$host")
+    }
+    let s = fresh()
+    assert record_block(mut s, "https://pagead2.googlesyndication.com/ad.js", false)
+    assert !record_block(mut s, "https://doubleclick.net/", true)
+    assert !record_block(mut s, "https://blood-lang.org/", false)
+    assert s.blocked_total == 1
+}
+
+test "session operations: spaces, tabs, bookmarks, downloads, zoom, night shade, hibernate" {
+    let s = fresh()
+    assert s.spaces.len() == 3
+    assert s.favorites.len() == 8
+    apply_cmd(mut s, CMD_OPEN_TAB, 0, "blood-lang.org")
+    apply_cmd(mut s, CMD_OPEN_TAB, 0, "es.wikipedia.org")
+    assert s.spaces[0].tabs.len() == 2
+    assert s.spaces[0].selected == 1
+
+    apply_cmd(mut s, CMD_CYCLE_PREV, 0, "")
+    assert s.spaces[0].selected == 0
+    apply_cmd(mut s, CMD_TOGGLE_BOOKMARK, 0, "")
+    assert s.bookmarks.len() == 1
+    apply_cmd(mut s, CMD_TOGGLE_DESKTOP_SITE, 0, "")
+    assert s.spaces[0].tabs[0].desktop_site
+    apply_cmd(mut s, CMD_TOGGLE_NIGHT_SHADE, 0, "")
+    assert s.spaces[0].tabs[0].night_shade && s.night_shade_global
+    apply_cmd(mut s, CMD_STEP_ZOOM, 1, "")
+    assert s.spaces[0].tabs[0].zoom_pct == 110
+    apply_cmd(mut s, CMD_SET_ZOOM, 999, "")
+    assert s.spaces[0].tabs[0].zoom_pct == 200
+    apply_cmd(mut s, CMD_SET_ZOOM, 10, "")
+    assert s.spaces[0].tabs[0].zoom_pct == 50
+
+    apply_cmd(mut s, CMD_ADD_DOWNLOAD, 0, "https://example.org/a.pdf\na.pdf")
+    assert s.downloads.len() == 1
+    let dl_id = s.downloads[0].id
+    apply_cmd(mut s, CMD_SET_DOWNLOAD_STATUS, dl_id.to_i64(), "complete")
+    assert s.downloads[0].status == "complete"
+
+    let h = hibernate_inactive(mut s)
+    assert h == 1
+    assert !s.spaces[0].tabs[0].hibernated
+    assert s.spaces[0].tabs[1].hibernated
+    assert wake_tab(mut s, s.spaces[0].tabs[1].id)
+    assert !s.spaces[0].tabs[1].hibernated
+
+    let raw = serialize(s)
+    let back = deserialize(raw)
+    assert serialize(back) == raw
+    assert deserialize("{").spaces.len() == 3
+}
+
+test "omnibox returns ranked suggestions JSON" {
+    let s = fresh()
+    open_tab(mut s, Page { url: "https://blood-lang.org", title: "Blood Language" })
+    toggle_bookmark(mut s, Page { url: "https://es.wikipedia.org/", title: "Wikipedia ES" })
+    let out = suggest_json(s, "blood")
+    assert out.contains("\"kind\":\"search\"") || out.contains("\"kind\":\"url\"")
+    assert out.contains("\"kind\":\"tab\"")
+    let parsed = std.json.Value.parse(out)?
+    assert parsed.is_array() && parsed.len() >= 2
+}
+
+test "pool clock expiry cancels on restore" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Clock.Test } {
+        let l = Lease { owner: 7 }
+        visibility(mut l, true)
+        let ms = t.pick(30000)
+        std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
+        assert expired(l) == (ms >= 15000)
+        visibility(mut l, false)
+        assert !expired(l)
+        assert reconcile(mut l, 0)
+        assert l.hibernated_count == 1
+        assert !reconcile(mut l, 0)
+    }
+}
+
+test "random session mutations preserve invariants" (seed: u64, mut t: std.Tape) {
+    let s = fresh()
+    let lease = Lease {}
+    for _ in 0..80 {
+        match t.pick(12) {
+            0 => add_space(mut s, ""),
+            1 => switch_space(mut s, t.pick(s.spaces.len())),
+            2 => open_tab(mut s, Page { url: "https://example.org", title: "Example" }),
+            3 => close_tab(mut s.spaces[s.current], t.pick(12)),
+            4 => cycle_tab(mut s.spaces[s.current], false),
+            5 => cycle_tab(mut s.spaces[s.current], true),
+            6 => toggle_pin(mut s, t.pick(12)),
+            7 => step_zoom(mut s, if t.pick(2) == 0 { -1 } else { 1 }),
+            8 => { let _ = hibernate_inactive(mut s) },
+            9 => toggle_desktop_site(mut s),
+            10 => toggle_night_shade(mut s),
+            _ => apply_cmd(mut s, CMD_OPEN_TAB, 0, "blood-lang.org"),
+        }
+        let id = active(s)
+        let prev = lease.owner
+        assert reconcile(mut lease, id) == (prev != id)
+        assert valid(s)
+    }
+}
+
+test "spring converges cleanly and settles" {
+    let sp = Spring { value: 0.0, target: 100.0, velocity: 0.0, stiffness: 380.0, damping: 32.0 }
+    let settled = false
+    for _ in 0..240 {
+        if spring_step(mut sp, 0.016) {
+            settled = true
+            break
+        }
+    }
+    assert settled && sp.value == 100.0 && sp.velocity == 0.0
+    assert condense_bar_offset(0.0, 20.0, 66.0, false) == 17.0
+    assert condense_bar_offset(50.0, 20.0, 66.0, true) == 0.0
+}
+
+test "ffi handle lifecycle round trip" {
+    let h = lm_create()
+    assert h != 0
+    let ad_url = std.bytes.of_str("https://ad.doubleclick.net/x")
+    assert lm_should_block(h, ad_url.view_of(), 0) == 1
+    assert lm_blocked_count(h) == 1
+    let buf: [u8; 4096] = [0; 4096]
+    let open_arg = std.bytes.of_str("blood-lang.org")
+    let n = lm_dispatch(h, CMD_OPEN_TAB, 0, open_arg.view_of(), mut buf)
+    assert n > 0 && n <= 4096
+    assert lm_destroy(h) == 0
+    assert lm_destroy(h) == ERR_INVALID_HANDLE
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn reconcile_hot(mut l: Lease, target: u64) -> bool {
+    reconcile(mut l, target)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn blocked_hot(host: str) -> bool {
+    blocked_host(host)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn spring_hot(mut sp: Spring, dt: f64) -> bool {
+    spring_step(mut sp, dt)
+}
+
+test "hot paths satisfy zero heap allocation budget" {
+    let l = Lease {}
+    for i in 1..20 {
+        let _ = reconcile_hot(mut l, i)
+    }
+    assert l.owner == 19
+    assert blocked_hot("metrics.googlesyndication.com")
+    assert !blocked_hot("blood-lang.org")
+    let sp = Spring { value: 0.0, target: 50.0, velocity: 0.0, stiffness: 360.0, damping: 28.0 }
+    assert !spring_hot(mut sp, 0.016)
+}

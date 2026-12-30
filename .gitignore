@@ -1,0 +1,19 @@
+﻿# Binaries & build outputs
+*.exe
+*.apk
+*.so
+*.dll
+*.obj
+*.lib
+*.pdb
+*.ilk
+build/
+dist/
+target/
+__pycache__/
+*.pyc
+
+# Keystores & local secrets
+*.keystore
+*.jks
+.env

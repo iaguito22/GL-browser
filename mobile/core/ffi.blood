@@ -1,0 +1,180 @@
+namespace lumen_mobile
+
+pub const ERR_INVALID_HANDLE: i32 = -1
+pub const ERR_BAD_INPUT: i32 = -2
+
+// Shared opaque engine state stored in std.hot (no mutable globals, no Unsafe).
+pub struct CoreState {
+    session: Session
+    lease: Lease = Lease {}
+}
+
+priv fn write_bytes(s: str, mut out: [u8]) -> i32 {
+    let n = s.len()
+    if n > std.i32.MAX.to_u64() { return ERR_BAD_INPUT }
+    if n <= out.len() {
+        for i in 0..n {
+            out[i] = s.byte(i)
+        }
+    }
+    n.to_i32()
+}
+
+priv fn decode_utf8(bytes: [u8]) -> str fails { std.Malformed } {
+    if bytes.is_empty() { return "" }
+    std.bytes.validate_utf8(bytes)?
+    let v = Vec.with_capacity<u8>(bytes.len())
+    for b in bytes {
+        v.push(b)
+    }
+    std.bytes.Bytes.from_vec(move v).to_str()?
+}
+
+priv fn box_state(move st: CoreState) -> u64 {
+    match std.hot.try_box_new_shared(move st) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+priv fn pool_status_json(expired: bool, owner: u64, hibernated_count: u64) -> str {
+    let w = std.json.Writer.with_capacity(96)
+    w.begin_object()
+    w.field_bool("expired", expired)
+    w.field_u64("owner", owner)
+    w.field_u64("hibernated_count", hibernated_count)
+    w.end_object()
+    w.finish()
+}
+
+@export("lm_create")
+pub fn lm_create() -> u64 {
+    box_state(CoreState { session: fresh() })
+}
+
+@export("lm_load_json")
+pub fn lm_load_json(json: [u8]) -> u64 {
+    let text = decode_utf8(json) ?? ""
+    let s = if text.is_empty() { fresh() } else { deserialize(text) }
+    let owner = active(s)
+    let lease = Lease { owner: owner }
+    box_state(CoreState { session: move s, lease: lease })
+}
+
+@export("lm_destroy")
+pub fn lm_destroy(handle: u64) -> i32 {
+    if handle == 0 { return ERR_INVALID_HANDLE }
+    if std.hot.try_box_drop<CoreState>(handle) { 0 } else { ERR_INVALID_HANDLE }
+}
+
+@export("lm_save_json")
+pub fn lm_save_json(handle: u64, mut out: [u8]) -> i32 {
+    if handle == 0 { return ERR_INVALID_HANDLE }
+    let .Some(json) = std.hot.try_with_box<CoreState, str>(handle, |st| serialize(st.session)) else {
+        return ERR_INVALID_HANDLE
+    }
+    write_bytes(json, mut out)
+}
+
+@export("lm_resolve_url")
+pub fn lm_resolve_url(input: [u8], mut out: [u8]) -> i32 {
+    let text = decode_utf8(input) ?? return ERR_BAD_INPUT
+    let resolved = resolve(text)
+    write_bytes(resolved, mut out)
+}
+
+@export("lm_display_host")
+pub fn lm_display_host(url: [u8], mut out: [u8]) -> i32 {
+    let text = decode_utf8(url) ?? return ERR_BAD_INPUT
+    let host = display_host(text)
+    write_bytes(host, mut out)
+}
+
+@export("lm_favicon_badge")
+pub fn lm_favicon_badge(url: [u8], mut out_argb: u32, mut out_ch: u32) -> i32 {
+    let text = decode_utf8(url) ?? return ERR_BAD_INPUT
+    let b = favicon_badge(text)
+    out_argb = b.argb
+    out_ch = b.ch.to_u32()
+    0
+}
+
+@export("lm_should_block")
+pub fn lm_should_block(handle: u64, url: [u8], main_frame: i32) -> i32 {
+    let text = decode_utf8(url) ?? return 0
+    if main_frame != 0 { return 0 }
+    if handle == 0 {
+        return if is_blocked_url(text) { 1 } else { 0 }
+    }
+    let .Some(blocked) = std.hot.try_with_box_mut<CoreState, bool>(handle, |mut st| {
+        record_block(mut st.session, text, false)
+    }) else {
+        return 0
+    }
+    if blocked { 1 } else { 0 }
+}
+
+@export("lm_blocked_count")
+pub fn lm_blocked_count(handle: u64) -> i32 {
+    if handle == 0 { return ERR_INVALID_HANDLE }
+    let .Some(count) = std.hot.try_with_box<CoreState, u64>(handle, |st| st.session.blocked_total) else {
+        return ERR_INVALID_HANDLE
+    }
+    std.num.min(count, std.i32.MAX.to_u64()).to_i32()
+}
+
+@export("lm_dispatch")
+pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]) -> i32 {
+    if handle == 0 { return ERR_INVALID_HANDLE }
+    let text = decode_utf8(arg) ?? return ERR_BAD_INPUT
+    let .Some(result) = std.hot.try_with_box_mut<CoreState, str>(handle, |mut st| {
+        if cmd == CMD_OMNIBOX {
+            return suggest_json(st.session, text)
+        }
+        if cmd == CMD_POOL_SET_HIDDEN {
+            if arg_i64 >= 0 {
+                set_hidden_ms(mut st.lease, true, arg_i64.to_u64())
+            } else {
+                set_hidden_ms(mut st.lease, false, 0)
+            }
+            return serialize(st.session)
+        }
+        if cmd == CMD_POOL_CHECK_EXPIRED {
+            let now_ms = if arg_i64 >= 0 { arg_i64.to_u64() } else { 0 }
+            let exp = expired_ms(st.lease, now_ms)
+            return pool_status_json(exp, st.lease.owner, st.lease.hibernated_count)
+        }
+        if cmd != CMD_GET_STATE {
+            apply_cmd(mut st.session, cmd, arg_i64, text)
+            let _ = reconcile(mut st.lease, active(st.session))
+        }
+        serialize(st.session)
+    }) else {
+        return ERR_INVALID_HANDLE
+    }
+    write_bytes(result, mut out)
+}
+
+@export("lm_spring_step")
+pub fn lm_spring_step(
+    pos: f64,
+    target: f64,
+    vel: f64,
+    stiffness: f64,
+    damping: f64,
+    dt: f64,
+    mut out_pos: f64,
+    mut out_vel: f64,
+) -> i32 {
+    let sp = Spring {
+        value: pos,
+        target: target,
+        velocity: vel,
+        stiffness: stiffness,
+        damping: damping,
+    }
+    let settled = spring_step(mut sp, dt)
+    out_pos = sp.value
+    out_vel = sp.velocity
+    if settled { 1 } else { 0 }
+}

@@ -1,0 +1,49 @@
+namespace lumen_mobile
+
+pub const POOL_EXPIRY_NS: u64 = 15000000000 // 15s
+pub const POOL_EXPIRY_MS: u64 = 15000
+
+// Single-WebView Lease manager. A zero owner reserves no renderer.
+@derive(Copy)
+pub struct Lease {
+    owner: u64 = 0
+    hidden_since: Option<u64> = .None
+    hibernated_count: u64 = 0
+}
+
+pub fn reconcile(mut lease: Lease, target: u64) -> bool {
+    if lease.owner == target { return false }
+    if lease.owner != 0 {
+        lease.hibernated_count += 1
+    }
+    lease.owner = target
+    lease.hidden_since = .None
+    true
+}
+
+pub fn visibility(mut lease: Lease, hidden: bool) needs { std.sys.Clock } {
+    if !hidden {
+        lease.hidden_since = .None
+    } else if lease.hidden_since.is_none() {
+        lease.hidden_since = .Some(std.sys.Clock.now())
+    }
+}
+
+pub fn expired(lease: Lease) -> bool needs { std.sys.Clock } {
+    let .Some(since) = lease.hidden_since else { return false }
+    lease.owner != 0 && std.sys.Clock.now() >= since && std.sys.Clock.now() - since >= POOL_EXPIRY_NS
+}
+
+// Explicit-timestamp helpers for host/JNI callers (ms precision, zero syscall).
+pub fn set_hidden_ms(mut lease: Lease, hidden: bool, now_ms: u64) {
+    if !hidden {
+        lease.hidden_since = .None
+    } else if lease.hidden_since.is_none() {
+        lease.hidden_since = .Some(now_ms)
+    }
+}
+
+pub fn expired_ms(lease: Lease, now_ms: u64) -> bool {
+    let .Some(since) = lease.hidden_since else { return false }
+    lease.owner != 0 && now_ms >= since && now_ms - since >= POOL_EXPIRY_MS
+}

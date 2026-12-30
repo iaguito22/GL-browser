@@ -1,0 +1,112 @@
+namespace lumen
+
+@derive(std.Json)
+pub struct Page {
+    url: str
+    title: str
+}
+
+@derive(std.Json)
+pub struct Tab {
+    id: u64
+    page: Page
+    scroll: u64 = 0
+    pinned: bool = false
+}
+
+@derive(std.Json)
+pub struct Space {
+    name: str
+    tabs: Vec<Tab> = []
+    selected: u64 = 0
+    folded: bool = false
+}
+
+@derive(std.Json)
+pub struct Session {
+    spaces: Vec<Space>
+    current: u64 = 0
+    serial: u64 = 0
+    favorites: Vec<Page> = []
+    recent: Vec<Page> = []
+    sidebar: bool = true
+    blocking: bool = true
+    sleeping: bool = false
+}
+
+pub fn fresh() -> Session {
+    Session {
+        spaces: [Space { name: "Personal" }, Space { name: "Work" }, Space { name: "Studio" }]
+        favorites: [
+            Page { url: "https://discord.com/app", title: "Discord" },
+            Page { url: "https://open.spotify.com/", title: "Spotify" },
+            Page { url: "https://chatgpt.com/", title: "ChatGPT" },
+            Page { url: "https://www.reddit.com/", title: "Reddit" },
+            Page { url: "https://github.com/", title: "GitHub" },
+            Page { url: "https://www.youtube.com/", title: "YouTube" },
+        ]
+    }
+}
+
+pub fn active(s: Session) -> u64 {
+    let w = s.current
+    if s.spaces[w].tabs.is_empty() { return 0 }
+    s.spaces[w].tabs[s.spaces[w].selected].id
+}
+
+pub fn add_space(mut s: Session) {
+    let n = s.spaces.len()
+    if n < 9 {
+        s.spaces.push(Space { name: "Space ${n + 1}" })
+        s.current = n
+    }
+}
+
+pub fn open_tab(mut s: Session, move page: Page) {
+    let w = s.current
+    s.serial += 1
+    let index = s.spaces[w].tabs.len()
+    s.spaces[w].tabs.push(Tab { id: s.serial, page: move page })
+    s.spaces[w].selected = index
+}
+
+pub fn close_tab(mut w: Space, index: u64) {
+    if index >= w.tabs.len() { return }
+    let _ = w.tabs.try_remove(index)
+    if w.selected > index || (w.selected > 0 && w.selected == w.tabs.len()) {
+        w.selected -= 1
+    }
+}
+
+pub fn cycle(mut w: Space, reverse: bool) {
+    let n = w.tabs.len()
+    if n > 1 {
+        w.selected = (w.selected + (if reverse { n - 1 } else { 1 })) % n
+        if w.tabs[w.selected].pinned { w.folded = false }
+    }
+}
+
+// A lease belongs to exactly one tab. A zero id reserves no renderer.
+@derive(Copy)
+pub struct Lease {
+    owner: u64 = 0
+    hidden_since: Option<u64> = .None
+}
+
+pub fn visibility(mut lease: Lease, hidden: bool) needs { std.sys.Clock } {
+    if !hidden { lease.hidden_since = .None }
+    else if lease.hidden_since.is_none() { lease.hidden_since = .Some(std.sys.Clock.now()) }
+}
+
+pub fn expired(lease: Lease) -> bool needs { std.sys.Clock } {
+    let .Some(since) = lease.hidden_since else { return false }
+    lease.owner != 0 && std.sys.Clock.now() - since >= 15000000000
+}
+
+pub fn reconcile(mut lease: Lease, target: u64) -> bool {
+    if lease.owner == target { return false }
+    lease.owner = target
+    lease.hidden_since = .None
+    true
+}
+

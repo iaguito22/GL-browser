@@ -1,0 +1,63 @@
+namespace lumen
+
+pub fn bench_startup(mut b: std.perf.Bencher) -> u64 {
+    let count: u64 = 0
+    while b.step() {
+        let session = fresh()
+        count += session.favorites.len().black_box()
+    }
+    count
+}
+
+priv fn populated() -> Session {
+    let s = fresh()
+    for i in 0..100 {
+        open_tab(mut s, Page { url: "https://example.org/page/$i", title: "Tab $i" })
+    }
+    s
+}
+
+pub fn bench_switch(mut b: std.perf.Bencher) -> u64 {
+    let s = populated()
+    let lease = Lease {}
+    while b.step() {
+        cycle(mut s.spaces[0], false)
+        let _ = reconcile(mut lease, active(s))
+        let _ = lease.owner.black_box()
+    }
+    lease.owner
+}
+
+pub fn bench_restore_100(mut b: std.perf.Bencher) -> u64 {
+    let json = std.json.encode(populated())
+    let count: u64 = 0
+    while b.step() {
+        let s = std.json.decode<Session>(json) ?? return 0
+        if valid(s) { count += active(s) }
+    }
+    count
+}
+
+pub fn profile_session() -> u8 {
+    let s = populated()
+    let lease = Lease {}
+    for _ in 0..100000 {
+        cycle(mut s.spaces[0], false)
+        let _ = reconcile(mut lease, active(s))
+        let _ = lease.owner.black_box()
+    }
+    0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn switch_hot(mut s: Session, mut l: Lease) {
+    cycle(mut s.spaces[0], false)
+    let _ = reconcile(mut l, active(s))
+}
+
+test "switching 100 tabs does not allocate or copy buffers" {
+    let s = populated()
+    let l = Lease {}
+    for _ in 0..100 { switch_hot(mut s, mut l) }
+    assert l.owner == 100
+}

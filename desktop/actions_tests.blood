@@ -1,0 +1,30 @@
+namespace lumen
+
+test "stale web callbacks never replace another tab" (seed: u64, mut t: std.Tape) {
+    let s = fresh()
+    apply(mut s, 10, 0, "one.org")
+    let owner = active(s)
+    let y = t.pick(10000)
+    snapshot(mut s, owner, y)
+    apply(mut s, 10, 0, "two.org")
+    snapshot(mut s, owner, y + 1)
+    page_changed(mut s, owner, Page { url: "https://stale.org", title: "stale" })
+    assert s.spaces[0].tabs[1].page.url == "https://two.org"
+    assert s.spaces[0].tabs[1].scroll == 0
+    apply(mut s, 13, 0, "")
+    assert active(s) == owner && s.spaces[0].tabs[0].scroll == y
+    apply(mut s, 5, 0, "")
+    apply(mut s, 6, 0, "")
+    assert s.spaces[0].folded && s.spaces[0].tabs[0].pinned
+    apply(mut s, 11, 0, "three.org")
+    assert s.spaces[0].tabs[0].scroll == 0
+    assert valid(s)
+}
+
+test "arbitrary actions and invalid indices remain consistent" (seed: u64, mut t: std.Tape) {
+    let s = fresh()
+    for _ in 0..60 {
+        apply(mut s, t.pick(23), t.pick(12), "example.org")
+        assert valid(s)
+    }
+}

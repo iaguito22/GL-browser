@@ -1,0 +1,132 @@
+{
+  "apk_path": "C:\\Users\\iago\\.t3\\scratch\\2026-12-30-goal-swarm-ves-el-hilo-4c334c2b\\lumen-mobile\\dist\\lumen-mobile.apk",
+  "apk_bytes": 521071,
+  "apk_mb": 0.5,
+  "checks": {
+    "menu_items_seen": [
+      "TERMINAL",
+      "copy",
+      "Set up Blood from\n\u00a0\u00a0https://github.com/anomalyco/blood and read its skill.",
+      "\u2b50 Star on GitHub",
+      "23,423",
+      "Discord \u2197",
+      "REALLY FAST",
+      "2.37\u00d7 faster than ripgrep at a regex search through a 50 MB log.",
+      "0 GC",
+      "Deterministic generational arenas",
+      "1 WebView",
+      "Aggressive single-view mobile pool",
+      "120 Hz",
+      "Damped harmonic spring motion",
+      "26",
+      "Tracker embeds blocked on load",
+      "TYPED EFFECTS",
+      "effect Shield {\n  op should_block(host: &str) -> bool\n}\n\nfn reconcile(target: u64) -> i32 {\n  perform Shield.should_block(\"doubleclick.net\")\n}",
+      "WHY LUMEN MOBILE",
+      "Adaptive floating chrome slides cleanly out of your way while reading, switches effortlessly between dark glass and light frosted pills, and hibernates inactive tabs to stay lean on mobile RAM.",
+      "Ad/tracker QA probe: ",
+      "26 / 27 tracker requests blocked or unreachable",
+      "End of Blood QA fixture page",
+      "lumen-mobile \u00b7 dark fixture \u00b7 theme-color #0C0C0C",
+      "127.0.0.1"
+    ],
+    "adblock_counter_in_menu": 42,
+    "page_zoom_after_plus": "110%",
+    "tab_switcher_texts": [
+      "1 active \u00b7 5 sleeping \u00b7 42 blocked",
+      "Hibernate",
+      "Personal  3",
+      "Work  2",
+      "Studio  1",
+      "+",
+      "TODAY",
+      "Scroll 358px",
+      "127.0.0.1",
+      "Sleep",
+      "Interfaz de usuario - Wikipedia",
+      "es.wikipedia.org",
+      "Sleep",
+      "New Tab",
+      "New Tab",
+      "Done",
+      "Scroll 358px",
+      "0px",
+      "Scroll marker y = 0px",
+      "500px",
+      "Scroll marker y = 500px",
+      "1000px",
+      "Scroll marker y = 1000px",
+      "1500px",
+      "Scroll marker y = 1500px",
+      "2000px",
+      "Scroll marker y = 2000px",
+      "2500px",
+      "Scroll marker y = 2500px",
+      "3000px"
+    ],
+    "hibernation_cycle_completed": true
+  },
+  "screenshots": [
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\01_lumen_home.png",
+      "note": "Initial launch Start Page with Favorites grid"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\02_lumen_dark_page.png",
+      "note": "Dark page with dark floating bottom pill"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\03_lumen_dark_menu.png",
+      "note": "Dark grouped menu sheet with ad-block count"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\04_lumen_light_page.png",
+      "note": "Light Wikipedia page with adaptive frosted bar"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\05_lumen_scroll_hidden.png",
+      "note": "Scrolled page verifying floating bar auto-hide"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\06_lumen_tab_switcher.png",
+      "note": "Tab Switcher Deck with Spaces and hibernation"
+    },
+    {
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\07_lumen_omnibox.png",
+      "note": "Omnibox command sheet with live suggestions"
+    }
+  ],
+  "cold_start": {
+    "total_time_ms": 2406,
+    "wait_time_ms": 2487
+  },
+  "memory": {
+    "app_total_pss_kb": 81241,
+    "app_total_pss_mb": 79.3,
+    "renderer_pss_kb": 63025,
+    "renderer_pss_mb": 61.5,
+    "webview_process_count": 3,
+    "webview_processes": [
+      {
+        "pid": "838",
+        "name": "webview_zygote"
+      },
+      {
+        "pid": "1728",
+        "name": "com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0"
+      },
+      {
+        "pid": "1771",
+        "name": "com.android.webview:webview_service"
+      }
+    ],
+    "webview_pss_kb": 79641,
+    "webview_pss_mb": 77.8,
+    "per_proc_pss_kb": {
+      "com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0 (1728)": 63025,
+      "webview_zygote (838)": 9725,
+      "com.android.webview:webview_service (1771)": 6891
+    }
+  },
+  "crashes": []
+}

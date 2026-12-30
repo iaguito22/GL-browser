@@ -1,0 +1,26 @@
+namespace lumen
+
+pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, std.json.encode(s))?
+}
+
+pub fn valid(s: Session) -> bool {
+    if s.spaces.len() > 9 || s.current >= s.spaces.len() ||
+        s.favorites.len() > 8 || s.recent.len() > 48 || s.serial > 9007199254740991 { return false }
+    let ids = Set.new<u64>()
+    for w in s.spaces {
+        if w.selected != 0 && w.selected >= w.tabs.len() { return false }
+        for tab in w.tabs {
+            if tab.id == 0 || tab.id > s.serial || !ids.insert(tab.id) || !web(tab.page.url) { return false }
+        }
+    }
+    for f in s.favorites { if !web(f.url) { return false } }
+    for h in s.recent { if !web(h.url) { return false } }
+    true
+}
+
+pub fn load(path: str) -> Session needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return fresh()
+    let s = std.json.decode<Session>(text) ?? return fresh()
+    if valid(s) { s } else { fresh() }
+}

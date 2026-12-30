@@ -1,0 +1,81 @@
+namespace lumen
+
+pub fn web(url: str) -> bool {
+    let v = std.url.parse_view(url) ?? return false
+    (std.text.eq_ignore_ascii_case(v.scheme, "https") || std.text.eq_ignore_ascii_case(v.scheme, "http")) &&
+        !v.host.is_empty() && v.userinfo.is_empty()
+}
+
+pub fn resolve(input: str) -> str {
+    let q = input.trim()
+    if q.is_empty() { return "" }
+    if web(q) { return q }
+    // Never submit credentials from an invalid pasted address to the search provider.
+    if q.contains("://") && q.contains("@") { return "" }
+    if !q.contains(" ") && !q.contains("://") {
+        let local = q == "localhost" || q.starts_with("localhost:") || q.starts_with("localhost/") ||
+            q.starts_with("127.") || q.starts_with("[::1]")
+        let addr = if local { "http://$q" } else { "https://$q" }
+        if local || q.contains(".") {
+            if web(addr) { return addr }
+        }
+    }
+    let out = "https://www.google.com/search?q="
+    std.url.encode_component(mut out, q)
+    out
+}
+
+pub const BLOCK_RULES: [str; 9] = [
+    "doubleclick.net", "googlesyndication.com", "google-analytics.com", "adnxs.com",
+    "scorecardresearch.com", "adsrvr.org", "taboola.com", "outbrain.com", "hotjar.com",
+]
+
+pub fn blocked_host(host: str) -> bool {
+    for domain in BLOCK_RULES {
+        if host == domain || (host.len() > domain.len() && host.ends_with(domain) &&
+            host.byte(host.len() - domain.len() - 1) == 46) { return true }
+    }
+    false
+}
+
+// The native adapter sends virtual key codes only when the primary modifier is down.
+pub fn shortcut(key: u64, shift: bool) -> u64 {
+    if key >= 49 && key <= 57 { return 100 + key - 49 }
+    match key {
+        84 => 10,
+        76 => 11,
+        83 => 12,
+        87 => 21,
+        9 => if shift { 14 } else { 13 },
+        82 => 22,
+        68 => 8,
+        72 => 15,
+        _ => 0,
+    }
+}
+
+pub fn remember(mut s: Session, page: Page) {
+    if !s.recent.is_empty() && s.recent[s.recent.len() - 1].url == page.url {
+        let i = s.recent.len() - 1
+        s.recent[i].title = page.title.clone()
+        return
+    }
+    for i in 0..s.recent.len() {
+        if s.recent[i].url == page.url {
+            let _ = s.recent.try_remove(i)
+            break
+        }
+    }
+    if s.recent.len() >= 48 { let _ = s.recent.try_remove(0) }
+    s.recent.push(page.clone())
+}
+
+pub fn toggle_favorite(mut s: Session, page: Page) {
+    for i in 0..s.favorites.len() {
+        if s.favorites[i].url == page.url {
+            let _ = s.favorites.try_remove(i)
+            return
+        }
+    }
+    if s.favorites.len() < 8 { s.favorites.push(page.clone()) }
+}

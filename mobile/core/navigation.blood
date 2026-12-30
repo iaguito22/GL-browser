@@ -1,0 +1,286 @@
+namespace lumen_mobile
+
+// Action / command constants aligned with core/lumen_mobile.h and Android UI.
+pub const CMD_GET_STATE: i32 = 0
+pub const CMD_SELECT_TAB: i32 = 1
+pub const CMD_CLOSE_TAB: i32 = 2
+pub const CMD_SWITCH_SPACE: i32 = 3
+pub const CMD_OPEN_FAVORITE: i32 = 4
+pub const CMD_TOGGLE_PIN: i32 = 5
+pub const CMD_TOGGLE_FOLD: i32 = 6
+pub const CMD_ADD_SPACE: i32 = 7
+pub const CMD_TOGGLE_FAVORITE: i32 = 8
+pub const CMD_TOGGLE_BLOCKING: i32 = 9
+pub const CMD_OPEN_TAB: i32 = 10
+pub const CMD_NAVIGATE_ACTIVE: i32 = 11
+pub const CMD_CYCLE_NEXT: i32 = 13
+pub const CMD_CYCLE_PREV: i32 = 14
+pub const CMD_OPEN_HISTORY: i32 = 17
+pub const CMD_CLEAR_HISTORY: i32 = 18
+pub const CMD_RENAME_SPACE: i32 = 19
+pub const CMD_REMOVE_FAVORITE: i32 = 20
+pub const CMD_CLOSE_ACTIVE_TAB: i32 = 21
+
+pub const CMD_TOGGLE_BOOKMARK: i32 = 30
+pub const CMD_REMOVE_BOOKMARK: i32 = 31
+pub const CMD_ADD_DOWNLOAD: i32 = 32
+pub const CMD_SET_DOWNLOAD_STATUS: i32 = 33
+pub const CMD_CLEAR_DOWNLOADS: i32 = 34
+
+pub const CMD_SET_SCROLL: i32 = 40
+pub const CMD_SET_ZOOM: i32 = 41
+pub const CMD_STEP_ZOOM: i32 = 42
+pub const CMD_TOGGLE_DESKTOP_SITE: i32 = 43
+pub const CMD_TOGGLE_NIGHT_SHADE: i32 = 44
+pub const CMD_TOGGLE_NIGHT_SHADE_GLOBAL: i32 = 45
+
+pub const CMD_HIBERNATE_INACTIVE: i32 = 50
+pub const CMD_WAKE_TAB: i32 = 51
+pub const CMD_PAGE_CHANGED: i32 = 52
+pub const CMD_RESET_BLOCKED_COUNT: i32 = 53
+
+pub const CMD_POOL_SET_HIDDEN: i32 = 60
+pub const CMD_POOL_CHECK_EXPIRED: i32 = 61
+
+pub const CMD_OMNIBOX: i32 = 70
+pub const CMD_RENAME_TAB_TITLE: i32 = 71
+pub const CMD_SET_SPACE_ACCENT: i32 = 72
+pub const CMD_DELETE_SPACE: i32 = 73
+pub const CMD_OPEN_BOOKMARK: i32 = 74
+pub const CMD_NEW_EMPTY_TAB: i32 = 75
+pub const CMD_SET_SLEEPING: i32 = 76
+
+@derive(Copy)
+pub struct FaviconBadge {
+    ch: u8
+    argb: u32
+}
+
+pub fn web(url: str) -> bool {
+    let v = std.url.parse_view(url) ?? return false
+    (std.text.eq_ignore_ascii_case(v.scheme, "https") || std.text.eq_ignore_ascii_case(v.scheme, "http")) &&
+        !v.host.is_empty() && v.userinfo.is_empty()
+}
+
+pub fn resolve(input: str) -> str {
+    let q = input.trim()
+    if q.is_empty() { return "" }
+    if web(q) { return q }
+    // Never submit credentials from an invalid pasted address to the search provider.
+    if q.contains("://") && q.contains("@") { return "" }
+    if !q.contains(" ") && !q.contains("://") {
+        let local = q == "localhost" || q.starts_with("localhost:") || q.starts_with("localhost/") ||
+            q.starts_with("127.") || q.starts_with("[::1]")
+        let addr = if local { "http://$q" } else { "https://$q" }
+        if local || q.contains(".") {
+            if web(addr) { return addr }
+        }
+    }
+    let out = "https://www.google.com/search?q="
+    std.url.encode_component(mut out, q)
+    out
+}
+
+priv fn ascii_lower_eq_range(s: str, from: u64, to: u64, lit: str) -> bool {
+    let n = to - from
+    if n != lit.len() { return false }
+    for i in 0..n {
+        if std.text.ascii_lower(s.byte(from + i)) != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn host_matches_domain(host: str, domain: str) -> bool {
+    let hlen = host.len()
+    let dlen = domain.len()
+    if hlen < dlen { return false }
+    let start = hlen - dlen
+    if start > 0 && host.byte(start - 1) != 46 { return false }
+    for i in 0..dlen {
+        if std.text.ascii_lower(host.byte(start + i)) != domain.byte(i) { return false }
+    }
+    true
+}
+
+// Returns clean lowercase domain without leading `www.` or `m.` when safe.
+pub fn display_host(url: str) -> str {
+    if url.is_empty() { return "New Tab" }
+    let v = std.url.parse_view(url) ?? return ""
+    let raw = v.host
+    if raw.is_empty() { return "" }
+    let off: u64 = 0
+    if raw.len() > 7 && ascii_lower_eq_range(raw, 0, 4, "www.") {
+        off = 4
+    } else if raw.len() > 5 && ascii_lower_eq_range(raw, 0, 2, "m.") {
+        off = 2
+    }
+    let has_dot = for i in off..raw.len() {
+        if raw.byte(i) == 46 {
+            break true
+        }
+    } else {
+        false
+    }
+    let start = if has_dot { off } else { 0 }
+    let buf = Vec.with_capacity<u8>(raw.len() - start)
+    for i in start..raw.len() {
+        buf.push(std.text.ascii_lower(raw.byte(i)))
+    }
+    std.bytes.Bytes.from_vec(move buf).to_str() ?? ""
+}
+
+priv fn ascii_upper(b: u8) -> u8 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+@overflow(wrap)
+priv fn hash_host_color(host: str) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..host.len() {
+        let c = std.text.ascii_lower(host.byte(i)).to_u32()
+        h = (h ^ c) * 16777619
+    }
+    match h % 8 {
+        0 => 0xFFE5533D,
+        1 => 0xFF3B82F6,
+        2 => 0xFF10B981,
+        3 => 0xFF8B5CF6,
+        4 => 0xFFF59E0B,
+        5 => 0xFFEC4899,
+        6 => 0xFF06B6D4,
+        _ => 0xFF6366F1,
+    }
+}
+
+pub fn favicon_badge(url: str) -> FaviconBadge {
+    if url.is_empty() {
+        return FaviconBadge { ch: 76, argb: 0xFFE8253E } // 'L' Blood red
+    }
+    let v = std.url.parse_view(url) ?? return FaviconBadge { ch: 63, argb: 0xFF52525B }
+    let host = v.host
+    if host.is_empty() {
+        return FaviconBadge { ch: 63, argb: 0xFF52525B }
+    }
+    // Strip common app/mobile prefixes without allocation.
+    let off: u64 = 0
+    if host.len() > 7 && ascii_lower_eq_range(host, 0, 4, "www.") {
+        off = 4
+    } else if host.len() > 8 && ascii_lower_eq_range(host, 0, 5, "open.") {
+        off = 5
+    } else if host.len() > 7 && ascii_lower_eq_range(host, 0, 4, "app.") {
+        off = 4
+    } else if host.len() > 9 && ascii_lower_eq_range(host, 0, 6, "music.") {
+        off = 6
+    } else if host.len() > 5 && ascii_lower_eq_range(host, 0, 2, "m.") {
+        off = 2
+    }
+    let first = if off < host.len() { ascii_upper(host.byte(off)) } else { 76 }
+    if host_matches_domain(host, "blood-lang.org") {
+        return FaviconBadge { ch: 66, argb: 0xFFE8253E } // Blood red 'B'
+    }
+    if host_matches_domain(host, "wikipedia.org") {
+        return FaviconBadge { ch: 87, argb: 0xFF2B2B2F } // Serif dark 'W'
+    }
+    if host_matches_domain(host, "discord.com") {
+        return FaviconBadge { ch: 68, argb: 0xFF5865F2 } // Blurple 'D'
+    }
+    if host_matches_domain(host, "spotify.com") {
+        return FaviconBadge { ch: 83, argb: 0xFF1DB954 } // Spotify green 'S'
+    }
+    if host_matches_domain(host, "youtube.com") || host_matches_domain(host, "youtu.be") {
+        return FaviconBadge { ch: 89, argb: 0xFFFF0033 } // YouTube red 'Y'
+    }
+    if host_matches_domain(host, "reddit.com") {
+        return FaviconBadge { ch: 82, argb: 0xFFFF4500 } // Reddit orange 'R'
+    }
+    if host_matches_domain(host, "github.com") {
+        return FaviconBadge { ch: 71, argb: 0xFF24292F } // GitHub slate 'G'
+    }
+    if host_matches_domain(host, "chatgpt.com") || host_matches_domain(host, "openai.com") {
+        return FaviconBadge { ch: 67, argb: 0xFF10A37F } // OpenAI teal 'C'
+    }
+    if host_matches_domain(host, "google.com") {
+        return FaviconBadge { ch: 71, argb: 0xFF4285F4 } // Google blue 'G'
+    }
+    if host_matches_domain(host, "news.ycombinator.com") {
+        return FaviconBadge { ch: 89, argb: 0xFFFF6600 } // HN orange 'Y'
+    }
+    if host_matches_domain(host, "x.com") || host_matches_domain(host, "twitter.com") {
+        return FaviconBadge { ch: 88, argb: 0xFF18181B }
+    }
+    if host_matches_domain(host, "twitch.tv") {
+        return FaviconBadge { ch: 84, argb: 0xFF9146FF }
+    }
+    let ch = if (first >= 65 && first <= 90) || (first >= 48 && first <= 57) { first } else { 76 }
+    FaviconBadge { ch: ch, argb: hash_host_color(host) }
+}
+
+// Lightweight zero-alloc ad & tracker host/suffix ruleset (42 well-known domains).
+pub const BLOCK_RULES: [str; 42] = [
+    "doubleclick.net",
+    "googlesyndication.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "applovin.com",
+    "adnxs.com",
+    "scorecardresearch.com",
+    "adsrvr.org",
+    "taboola.com",
+    "outbrain.com",
+    "hotjar.com",
+    "criteo.com",
+    "criteo.net",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "advertising.com",
+    "adroll.com",
+    "quantserve.com",
+    "moatads.com",
+    "amazon-adsystem.com",
+    "media.net",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "mgid.com",
+    "revcontent.com",
+    "zedo.com",
+    "chartbeat.net",
+    "newrelic.com",
+    "nr-data.net",
+    "mixpanel.com",
+    "segment.io",
+    "amplitude.com",
+    "branch.io",
+    "appsflyer.com",
+    "connect.facebook.net",
+    "ads-twitter.com",
+]
+
+// Zero heap allocation exact/dot-boundary suffix match (case-insensitive ASCII).
+pub fn blocked_host(host: str) -> bool {
+    if host.is_empty() { return false }
+    for domain in BLOCK_RULES {
+        if host_matches_domain(host, domain) { return true }
+    }
+    false
+}
+
+pub fn is_blocked_url(url: str) -> bool {
+    let v = std.url.parse_view(url) ?? return false
+    if v.host.is_empty() { return false }
+    blocked_host(v.host)
+}
+
+pub fn record_block(mut s: Session, url: str, main_frame: bool) -> bool {
+    if !s.blocking || main_frame { return false }
+    if is_blocked_url(url) {
+        s.blocked_total += 1
+        return true
+    }
+    false
+}

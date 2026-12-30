@@ -1,0 +1,68 @@
+namespace lumen
+
+test "address resolution and domain boundaries" {
+    assert resolve(" example.org/a ") == "https://example.org/a"
+    assert resolve("localhost:8080") == "http://localhost:8080"
+    assert resolve("a b&c") == "https://www.google.com/search?q=a%20b%26c"
+    assert resolve("javascript:alert(1)").starts_with("https://www.google.com/")
+    assert !web("file:///C:/test")
+    assert !web("https://evil@site.com")
+    assert resolve("https://user:pass@example.org") == ""
+    assert blocked_host("ad.doubleclick.net")
+    assert !blocked_host("nondoubleclick.net")
+    assert !blocked_host("doubleclick.net.test")
+    for host in BLOCK_RULES {
+        assert blocked_host(host)
+        assert blocked_host("ads.$host")
+        assert !blocked_host("other$host")
+    }
+}
+
+test "only digit shortcuts address spaces" (seed: u64, mut t: std.Tape) {
+    let key = t.pick(256)
+    let code = shortcut(key, t.pick(2) == 1)
+    assert (code >= 100) == (key >= 49 && key <= 57)
+    assert shortcut(9, true) == 14 && shortcut(9, false) == 13
+    assert shortcut(84, false) == 10 && shortcut(76, false) == 11
+    assert shortcut(83, false) == 12 && shortcut(87, false) == 21
+}
+
+test "mock file round trip keeps pinned scroll, spaces and recent pages" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let s = fresh()
+        let p = Page { url: "https://example.org/", title: "Luz ☀" }
+        add_space(mut s)
+        remember(mut s, p)
+        remember(mut s, p)
+        toggle_favorite(mut s, p)
+        open_tab(mut s, move p)
+        let y = t.pick(100000)
+        s.spaces[3].tabs[0].scroll = y
+        s.spaces[3].tabs[0].pinned = true
+        s.sleeping = true
+        save("test.json", s)?
+        let restored = load("test.json")
+        assert restored.current == 3 && restored.recent.len() == 1
+        assert restored.spaces[3].tabs[0].scroll == y
+        assert std.json.encode(s) == std.json.encode(restored)
+        s.current = 90
+        save("test.json", s)?
+        assert load("test.json").current == 0
+        std.sys.write_text("test.json", "{")?
+        assert load("test.json").spaces.len() == 3
+    }
+}
+
+test "recent pages stay bounded and ordered" {
+    let s = fresh()
+    for i in 0..80 {
+        remember(mut s, Page { url: "https://example.org/$i", title: "Page $i" })
+    }
+    assert s.recent.len() == 48
+    assert s.recent[0].title == "Page 32"
+    remember(mut s, Page { url: "https://example.org/32", title: "Updated" })
+    assert s.recent.len() == 48 && s.recent[47].title == "Updated"
+    assert s.recent[0].title == "Page 33"
+    apply(mut s, 18, 0, "")
+    assert s.recent.is_empty()
+}

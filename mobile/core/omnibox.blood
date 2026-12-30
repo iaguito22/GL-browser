@@ -1,0 +1,159 @@
+namespace lumen_mobile
+
+priv const MAX_SUGGESTIONS: u64 = 12
+
+priv fn matches_query(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let _ = std.text.find_fold_from(haystack, needle, 0) ?? return false
+    true
+}
+
+priv struct SuggestionRow {
+    kind: str
+    title: str
+    subtitle: str
+    url: str
+    action: i32
+    index: u64 = 0
+    accent: u32
+}
+
+priv fn push_suggestion(mut w: std.json.Writer, row: SuggestionRow) {
+    w.begin_object()
+    w.field_str("kind", row.kind)
+    w.field_str("title", row.title)
+    w.field_str("subtitle", row.subtitle)
+    w.field_str("url", row.url)
+    w.field_i64("action", row.action.to_i64())
+    w.field_u64("index", row.index)
+    w.field_u64("accent", row.accent.to_u64())
+    w.end_object()
+}
+
+// Fast ranked suggestion engine returning compact JSON array of suggestions.
+pub fn suggest_json(s: Session, query: str) -> str {
+    let q = query.trim()
+    let w = std.json.Writer.with_capacity(512)
+    w.begin_array()
+    let count: u64 = 0
+
+    // 1. Smart URL or Google Search primary row when query is non-empty.
+    if !q.is_empty() {
+        let resolved = resolve(q)
+        if !resolved.is_empty() {
+            let is_direct = !resolved.starts_with("https://www.google.com/search?q=")
+            let badge = favicon_badge(resolved)
+            if is_direct {
+                let host = display_host(resolved)
+                push_suggestion(mut w, SuggestionRow {
+                    kind: "url", title: host, subtitle: resolved.clone(), url: move resolved,
+                    action: CMD_NAVIGATE_ACTIVE, accent: badge.argb,
+                })
+            } else {
+                push_suggestion(mut w, SuggestionRow {
+                    kind: "search", title: q.clone(), subtitle: "Search Google", url: move resolved,
+                    action: CMD_NAVIGATE_ACTIVE, accent: 0xFF4285F4,
+                })
+            }
+            count += 1
+        }
+    }
+
+    // 2. Open tabs in current space (switch action).
+    let cur = s.current
+    if cur < s.spaces.len() {
+        let tabs = s.spaces[cur].tabs
+        for i in 0..tabs.len() {
+            if count >= MAX_SUGGESTIONS { break }
+            let tab = tabs[i]
+            let label = if tab.page.title.is_empty() { display_host(tab.page.url) } else { tab.page.title.clone() }
+            if matches_query(label, q) || matches_query(tab.page.url, q) {
+                let badge = favicon_badge(tab.page.url)
+                let sub = if tab.hibernated { "Switch · Sleeping" } else { "Switch tab" }
+                push_suggestion(mut w, SuggestionRow {
+                    kind: "tab", title: move label, subtitle: sub, url: tab.page.url.clone(),
+                    action: CMD_SELECT_TAB, index: i, accent: badge.argb,
+                })
+                count += 1
+            }
+        }
+    }
+
+    // 3. Bookmarks.
+    for i in 0..s.bookmarks.len() {
+        if count >= MAX_SUGGESTIONS { break }
+        let b = s.bookmarks[i]
+        if matches_query(b.title, q) || matches_query(b.url, q) {
+            let badge = favicon_badge(b.url)
+            push_suggestion(mut w, SuggestionRow {
+                kind: "bookmark", title: b.title.clone(), subtitle: display_host(b.url), url: b.url.clone(),
+                action: CMD_OPEN_BOOKMARK, index: i, accent: badge.argb,
+            })
+            count += 1
+        }
+    }
+
+    // 4. Recent history (newest first).
+    let rlen = s.recent.len()
+    for step in 0..rlen {
+        if count >= MAX_SUGGESTIONS { break }
+        let i = rlen - 1 - step
+        let h = s.recent[i]
+        if matches_query(h.title, q) || matches_query(h.url, q) {
+            let badge = favicon_badge(h.url)
+            push_suggestion(mut w, SuggestionRow {
+                kind: "history", title: h.title.clone(), subtitle: display_host(h.url), url: h.url.clone(),
+                action: CMD_OPEN_HISTORY, index: i, accent: badge.argb,
+            })
+            count += 1
+        }
+    }
+
+    // 5. Quick actions.
+    if count < MAX_SUGGESTIONS && matches_query("Hibernate inactive tabs", q) {
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "Hibernate inactive tabs", subtitle: "Free WebView memory",
+            url: "", action: CMD_HIBERNATE_INACTIVE, accent: 0xFF6366F1,
+        })
+        count += 1
+    }
+    if count < MAX_SUGGESTIONS && matches_query("Toggle Night Shade dark mode", q) {
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "Toggle Night Shade", subtitle: "Invert bright pages",
+            url: "", action: CMD_TOGGLE_NIGHT_SHADE, accent: 0xFF8B5CF6,
+        })
+        count += 1
+    }
+    if count < MAX_SUGGESTIONS && matches_query("Toggle Desktop Site", q) {
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "Toggle Desktop Site", subtitle: "Switch user agent",
+            url: "", action: CMD_TOGGLE_DESKTOP_SITE, accent: 0xFF3B82F6,
+        })
+        count += 1
+    }
+    if count < MAX_SUGGESTIONS && matches_query("Toggle Ad Blocker trackers", q) {
+        let state = if s.blocking { "On" } else { "Off" }
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "Toggle Ad Blocker", subtitle: "Currently $state · ${s.blocked_total} blocked",
+            url: "", action: CMD_TOGGLE_BLOCKING, accent: 0xFF34C759,
+        })
+        count += 1
+    }
+    if count < MAX_SUGGESTIONS && matches_query("New Space workspace", q) {
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "New Space", subtitle: "Create a new Space",
+            url: "", action: CMD_ADD_SPACE, accent: 0xFF10B981,
+        })
+        count += 1
+    }
+    if count < MAX_SUGGESTIONS && matches_query("Clear History", q) {
+        push_suggestion(mut w, SuggestionRow {
+            kind: "action", title: "Clear History", subtitle: "Remove recent pages",
+            url: "", action: CMD_CLEAR_HISTORY, accent: 0xFFEF4444,
+        })
+        count += 1
+    }
+
+    w.end_array()
+    w.finish()
+}

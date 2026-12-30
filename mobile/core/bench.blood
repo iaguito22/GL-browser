@@ -1,0 +1,62 @@
+namespace lumen_mobile
+
+priv fn populated() -> Session {
+    let s = fresh()
+    for i in 0..100 {
+        open_tab(mut s, Page { url: "https://example.org/page/$i", title: "Tab $i" })
+    }
+    s
+}
+
+pub fn bench_startup(mut b: std.perf.Bencher) -> u64 {
+    let count: u64 = 0
+    while b.step() {
+        let s = fresh()
+        count += s.favorites.len().black_box()
+    }
+    count
+}
+
+pub fn bench_switch_lease(mut b: std.perf.Bencher) -> u64 {
+    let s = populated()
+    let lease = Lease {}
+    while b.step() {
+        cycle_tab(mut s.spaces[0], false)
+        let _ = reconcile(mut lease, active(s))
+        let _ = lease.owner.black_box()
+    }
+    lease.owner
+}
+
+pub fn bench_adblock(mut b: std.perf.Bencher) -> u64 {
+    let hosts: [str; 2] = ["blood-lang.org", "pagead2.googlesyndication.com"]
+    let hits: u64 = 0
+    let idx: u64 = 0
+    while b.step() {
+        let pick = idx.black_box() % 2
+        if blocked_host(hosts[pick]) { hits += 1 }
+        idx += 1
+    }
+    hits
+}
+
+pub fn bench_spring(mut b: std.perf.Bencher) -> u64 {
+    let sp = Spring { value: 0.0, target: 100.0, velocity: 0.0, stiffness: 380.0, damping: 32.0 }
+    let steps: u64 = 0
+    while b.step() {
+        let _ = spring_step(mut sp, 0.016)
+        if spring_settled(sp) { sp.value = 0.0 }
+        steps += 1
+    }
+    steps
+}
+
+pub fn bench_restore_100(mut b: std.perf.Bencher) -> u64 {
+    let json = serialize(populated())
+    let count: u64 = 0
+    while b.step() {
+        let s = deserialize(json)
+        if valid(s) { count += active(s) }
+    }
+    count
+}

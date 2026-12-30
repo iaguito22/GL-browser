@@ -1,0 +1,146 @@
+namespace lumen
+
+extern service Desktop {
+    fn start(dir: [u8]) -> bool = "lumen_start"
+    fn block_rule(domain: [u8]) = "lumen_block_rule"
+    fn next(mut index: u64, mut owner: u64, mut y: u64, mut text: [u8], mut title: [u8]) -> u64 = "lumen_next"
+    fn begin(space: u64, selected: u64, flags: u64) = "lumen_begin"
+    fn row(kind: u64, name: [u8], url: [u8]) = "lumen_row"
+    fn present() = "lumen_present"
+    fn render(id: u64, url: [u8], y: u64) = "lumen_render"
+    fn control(code: u64) = "lumen_control"
+    fn finish() = "lumen_finish"
+}
+
+@export("lumen_blocked")
+pub fn filter(host: [u8]) -> bool {
+    let name = std.text.from_utf8_slice(host) ?? return false
+    blocked_host(name)
+}
+
+// Selection, flags and visibility changes reuse the existing native rows.
+priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
+    let w = s.current
+    let flags: u64 = 0
+    if s.sidebar { flags += 1 }
+    if s.blocking { flags += 2 }
+    if s.spaces[w].folded { flags += 4 }
+    if paused { flags += 8 }
+    let reuse = match code {
+        1 | 6 | 9 | 12 | 13 | 14 | 15 | 16 | 33 | 34 => true,
+        _ => false,
+    }
+    if reuse { flags += 16 }
+    if code == 30 { flags += 32 }
+    Desktop.begin(w, s.spaces[w].selected, flags)
+    if reuse { Desktop.present(); return }
+    if code == 30 {
+        let i = s.spaces[w].selected
+        Desktop.row(30, s.spaces[w].tabs[i].page.title, s.spaces[w].tabs[i].page.url)
+        for p in s.recent { Desktop.row(17, p.title, p.url) }
+        Desktop.present()
+        return
+    }
+    for space in s.spaces { Desktop.row(3, space.name, "") }
+    for p in s.favorites { Desktop.row(4, p.title, p.url) }
+    for tab in s.spaces[w].tabs {
+        Desktop.row(if tab.pinned { 5 } else { 1 }, tab.page.title, tab.page.url)
+    }
+    for p in s.recent { Desktop.row(17, p.title, p.url) }
+    Desktop.present()
+}
+
+priv fn sync_view(s: Session, mut l: Lease, target: u64, navigate: bool) needs { Desktop } {
+    let changed = reconcile(mut l, target)
+    if changed || navigate {
+        if target == 0 { Desktop.render(0, "", 0) }
+        else {
+            let w = s.current
+            let i = s.spaces[w].selected
+            Desktop.render(target, s.spaces[w].tabs[i].page.url, s.spaces[w].tabs[i].scroll)
+        }
+    }
+}
+
+priv fn unpack(buf: [u8]) -> str {
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0 { n += 1 }
+    std.text.from_utf8_slice(buf[0..n]) ?? ""
+}
+
+priv fn persist(path: str, s: Session) needs { Desktop, std.sys.Fs } {
+    save(path, s) catch { std.sys.IoError { .. } => Desktop.control(99) }
+}
+
+priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(dir, "session.json")
+    let s = load(path)
+    let lease = Lease {}
+    let paused = s.sleeping && active(s) != 0
+    let hidden = false
+    let data = Vec.filled<u8>(32768, 0)
+    let title = Vec.filled<u8>(2048, 0)
+    publish(s, paused, 0)
+    if !paused { sync_view(s, mut lease, active(s), false) }
+    if active(s) == 0 { Desktop.control(10) }
+    loop {
+        let index: u64 = 0
+        let owner: u64 = 0
+        let scroll = std.u64.MAX
+        let code = Desktop.next(mut index, mut owner, mut scroll, mut data, mut title)
+        if scroll != std.u64.MAX { snapshot(mut s, owner, scroll) }
+        if code == 0 { persist(path, s); break }
+        if code == 31 { persist(path, s); continue }
+        if code == 30 {
+            if owner == lease.owner && owner != 0 {
+                let w = s.current
+                let i = s.spaces[w].selected
+                let url = unpack(data)
+                let name = unpack(title)
+                if s.spaces[w].tabs[i].page.title == name && s.spaces[w].tabs[i].page.url == url { continue }
+                page_changed(mut s, owner, Page { url: move url, title: move name })
+                publish(s, paused, code)
+                Desktop.control(31)
+            }
+            continue
+        }
+        if code == 40 {
+            code = shortcut(index % 256, index >= 256)
+            if code == 0 { continue }
+            if code == 10 || code == 11 || code == 22 { Desktop.control(code); continue }
+            if code >= 100 { index = code - 100; code = 3 }
+        }
+        let previous = active(s)
+        if code == 32 || code == 33 {
+            hidden = code == 32
+            visibility(mut lease, hidden)
+            if hidden { continue }
+        } else if code == 34 {
+            if !hidden || !expired(lease) { continue }
+        } else if code == 15 { paused = !paused && previous != 0 }
+        else {
+            apply(mut s, code, index, unpack(data))
+            if previous != active(s) || code == 1 || code == 4 || code == 11 || code == 16 { paused = false }
+        }
+        s.sleeping = paused
+        publish(s, paused, code)
+        let target = if paused || hidden { 0 } else { active(s) }
+        sync_view(s, mut lease, target, code == 11)
+        Desktop.control(31)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Desktop } {
+        if std.sys.Env.var("LUMEN_PROFILE") is .Some(value) {
+            if value == "session" { return profile_session() }
+        }
+        let base = std.sys.Env.var("LUMEN_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Lumen")
+        std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
+        if !Desktop.start(base) { return 2 }
+        for domain in BLOCK_RULES { Desktop.block_rule(domain) }
+        run(base)
+        Desktop.finish()
+        0
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "lumen_mobile"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["lm_*"]
+    } }
+}

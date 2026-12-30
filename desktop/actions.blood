@@ -1,0 +1,77 @@
+namespace lumen
+
+// Actions 1..19 correspond to sidebar and palette rows. All indexes are
+// checked again here since a WebView callback can invalidate a pending row.
+pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
+    let w = s.current
+    let i = s.spaces[w].selected
+    let n = s.spaces[w].tabs.len()
+    match code {
+        1 => if index < n {
+            s.spaces[w].selected = index
+            if s.spaces[w].tabs[index].pinned { s.spaces[w].folded = false }
+        },
+        2 => close_tab(mut s.spaces[w], index),
+        3 => if index < s.spaces.len() { s.current = index },
+        4 => if index < s.favorites.len() {
+            let page = s.favorites[index].clone()
+            for j in 0..n {
+                if s.spaces[w].tabs[j].page.url == page.url {
+                    s.spaces[w].selected = j
+                    if s.spaces[w].tabs[j].pinned { s.spaces[w].folded = false }
+                    return
+                }
+            }
+            open_tab(mut s, move page)
+        },
+        5 => if index < n {
+            s.spaces[w].tabs[index].pinned = !s.spaces[w].tabs[index].pinned
+            s.spaces[w].folded = false
+        },
+        6 => s.spaces[w].folded = !s.spaces[w].folded,
+        7 => add_space(mut s),
+        8 => if n > 0 {
+            let p = s.spaces[w].tabs[i].page.clone()
+            toggle_favorite(mut s, p)
+        },
+        9 => s.blocking = !s.blocking,
+        10 | 11 => {
+            let url = resolve(text)
+            if !url.is_empty() {
+                let page = Page { title: url.clone(), url: move url }
+                if code == 11 && n > 0 {
+                    s.spaces[w].tabs[i].page = move page
+                    s.spaces[w].tabs[i].scroll = 0
+                } else { open_tab(mut s, move page) }
+            }
+        },
+        12 => s.sidebar = !s.sidebar,
+        13 | 14 => cycle(mut s.spaces[w], code == 14),
+        17 => if index < s.recent.len() {
+            let p = s.recent[index].clone()
+            open_tab(mut s, move p)
+        },
+        18 => s.recent.clear(),
+        19 => if !text.is_empty() && text.len() <= 80 { s.spaces[w].name = text.clone() },
+        20 => if index < s.favorites.len() { let _ = s.favorites.try_remove(index) },
+        21 => close_tab(mut s.spaces[w], i),
+        _ => {},
+    }
+}
+
+pub fn snapshot(mut s: Session, owner: u64, y: u64) {
+    if owner != 0 && active(s) == owner {
+        let w = s.current
+        let i = s.spaces[w].selected
+        s.spaces[w].tabs[i].scroll = y
+    }
+}
+
+pub fn page_changed(mut s: Session, owner: u64, move page: Page) {
+    if owner == 0 || active(s) != owner || !web(page.url) { return }
+    let w = s.current
+    let i = s.spaces[w].selected
+    if page.url != s.spaces[w].tabs[i].page.url { s.spaces[w].tabs[i].scroll = 0 }
+    remember(mut s, page)
+    s.spaces[w].tabs[i].page = move page
+}
