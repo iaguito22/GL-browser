@@ -3,23 +3,11 @@
 #include <WebView2EnvironmentOptions.h>
 
 static vector<wstring> patterns;
-static wstring cachedCosmeticCss;
-static bool cosmeticCssLoaded = false;
+static wstring cachedCosmeticScript;
+static bool cosmeticScriptLoaded = false;
 
 extern "C" void lumen_block_rule(Bytes dom, size_t n) {
     patterns.push_back(L"*://*" + wide(dom, n) + L"/*");
-}
-
-static const wstring &getCosmeticCss() {
-    if (!cosmeticCssLoaded) {
-        cosmeticCssLoaded = true;
-        unsigned char buf[1024] = {};
-        U n = lumen_cosmetic_css(buf, sizeof(buf));
-        if (n > 0 && n <= sizeof(buf)) {
-            cachedCosmeticCss = wide(buf, size_t(n));
-        }
-    }
-    return cachedCosmeticCss;
 }
 
 static wstring jsEscape(const wstring &s) {
@@ -31,35 +19,45 @@ static wstring jsEscape(const wstring &s) {
             out.push_back(c);
         } else if (c == L'\n') {
             out += L"\\n";
-        } else if (c == L'\r') {
-            continue;
-        } else {
+        } else if (c != L'\r') {
             out.push_back(c);
         }
     }
     return out;
 }
 
-static void injectCosmeticIfAllowed(ICoreWebView2 *v, const wstring &pageHost) {
+static const wstring &getCosmeticScript() {
+    if (!cosmeticScriptLoaded) {
+        cosmeticScriptLoaded = true;
+        unsigned char buf[1024] = {};
+        U n = lumen_cosmetic_css(buf, sizeof(buf));
+        if (n > 0 && n <= sizeof(buf)) {
+            wstring css = wide(buf, size_t(n));
+            size_t brace = css.find(L'{');
+            if (brace != wstring::npos && brace > 0) {
+                cachedCosmeticScript =
+                    L"(()=>{if(document.getElementById('lumen-cosmetic')||!document.querySelector('" +
+                    jsEscape(css.substr(0, brace)) +
+                    L"'))return;const s=document.createElement('style');s.id='lumen-cosmetic';s.textContent='" +
+                    jsEscape(css) + L"';(document.head||document.documentElement).appendChild(s);})()";
+            }
+        }
+    }
+    return cachedCosmeticScript;
+}
+
+static void injectCosmeticFromSource(ICoreWebView2 *v) {
     if (!v || !blocking || settingsState.adblockLevel < 1 || !settingsState.cosmeticFilter || !cosmeticMeta)
         return;
-    if (isAllowlisted(pageHost))
+    const auto &script = getCosmeticScript();
+    if (script.empty())
         return;
-    const auto &css = getCosmeticCss();
-    if (css.empty())
-        return;
-    size_t brace = css.find(L'{');
-    if (brace == wstring::npos || brace == 0)
-        return;
-    wstring sel = jsEscape(css.substr(0, brace));
-    wstring script = L"(()=>{if(document.getElementById('lumen-cosmetic'))return;"
-                     L"if(!document.querySelector('" +
-                     sel +
-                     L"'))return;"
-                     L"const s=document.createElement('style');s.id='lumen-cosmetic';"
-                     L"s.textContent='" +
-                     jsEscape(css) + L"';(document.head||document.documentElement).appendChild(s);})()";
-    v->ExecuteScript(script.c_str(), nullptr);
+    LPWSTR src = nullptr;
+    if (SUCCEEDED(v->get_Source(&src)) && src) {
+        if (!isAllowlisted(clean(src)))
+            v->ExecuteScript(script.c_str(), nullptr);
+        CoTaskMemFree(src);
+    }
 }
 
 static void metadata() {
@@ -83,11 +81,9 @@ static void metadata() {
     }
 }
 
-static void applyLeanSettings(ICoreWebView2 *targetWeb) {
-    if (!targetWeb)
-        return;
+static void applyLeanSettings(ICoreWebView2 *v) {
     ComPtr<ICoreWebView2Settings> s;
-    if (SUCCEEDED(targetWeb->get_Settings(&s)) && s) {
+    if (SUCCEEDED(v->get_Settings(&s)) && s) {
         s->put_IsStatusBarEnabled(FALSE);
         s->put_AreHostObjectsAllowed(FALSE);
         s->put_IsWebMessageEnabled(FALSE);
@@ -110,8 +106,7 @@ static void applyLeanSettings(ICoreWebView2 *targetWeb) {
     }
     ComPtr<ICoreWebView2_13> v13;
     ComPtr<ICoreWebView2Profile> profile;
-    if (SUCCEEDED(targetWeb->QueryInterface(IID_PPV_ARGS(&v13))) && SUCCEEDED(v13->get_Profile(&profile)) &&
-        profile) {
+    if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&v13))) && SUCCEEDED(v13->get_Profile(&profile)) && profile) {
         profile->put_PreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
         ComPtr<ICoreWebView2Profile6> p6;
         if (SUCCEEDED(profile.As(&p6))) {
@@ -142,7 +137,7 @@ static void syncMemoryTarget() {
                 return;
             }
             if (isViewSuspended)
-                return; // Never call put_MemoryUsageTargetLevel while suspended!
+                return; // Never call put_MemoryUsageTargetLevel while suspended.
         } else if (isViewSuspended) {
             v3->Resume();
             isViewSuspended = false;
@@ -150,35 +145,33 @@ static void syncMemoryTarget() {
         }
     }
     ComPtr<ICoreWebView2_19> v19;
-    if (SUCCEEDED(web.As(&v19))) {
+    if (SUCCEEDED(web.As(&v19)))
         v19->put_MemoryUsageTargetLevel(wantLow ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
                                                 : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-    }
 }
 
-static void installFilterOn(ICoreWebView2 *targetWeb, bool isPrimary) {
-    if (!targetWeb)
-        return;
-    // Scoped hot filters ONLY (never catch-all * — preserves Speedometer 3.1!).
+static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
+    // Scoped hot filters only (never catch-all * — preserves Speedometer 3.1).
     for (const auto &pattern : patterns)
-        targetWeb->AddWebResourceRequestedFilter(pattern.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        v->AddWebResourceRequestedFilter(pattern.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     EventRegistrationToken t;
-    targetWeb->add_WebResourceRequested(
+    v->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>([isPrimary](auto *sender, auto *a) -> HRESULT {
             if (!blocking || settingsState.adblockLevel == 0 || !env)
                 return S_OK;
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT type;
             a->get_ResourceContext(&type);
-            bool isDoc = (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
-            if (isDoc)
+            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
                 return S_OK;
-            // Respect per-site allowlist for current document!
-            LPWSTR docUri = nullptr;
-            if (SUCCEEDED(sender->get_Source(&docUri)) && docUri) {
-                bool docAllowed = isAllowlisted(clean(docUri));
-                CoTaskMemFree(docUri);
-                if (docAllowed)
-                    return S_OK;
+            const bool hasAllow = !settingsState.allowlist.empty();
+            if (hasAllow) {
+                LPWSTR docUri = nullptr;
+                if (SUCCEEDED(sender->get_Source(&docUri)) && docUri) {
+                    bool docAllowed = isAllowlisted(clean(docUri));
+                    CoTaskMemFree(docUri);
+                    if (docAllowed)
+                        return S_OK;
+                }
             }
             ComPtr<ICoreWebView2WebResourceRequest> req;
             LPWSTR uri = nullptr;
@@ -186,19 +179,11 @@ static void installFilterOn(ICoreWebView2 *targetWeb, bool isPrimary) {
                 return S_OK;
             wstring wuri(uri);
             CoTaskMemFree(uri);
-            wstring reqHost = clean(wuri);
-            if (isAllowlisted(reqHost))
+            if (hasAllow && isAllowlisted(clean(wuri)))
                 return S_OK;
             auto u8 = utf8(wuri);
-            bool hitBlock = lumen_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
-                                              U(std::clamp(settingsState.adblockLevel, 0, 2)), isDoc);
-            if (!hitBlock) {
-                auto hostU8 = utf8(domain(wuri));
-                if (settingsState.adblockLevel >= 2 &&
-                    lumen_blocked(reinterpret_cast<Bytes>(hostU8.data()), hostU8.size()))
-                    hitBlock = true;
-            }
-            if (hitBlock) {
+            if (lumen_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
+                                  U(std::clamp(settingsState.adblockLevel, 0, 2)), false)) {
                 ComPtr<ICoreWebView2WebResourceResponse> empty;
                 if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &empty))) {
                     a->put_Response(empty.Get());
@@ -212,24 +197,21 @@ static void installFilterOn(ICoreWebView2 *targetWeb, bool isPrimary) {
         &t);
 }
 
-static void attachFavicon(ICoreWebView2 *targetWeb, bool isPrimary) {
+static void attachFavicon(ICoreWebView2 *v) {
     ComPtr<ICoreWebView2_15> v15;
-    if (!targetWeb || FAILED(targetWeb->QueryInterface(IID_PPV_ARGS(&v15))) || !v15)
+    if (FAILED(v->QueryInterface(IID_PPV_ARGS(&v15))) || !v15)
         return;
     EventRegistrationToken t;
     v15->add_FaviconChanged(
-        Callback<ICoreWebView2FaviconChangedEventHandler>([isPrimary](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+        Callback<ICoreWebView2FaviconChangedEventHandler>([](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
             LPWSTR src = nullptr;
             if (FAILED(sender->get_Source(&src)) || !src)
                 return S_OK;
             wstring host = clean(src);
             CoTaskMemFree(src);
-            if (host.empty() || isBuiltInBrand(host))
-                return S_OK;
             ComPtr<ICoreWebView2_15> s15;
-            if (FAILED(sender->QueryInterface(IID_PPV_ARGS(&s15))))
+            if (host.empty() || isBuiltInBrand(host) || FAILED(sender->QueryInterface(IID_PPV_ARGS(&s15))))
                 return S_OK;
-            (void)isPrimary;
             s15->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
                             Callback<ICoreWebView2GetFaviconCompletedHandler>(
                                 [host](HRESULT hr, IStream *stream) -> HRESULT {
@@ -243,25 +225,68 @@ static void attachFavicon(ICoreWebView2 *targetWeb, bool isPrimary) {
         &t);
 }
 
+static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool isPrimary, bool wantFavicon,
+                             COREWEBVIEW2_COLOR bg) {
+    if (!v || !c)
+        return;
+    applyLeanSettings(v);
+    ComPtr<ICoreWebView2Controller2> c2;
+    if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
+        c2->put_DefaultBackgroundColor(bg);
+    installFilterOn(v, isPrimary);
+    if (wantFavicon)
+        attachFavicon(v);
+}
+
+static void attachCosmeticOnComplete(ICoreWebView2 *v, U *epochPtr, U id, U scrollY = 0) {
+    EventRegistrationToken t;
+    v->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>([epochPtr, id, scrollY](auto *s, auto *a) -> HRESULT {
+            if (id != *epochPtr)
+                return S_OK;
+            BOOL ok = FALSE;
+            a->get_IsSuccess(&ok);
+            if (ok) {
+                injectCosmeticFromSource(s);
+                if (scrollY) {
+                    auto sc = L"scrollTo(0," + std::to_wstring(std::min<U>(scrollY, 100000000)) + L")";
+                    s->ExecuteScript(sc.c_str(), nullptr);
+                }
+            }
+            return S_OK;
+        }).Get(),
+        &t);
+}
+
+static void resetController(U &ep, bool &creatingFlag, ComPtr<ICoreWebView2Controller> &c,
+                            ComPtr<ICoreWebView2> &w, HWND h) {
+    ++ep;
+    creatingFlag = false;
+    if (c)
+        c->Close();
+    w.Reset();
+    c.Reset();
+    if (h)
+        ShowWindow(h, SW_HIDE);
+}
+
 static void attach() {
     EventRegistrationToken t;
     const auto id = epoch;
-    applyLeanSettings(web.Get());
-    ComPtr<ICoreWebView2Controller2> c2;
-    if (SUCCEEDED(controller.As(&c2)))
-        c2->put_DefaultBackgroundColor({255, 28, 28, 36});
+    configureWebView(web.Get(), controller.Get(), true, true, {255, 28, 28, 36});
     syncMemoryTarget();
-    installFilterOn(web.Get(), true);
-    attachFavicon(web.Get(), true);
     controller->add_AcceleratorKeyPressed(
         Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([id](auto *, auto *a) -> HRESULT {
             COREWEBVIEW2_KEY_EVENT_KIND kind;
             UINT k;
             a->get_KeyEventKind(&kind);
             a->get_VirtualKey(&k);
-            if (id == epoch && k == VK_ESCAPE && (shieldOpen || contextOpen || peekOpen || findOpen)) {
+            if (id != epoch)
+                return S_OK;
+            bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+            if (k == VK_ESCAPE && (shieldOpen || contextOpen || peekOpen || findOpen)) {
                 a->put_Handled(TRUE);
-                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
+                if (down) {
                     if (contextOpen)
                         closeContextMenu();
                     else if (shieldOpen) {
@@ -269,12 +294,12 @@ static void attach() {
                         redraw();
                     } else if (findOpen)
                         closeFind();
-                    else if (peekOpen)
+                    else
                         closePeek();
                 }
-            } else if (id == epoch && accelerator(k)) {
+            } else if (accelerator(k)) {
                 a->put_Handled(TRUE);
-                if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
+                if (down) {
                     if (k == 'F')
                         openFind();
                     else if (k == VK_OEM_COMMA)
@@ -332,16 +357,11 @@ static void attach() {
             BOOL ok = FALSE;
             a->get_IsSuccess(&ok);
             if (ok) {
-                LPWSTR src = nullptr;
-                if (SUCCEEDED(v->get_Source(&src)) && src) {
-                    injectCosmeticIfAllowed(v, clean(src));
-                    CoTaskMemFree(src);
-                }
+                injectCosmeticFromSource(v);
                 if (restoreY) {
                     auto script =
                         L"(()=>{let y=" + std::to_wstring(std::min<U>(restoreY, 100000000)) +
-                        L",n=0;function "
-                        L"restore(){scrollTo(0,y);if(scrollY+1<y&&++n<10)setTimeout(restore,120)}restore()})()";
+                        L",n=0;function restore(){scrollTo(0,y);if(scrollY+1<y&&++n<10)setTimeout(restore,120)}restore()})()";
                     v->ExecuteScript(script.c_str(), nullptr);
                 }
             }
@@ -359,8 +379,7 @@ static void attach() {
             a->get_IsUserInitiated(&gesture);
             a->get_Uri(&uri);
             if (id == epoch && gesture && uri && allowed(uri)) {
-                bool wantPeek = (GetKeyState(VK_SHIFT) < 0) || (GetKeyState(VK_MENU) < 0);
-                if (wantPeek)
+                if ((GetKeyState(VK_SHIFT) < 0) || (GetKeyState(VK_MENU) < 0))
                     openPeek(uri);
                 else
                     enqueue(Event(10, 0, uri));
@@ -369,36 +388,28 @@ static void attach() {
             return S_OK;
         }).Get(),
         &t);
-    web->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([id](auto *, auto *a) -> HRESULT {
-                               COREWEBVIEW2_PROCESS_FAILED_KIND k;
-                               a->get_ProcessFailedKind(&k);
-                               if (id == epoch &&
-                                   (k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
-                                    k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED))
-                                   report(L"Web process stopped");
-                               return S_OK;
-                           }).Get(),
-                           &t);
+    web->add_ProcessFailed(
+        Callback<ICoreWebView2ProcessFailedEventHandler>([id](auto *, auto *a) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND k;
+            a->get_ProcessFailedKind(&k);
+            if (id == epoch && (k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
+                                k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED))
+                report(L"Web process stopped");
+            return S_OK;
+        }).Get(),
+        &t);
 }
 
 static void releaseSplitView() {
-    ++splitEpoch;
-    creatingSplit = false;
-    if (splitController)
-        splitController->Close();
-    splitWeb.Reset();
-    splitController.Reset();
-    if (splitPanel)
-        ShowWindow(splitPanel, SW_HIDE);
+    resetController(splitEpoch, creatingSplit, splitController, splitWeb, splitPanel);
 }
 
 static void targetSplitView() {
     if (!splitActive() || !env || !splitPanel || creatingSplit || splitController)
         return;
     creatingSplit = true;
-    U curSplitId = splitTabId;
+    U curSplitId = splitTabId, y = splitScrollY;
     wstring target = splitUrl;
-    U y = splitScrollY;
     auto hr = env->CreateCoreWebView2Controller(
         splitPanel, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [curSplitId, target, y](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
@@ -411,37 +422,10 @@ static void targetSplitView() {
                             }
                             splitController = c;
                             splitController->get_CoreWebView2(&splitWeb);
-                            applyLeanSettings(splitWeb.Get());
-                            ComPtr<ICoreWebView2Controller2> c2;
-                            if (SUCCEEDED(splitController.As(&c2)))
-                                c2->put_DefaultBackgroundColor({255, 28, 28, 36});
-                            installFilterOn(splitWeb.Get(), false);
-                            attachFavicon(splitWeb.Get(), false);
-                            EventRegistrationToken t;
+                            configureWebView(splitWeb.Get(), splitController.Get(), false, true, {255, 28, 28, 36});
                             U id = ++splitEpoch;
-                            splitWeb->add_NavigationCompleted(
-                                Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [id, y](auto *v, auto *a) -> HRESULT {
-                                        if (id != splitEpoch)
-                                            return S_OK;
-                                        BOOL ok = FALSE;
-                                        a->get_IsSuccess(&ok);
-                                        if (ok) {
-                                            LPWSTR src = nullptr;
-                                            if (SUCCEEDED(v->get_Source(&src)) && src) {
-                                                injectCosmeticIfAllowed(v, clean(src));
-                                                CoTaskMemFree(src);
-                                            }
-                                            if (y) {
-                                                auto sc = L"scrollTo(0," +
-                                                          std::to_wstring(std::min<U>(y, 100000000)) + L")";
-                                                v->ExecuteScript(sc.c_str(), nullptr);
-                                            }
-                                        }
-                                        return S_OK;
-                                    })
-                                    .Get(),
-                                &t);
+                            attachCosmeticOnComplete(splitWeb.Get(), &splitEpoch, id, y);
+                            EventRegistrationToken t;
                             splitController->add_AcceleratorKeyPressed(
                                 Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                                     [id](auto *, auto *a) -> HRESULT {
@@ -471,14 +455,7 @@ static void closePeek() {
     if (!peekOpen && !peekController)
         return;
     peekOpen = false;
-    ++peekEpoch;
-    creatingPeek = false;
-    if (peekController)
-        peekController->Close();
-    peekWeb.Reset();
-    peekController.Reset();
-    if (peekPanel)
-        ShowWindow(peekPanel, SW_HIDE);
+    resetController(peekEpoch, creatingPeek, peekController, peekWeb, peekPanel);
     peekUrl.clear();
     peekTitle.clear();
     peekHost.clear();
@@ -509,11 +486,8 @@ static void openPeek(const wstring &url, const wstring &title) {
                            }
                            peekController = c;
                            peekController->get_CoreWebView2(&peekWeb);
-                           applyLeanSettings(peekWeb.Get());
-                           ComPtr<ICoreWebView2Controller2> c2;
-                           if (SUCCEEDED(peekController.As(&c2)))
-                               c2->put_DefaultBackgroundColor({255, 24, 24, 32});
-                           installFilterOn(peekWeb.Get(), false);
+                           configureWebView(peekWeb.Get(), peekController.Get(), false, false, {255, 24, 24, 32});
+                           attachCosmeticOnComplete(peekWeb.Get(), &peekEpoch, id);
                            EventRegistrationToken t;
                            peekWeb->add_DocumentTitleChanged(
                                Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
@@ -526,24 +500,6 @@ static void openPeek(const wstring &url, const wstring &title) {
                                            redraw();
                                        }
                                        CoTaskMemFree(tt);
-                                       return S_OK;
-                                   })
-                                   .Get(),
-                               &t);
-                           peekWeb->add_NavigationCompleted(
-                               Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                   [id](auto *v, auto *a) -> HRESULT {
-                                       if (id != peekEpoch)
-                                           return S_OK;
-                                       BOOL ok = FALSE;
-                                       a->get_IsSuccess(&ok);
-                                       if (ok) {
-                                           LPWSTR src = nullptr;
-                                           if (SUCCEEDED(v->get_Source(&src)) && src) {
-                                               injectCosmeticIfAllowed(v, clean(src));
-                                               CoTaskMemFree(src);
-                                           }
-                                       }
                                        return S_OK;
                                    })
                                    .Get(),
@@ -563,8 +519,7 @@ static void runFind(bool forward, bool reset) {
         return;
     wstring q;
     if (findEdit) {
-        int len = GetWindowTextLengthW(findEdit);
-        if (len > 0) {
+        if (int len = GetWindowTextLengthW(findEdit); len > 0) {
             q.resize(size_t(len));
             GetWindowTextW(findEdit, q.data(), len + 1);
         }
@@ -580,88 +535,59 @@ static void runFind(bool forward, bool reset) {
         findLastQuery = q;
         findMatchCur = 0;
     }
-    wstring esc = jsEscape(q);
-    wstring dir = forward ? L"false" : L"true";
-    wstring script = L"(()=>{"
-                     L"const q='" +
-                     esc +
-                     L"';if(!q)return '0/0';"
-                     L"const text=(document.body&&document.body.innerText)||'';"
-                     L"const ql=q.toLowerCase(),tl=text.toLowerCase();"
-                     L"let total=0,pos=0;while((pos=tl.indexOf(ql,pos))!==-1){total++;pos+=ql.length;}"
-                     L"const ok=window.find(q,false," +
-                     dir +
-                     L",true,false,false,false);"
-                     L"return (ok?1:0)+'/'+total;"
-                     L"})()";
+    wstring script = L"(()=>{const q='" + jsEscape(q) +
+                     L"';const tl=((document.body&&document.body.innerText)||'').toLowerCase();"
+                     L"const ql=q.toLowerCase();let total=0,pos=0;"
+                     L"while((pos=tl.indexOf(ql,pos))!==-1){total++;pos+=ql.length;}"
+                     L"return (window.find(q,false," +
+                     (forward ? L"false" : L"true") + L",true,false,false,false)?1:0)+'/'+total;})()";
     web->ExecuteScript(
         script.c_str(),
-        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [forward, reset](HRESULT hr, LPCWSTR json) -> HRESULT {
-                if (SUCCEEDED(hr) && json) {
-                    wstring s(json);
-                    if (!s.empty() && s.front() == L'"')
-                        s.erase(0, 1);
-                    if (!s.empty() && s.back() == L'"')
-                        s.pop_back();
-                    size_t sl = s.find(L'/');
-                    if (sl != wstring::npos) {
-                        int ok = _wtoi(s.substr(0, sl).c_str());
-                        int total = _wtoi(s.substr(sl + 1).c_str());
-                        findMatchTotal = std::max(0, total);
-                        if (total <= 0)
-                            findMatchCur = 0;
-                        else if (reset || findMatchCur == 0)
-                            findMatchCur = ok ? 1 : 0;
-                        else if (forward)
-                            findMatchCur = (findMatchCur % total) + 1;
-                        else
-                            findMatchCur = ((findMatchCur - 2 + total) % total) + 1;
-                        redraw();
-                    }
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([forward, reset](HRESULT hr, LPCWSTR json) -> HRESULT {
+            if (SUCCEEDED(hr) && json) {
+                wstring s(json);
+                if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"')
+                    s = s.substr(1, s.size() - 2);
+                if (size_t sl = s.find(L'/'); sl != wstring::npos) {
+                    int ok = _wtoi(s.substr(0, sl).c_str());
+                    int total = std::max(0, _wtoi(s.substr(sl + 1).c_str()));
+                    findMatchTotal = total;
+                    if (total == 0)
+                        findMatchCur = 0;
+                    else if (reset || findMatchCur == 0)
+                        findMatchCur = ok ? 1 : 0;
+                    else
+                        findMatchCur = forward ? (findMatchCur % total) + 1 : ((findMatchCur - 2 + total) % total) + 1;
+                    redraw();
                 }
-                return S_OK;
-            })
-            .Get());
+            }
+            return S_OK;
+        }).Get());
 }
 
 static void updateView() {
-    bool hideForOverlay = mode != 0 || modalClosing || failed || !owner || paused || IsIconic(win);
-    bool show = controller && !hideForOverlay;
     if (pendingBlur && mode && !IsIconic(win))
         return;
-    if (controller)
-        controller->put_IsVisible(show);
-    ShowWindow(panel, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+    bool hideForOverlay = mode != 0 || modalClosing || failed || !owner || paused || IsIconic(win);
+    bool show = controller && !hideForOverlay;
     if (show) {
-        wall.reset();
-        RECT r;
-        GetClientRect(panel, &r);
-        controller->put_Bounds(r);
+        wallData.reset();
+        gpu.releaseWall();
     }
-    bool showSplit = splitController && splitActive() && !hideForOverlay;
-    if (splitController)
-        splitController->put_IsVisible(showSplit);
-    if (splitPanel)
-        ShowWindow(splitPanel, showSplit ? SW_SHOWNOACTIVATE : SW_HIDE);
-    if (showSplit && splitPanel) {
-        RECT r;
-        GetClientRect(splitPanel, &r);
-        splitController->put_Bounds(r);
-    }
-    bool showPeek = peekController && peekOpen && !mode && !modalClosing && !IsIconic(win);
-    if (peekController)
-        peekController->put_IsVisible(showPeek);
-    if (peekPanel)
-        ShowWindow(peekPanel, showPeek ? SW_SHOWNOACTIVATE : SW_HIDE);
-    if (showPeek && peekPanel) {
-        RECT r;
-        GetClientRect(peekPanel, &r);
-        peekController->put_Bounds(r);
-    }
-    // Note: WebView2 is an HWND child; if shieldOpen / findOpen / contextOpen is true,
-    // we temporarily tuck the overlapping HWND corner? Actually, keeping popovers over
-    // the sidebar (shieldOpen) avoids covering WebView2 at all!
+    auto syncPane = [](ICoreWebView2Controller *c, HWND h, bool visible) {
+        if (c)
+            c->put_IsVisible(visible);
+        if (h)
+            ShowWindow(h, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (visible && c && h) {
+            RECT r;
+            GetClientRect(h, &r);
+            c->put_Bounds(r);
+        }
+    };
+    syncPane(controller.Get(), panel, show);
+    syncPane(splitController.Get(), splitPanel, splitController && splitActive() && !hideForOverlay);
+    syncPane(peekController.Get(), peekPanel, peekController && peekOpen && !mode && !modalClosing && !IsIconic(win));
 }
 
 static void releaseView() {
@@ -674,7 +600,9 @@ static void releaseView() {
     web.Reset();
     controller.Reset();
     canBack = canForward = loading = failed = false;
-    preview.reset();
+    previewData.reset();
+    previewDirty = true;
+    gpu.releasePreview();
     if (panel)
         ShowWindow(panel, SW_HIDE);
 }
@@ -686,10 +614,10 @@ static void targetView() {
         initializing = true;
         auto options = Make<CoreWebView2EnvironmentOptions>();
         if (options) {
-            // Keep default V8 pipeline (Sparkplug/Maglev/TurboFan) & HW GPU raster ON!
-            // Never pass --js-flags=--lite-mode, --disable-gpu-shader-disk-cache, or --enable-unsafe-webgpu.
+            // Keep default V8 pipeline (Sparkplug/Maglev/TurboFan) & HW GPU raster ON.
             options->put_AdditionalBrowserArguments(
                 L"--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
+                L"--use-angle=d3d11 --force_high_performance_gpu "
                 L"--disable-background-networking --disable-default-apps --disable-component-update "
                 L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion");
             ComPtr<ICoreWebView2EnvironmentOptions6> opt6;
@@ -751,13 +679,16 @@ static void targetView() {
 
 extern "C" void lumen_render(U id, Bytes u, size_t n, U y) {
     address = wide(u, n);
-    if (owner == id && web && !failed) {
-        restoreY = 0;
-        web->Navigate(address.c_str());
+    auto syncSplit = []() {
         if (splitActive())
             targetSplitView();
         else
             releaseSplitView();
+    };
+    if (owner == id && web && !failed) {
+        restoreY = 0;
+        web->Navigate(address.c_str());
+        syncSplit();
         return;
     }
     releaseView();
@@ -766,15 +697,13 @@ extern "C" void lumen_render(U id, Bytes u, size_t n, U y) {
     if (owner) {
         loading = true;
         targetView();
-        if (splitActive())
-            targetSplitView();
-        else
-            releaseSplitView();
+        syncSplit();
     } else if (!creating) {
         releaseSplitView();
         closePeek();
         env.Reset();
         releaseDrawCache();
+        gpu.trim();
         trimWorkingSet();
     }
     redraw();
@@ -793,17 +722,14 @@ static void blurPage() {
                                                                                   HRESULT hr) -> HRESULT {
                             if (FAILED(hr) || !mode || id != blurToken)
                                 return S_OK;
-                            capture->Seek({}, STREAM_SEEK_SET, nullptr);
-                            Bitmap image(capture.Get());
-                            if (image.GetLastStatus() != Ok)
+                            int w = 0, h = 0;
+                            vector<uint32_t> px;
+                            if (!decodeStreamPBGRA(gpu.wicFactory(), capture.Get(), 48, 32, true, w, h, px))
                                 return S_OK;
-                            auto thumb = std::make_unique<Bitmap>(48, 32);
-                            {
-                                Graphics g(thumb.get());
-                                g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-                                g.DrawImage(&image, 0, 0, 48, 32);
-                            }
-                            preview = std::move(thumb);
+                            previewData.w = w;
+                            previewData.h = h;
+                            previewData.pixels = std::move(px);
+                            previewDirty = true;
                             PostMessageW(win, WM_TIMER, TIMER_BLUR, 0);
                             return S_OK;
                         }).Get());

@@ -1,26 +1,22 @@
 #pragma once
 #include "host.hpp"
+#include <atomic>
+#include <type_traits>
 
-// Tiny optional stdlib WinSock2 HTTP LAN sync server.
-// Dynamically loads ws2_32.dll ONLY while enabled -> 0 threads, 0 sockets, 0 RAM when off!
+// Tiny optional WinSock2 HTTP LAN sync server.
+// Dynamically loads ws2_32.dll ONLY while enabled -> 0 threads, 0 sockets, 0 RAM when off.
 namespace lan {
 
 using SocketT = UINT_PTR;
 static constexpr SocketT INVALID_SOCK = ~SocketT(0);
-static constexpr int AF_INET_V = 2;
-static constexpr int SOCK_STREAM_V = 1;
-static constexpr int SOL_SOCKET_V = 0xFFFF;
-static constexpr int SO_REUSEADDR_V = 0x0004;
-static constexpr int SO_RCVTIMEO_V = 0x1006;
+static constexpr int AF_INET_V = 2, SOCK_STREAM_V = 1, SOL_SOCKET_V = 0xFFFF;
+static constexpr int SO_REUSEADDR_V = 0x0004, SO_RCVTIMEO_V = 0x1006;
 
 struct WsaDataMin {
-    WORD wVersion;
-    WORD wHighVersion;
-    unsigned short iMaxSockets;
-    unsigned short iMaxUdpDg;
+    WORD wVersion, wHighVersion;
+    unsigned short iMaxSockets, iMaxUdpDg;
     char *lpVendorInfo;
-    char szDescription[257];
-    char szSystemStatus[129];
+    char szDescription[257], szSystemStatus[129];
 };
 struct InAddrMin {
     ULONG addr4;
@@ -32,10 +28,7 @@ struct SockAddrInMin {
     char sin_zero[8];
 };
 struct AddrInfoMin {
-    int ai_flags;
-    int ai_family;
-    int ai_socktype;
-    int ai_protocol;
+    int ai_flags, ai_family, ai_socktype, ai_protocol;
     size_t ai_addrlen;
     char *ai_canonname;
     SockAddrInMin *ai_addr;
@@ -60,62 +53,64 @@ struct Api {
     void(WINAPI *freeaddrinfo)(AddrInfoMin *) = nullptr;
     unsigned short(WINAPI *htons)(unsigned short) = nullptr;
     unsigned short(WINAPI *ntohs)(unsigned short) = nullptr;
-    bool loaded() const { return mod && WSAStartup && socket && bind && listen && accept && recv && send; }
+    bool loaded() const {
+        return mod && WSAStartup && WSACleanup && socket && setsockopt && bind && listen && accept && recv && send &&
+               closesocket && getsockname && htons && ntohs;
+    }
+};
+
+struct SrwGuard {
+    SRWLOCK &m;
+    explicit SrwGuard(SRWLOCK &l) : m(l) { AcquireSRWLockExclusive(&m); }
+    ~SrwGuard() { ReleaseSRWLockExclusive(&m); }
 };
 
 static Api api;
-static bool running = false;
-static SocketT listenSock = INVALID_SOCK;
+static std::atomic<bool> running{false};
+static std::atomic<SocketT> listenSock{INVALID_SOCK};
 static HANDLE serverThread = nullptr;
+static SRWLOCK lock = SRWLOCK_INIT;
 static int port = 0;
-static wstring authToken;
-static wstring localUrl;
-static wstring exportPath;
-static wstring importPath;
-static CRITICAL_SECTION lock;
-static bool lockInit = false;
-
-static void ensureLock() {
-    if (!lockInit) {
-        InitializeCriticalSection(&lock);
-        lockInit = true;
-    }
-}
+static wstring authToken, localUrl, exportPath, importPath;
 
 static bool loadApi() {
     if (api.loaded())
         return true;
-    api.mod = LoadLibraryW(L"ws2_32.dll");
+    if (!api.mod)
+        api.mod = LoadLibraryW(L"ws2_32.dll");
     if (!api.mod)
         return false;
-    auto gp = [](const char *n) { return reinterpret_cast<void *>(GetProcAddress(api.mod, n)); };
-    api.WSAStartup = reinterpret_cast<decltype(api.WSAStartup)>(gp("WSAStartup"));
-    api.WSACleanup = reinterpret_cast<decltype(api.WSACleanup)>(gp("WSACleanup"));
-    api.socket = reinterpret_cast<decltype(api.socket)>(gp("socket"));
-    api.setsockopt = reinterpret_cast<decltype(api.setsockopt)>(gp("setsockopt"));
-    api.bind = reinterpret_cast<decltype(api.bind)>(gp("bind"));
-    api.listen = reinterpret_cast<decltype(api.listen)>(gp("listen"));
-    api.accept = reinterpret_cast<decltype(api.accept)>(gp("accept"));
-    api.recv = reinterpret_cast<decltype(api.recv)>(gp("recv"));
-    api.send = reinterpret_cast<decltype(api.send)>(gp("send"));
-    api.closesocket = reinterpret_cast<decltype(api.closesocket)>(gp("closesocket"));
-    api.getsockname = reinterpret_cast<decltype(api.getsockname)>(gp("getsockname"));
-    api.gethostname = reinterpret_cast<decltype(api.gethostname)>(gp("gethostname"));
-    api.getaddrinfo = reinterpret_cast<decltype(api.getaddrinfo)>(gp("getaddrinfo"));
-    api.freeaddrinfo = reinterpret_cast<decltype(api.freeaddrinfo)>(gp("freeaddrinfo"));
-    api.htons = reinterpret_cast<decltype(api.htons)>(gp("htons"));
-    api.ntohs = reinterpret_cast<decltype(api.ntohs)>(gp("ntohs"));
+    auto load = [](auto &fn, const char *name) {
+        fn = reinterpret_cast<std::decay_t<decltype(fn)>>(GetProcAddress(api.mod, name));
+    };
+    load(api.WSAStartup, "WSAStartup");
+    load(api.WSACleanup, "WSACleanup");
+    load(api.socket, "socket");
+    load(api.setsockopt, "setsockopt");
+    load(api.bind, "bind");
+    load(api.listen, "listen");
+    load(api.accept, "accept");
+    load(api.recv, "recv");
+    load(api.send, "send");
+    load(api.closesocket, "closesocket");
+    load(api.getsockname, "getsockname");
+    load(api.gethostname, "gethostname");
+    load(api.getaddrinfo, "getaddrinfo");
+    load(api.freeaddrinfo, "freeaddrinfo");
+    load(api.htons, "htons");
+    load(api.ntohs, "ntohs");
     return api.loaded();
 }
 
 static wstring detectLanIp() {
     char name[256] = {};
-    if (api.gethostname && api.gethostname(name, sizeof(name)) == 0 && api.getaddrinfo) {
+    if (api.gethostname && api.getaddrinfo && api.freeaddrinfo && api.gethostname(name, sizeof(name)) == 0) {
         AddrInfoMin hints{};
         hints.ai_family = AF_INET_V;
         hints.ai_socktype = SOCK_STREAM_V;
         AddrInfoMin *res = nullptr;
         if (api.getaddrinfo(name, nullptr, &hints, &res) == 0 && res) {
+            wstring found;
             for (auto *p = res; p; p = p->ai_next) {
                 if (!p->ai_addr)
                     continue;
@@ -124,10 +119,12 @@ static wstring detectLanIp() {
                     continue;
                 wchar_t ip[64] = {};
                 swprintf_s(ip, L"%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-                api.freeaddrinfo(res);
-                return ip;
+                found = ip;
+                break;
             }
             api.freeaddrinfo(res);
+            if (!found.empty())
+                return found;
         }
     }
     return L"127.0.0.1";
@@ -138,11 +135,10 @@ static std::string readFileBytes(const wstring &p) {
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)
         return {};
-    DWORD sz = GetFileSize(f, nullptr);
+    DWORD sz = GetFileSize(f, nullptr), rd = 0;
     std::string out;
     if (sz > 0 && sz < 4 * 1024 * 1024) {
         out.resize(sz);
-        DWORD rd = 0;
         ReadFile(f, out.data(), sz, &rd, nullptr);
         out.resize(rd);
     }
@@ -150,40 +146,69 @@ static std::string readFileBytes(const wstring &p) {
     return out;
 }
 
-static bool writeFileBytes(const wstring &p, const std::string &data) {
+static bool writeFileBytes(const wstring &p, const char *data, size_t len) {
     HANDLE f = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)
         return false;
     DWORD wr = 0;
-    BOOL ok = WriteFile(f, data.data(), DWORD(data.size()), &wr, nullptr);
+    BOOL ok = WriteFile(f, data, DWORD(len), &wr, nullptr);
     CloseHandle(f);
-    return ok && wr == data.size();
+    return ok && wr == len;
 }
 
-static void sendHttp(SocketT c, const char *status, const char *ctype, const std::string &body) {
-    std::string hdr = std::string("HTTP/1.1 ") + status +
-                      "\r\nContent-Type: " + ctype +
-                      "\r\nContent-Length: " + std::to_string(body.size()) +
-                      "\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
-    api.send(c, hdr.data(), int(hdr.size()), 0);
-    if (!body.empty())
-        api.send(c, body.data(), int(body.size()), 0);
+static void sendAll(SocketT c, const char *data, size_t len) {
+    while (len > 0) {
+        int n = api.send(c, data, int(std::min<size_t>(len, 65536)), 0);
+        if (n <= 0)
+            break;
+        data += n;
+        len -= size_t(n);
+    }
+}
+
+static void sendJson(SocketT c, const char *status, const char *body, size_t len) {
+    char hdr[256];
+    int n = sprintf_s(hdr,
+                      "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+                      "Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+                      status, len);
+    if (n > 0)
+        sendAll(c, hdr, size_t(n));
+    if (len > 0)
+        sendAll(c, body, len);
+}
+
+static size_t parseContentLength(const std::string &req, size_t headerEnd) {
+    size_t pos = req.find("\r\n");
+    while (pos != std::string::npos && pos + 2 < headerEnd) {
+        size_t line = pos + 2;
+        if (line + 15 <= headerEnd && _strnicmp(req.c_str() + line, "content-length:", 15) == 0) {
+            size_t cur = line + 15;
+            U v = 0;
+            return parseU64(req, cur, v) ? size_t(std::min<U>(v, 2 * 1024 * 1024)) : 0;
+        }
+        pos = req.find("\r\n", line);
+    }
+    return 0;
 }
 
 static DWORD WINAPI serverProc(LPVOID) {
-    std::string tokenUtf8 = utf8(authToken);
-    while (running) {
-        SocketT c = api.accept(listenSock, nullptr, nullptr);
+    const std::string token = utf8(authToken);
+    const std::string queryAuth = "/sync?token=" + token;
+    const std::string headerAuth = "X-Lumen-Token: " + token;
+    while (running.load()) {
+        SocketT ls = listenSock.load();
+        if (ls == INVALID_SOCK)
+            break;
+        SocketT c = api.accept(ls, nullptr, nullptr);
         if (c == INVALID_SOCK)
             break;
-        DWORD timeoutMs = 2000;
-        api.setsockopt(c, SOL_SOCKET_V, SO_RCVTIMEO_V, reinterpret_cast<const char *>(&timeoutMs),
-                       sizeof(timeoutMs));
+        DWORD timeoutMs = 1500;
+        api.setsockopt(c, SOL_SOCKET_V, SO_RCVTIMEO_V, reinterpret_cast<const char *>(&timeoutMs), sizeof(timeoutMs));
         std::string req;
         req.reserve(4096);
         char buf[4096];
-        size_t headerEnd = std::string::npos;
-        size_t contentLen = 0;
+        size_t headerEnd = std::string::npos, contentLen = 0;
         while (req.size() < 2 * 1024 * 1024) {
             int n = api.recv(c, buf, sizeof(buf), 0);
             if (n <= 0)
@@ -191,128 +216,106 @@ static DWORD WINAPI serverProc(LPVOID) {
             req.append(buf, size_t(n));
             if (headerEnd == std::string::npos) {
                 headerEnd = req.find("\r\n\r\n");
-                if (headerEnd != std::string::npos) {
-                    size_t cl = req.find("Content-Length:");
-                    if (cl == std::string::npos)
-                        cl = req.find("content-length:");
-                    if (cl != std::string::npos && cl < headerEnd) {
-                        cl += 15;
-                        U v = 0;
-                        if (parseU64(req, cl, v))
-                            contentLen = size_t(std::min<U>(v, 2 * 1024 * 1024));
-                    }
-                }
+                if (headerEnd != std::string::npos)
+                    contentLen = parseContentLength(req, headerEnd);
             }
             if (headerEnd != std::string::npos && req.size() >= headerEnd + 4 + contentLen)
                 break;
         }
-        bool isGet = req.rfind("GET ", 0) == 0;
-        bool isPost = req.rfind("POST ", 0) == 0;
         size_t lineEnd = req.find("\r\n");
-        std::string firstLine = lineEnd == std::string::npos ? req : req.substr(0, lineEnd);
-        bool okPath = firstLine.find("/sync?token=" + tokenUtf8) != std::string::npos ||
-                      (firstLine.find("/sync ") != std::string::npos &&
-                       req.find("X-Lumen-Token: " + tokenUtf8) != std::string::npos);
+        size_t endPos = lineEnd == std::string::npos ? req.size() : lineEnd;
+        size_t qPos = req.find(queryAuth);
+        size_t sPos = req.find("/sync ");
+        bool okPath = (qPos != std::string::npos && qPos < endPos) ||
+                      (sPos != std::string::npos && sPos < endPos && req.find(headerAuth) != std::string::npos);
         if (!okPath) {
-            sendHttp(c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}");
-        } else if (isGet) {
+            static constexpr char kUnauth[] = "{\"error\":\"unauthorized\"}";
+            sendJson(c, "401 Unauthorized", kUnauth, sizeof(kUnauth) - 1);
+        } else if (req.rfind("GET ", 0) == 0) {
             std::string body = readFileBytes(exportPath);
             if (body.empty())
                 body = "{\"version\":1,\"spaces\":[],\"favorites\":[],\"recent\":[]}";
-            sendHttp(c, "200 OK", "application/json", body);
-        } else if (isPost && headerEnd != std::string::npos) {
-            std::string body = req.substr(headerEnd + 4);
-            if (body.size() > 2 && body[0] == '{' && writeFileBytes(importPath, body)) {
+            sendJson(c, "200 OK", body.data(), body.size());
+        } else if (req.rfind("POST ", 0) == 0 && headerEnd != std::string::npos) {
+            const char *body = req.data() + headerEnd + 4;
+            size_t bodyLen = req.size() - (headerEnd + 4);
+            if (bodyLen > 2 && body[0] == '{' && writeFileBytes(importPath, body, bodyLen)) {
                 PostMessageW(win, WM_LUMEN_LAN_IMPORT, 0, 0);
-                sendHttp(c, "200 OK", "application/json", "{\"ok\":true}");
+                static constexpr char kOk[] = "{\"ok\":true}";
+                sendJson(c, "200 OK", kOk, sizeof(kOk) - 1);
             } else {
-                sendHttp(c, "400 Bad Request", "application/json", "{\"error\":\"bad_payload\"}");
+                static constexpr char kBad[] = "{\"error\":\"bad_payload\"}";
+                sendJson(c, "400 Bad Request", kBad, sizeof(kBad) - 1);
             }
         } else {
-            sendHttp(c, "404 Not Found", "application/json", "{\"error\":\"not_found\"}");
+            static constexpr char kNotFound[] = "{\"error\":\"not_found\"}";
+            sendJson(c, "404 Not Found", kNotFound, sizeof(kNotFound) - 1);
         }
         api.closesocket(c);
     }
     return 0;
 }
 
-static bool isRunning() { return running; }
+static bool isRunning() { return running.load(); }
 static const wstring &url() { return localUrl; }
 static const wstring &getImportPath() { return importPath; }
 
 static void stop() {
-    ensureLock();
-    EnterCriticalSection(&lock);
-    if (!running) {
-        LeaveCriticalSection(&lock);
-        return;
+    SocketT s = INVALID_SOCK;
+    HANDLE th = nullptr;
+    {
+        SrwGuard g(lock);
+        if (!running.exchange(false))
+            return;
+        s = listenSock.exchange(INVALID_SOCK);
+        th = serverThread;
+        serverThread = nullptr;
     }
-    running = false;
-    SocketT s = listenSock;
-    listenSock = INVALID_SOCK;
-    HANDLE th = serverThread;
-    serverThread = nullptr;
-    LeaveCriticalSection(&lock);
     if (s != INVALID_SOCK && api.closesocket)
         api.closesocket(s);
-    if (th) {
-        WaitForSingleObject(th, 1500);
+    DWORD waitRes = th ? WaitForSingleObject(th, 3000) : WAIT_OBJECT_0;
+    if (th)
         CloseHandle(th);
-    }
-    if (api.WSACleanup)
+    if (waitRes == WAIT_OBJECT_0 && api.WSACleanup)
         api.WSACleanup();
     localUrl.clear();
     port = 0;
 }
 
 static bool start(const wstring &homeDir) {
-    ensureLock();
-    EnterCriticalSection(&lock);
-    if (running) {
-        LeaveCriticalSection(&lock);
+    SrwGuard g(lock);
+    if (running.load())
         return true;
-    }
-    if (!loadApi()) {
-        LeaveCriticalSection(&lock);
+    if (!loadApi())
         return false;
-    }
     WsaDataMin wd{};
-    if (api.WSAStartup(MAKEWORD(2, 2), &wd) != 0) {
-        LeaveCriticalSection(&lock);
+    if (api.WSAStartup(MAKEWORD(2, 2), &wd) != 0)
         return false;
-    }
     SocketT s = api.socket(AF_INET_V, SOCK_STREAM_V, 0);
-    if (s == INVALID_SOCK) {
+    auto fail = [&](SocketT sock) {
+        if (sock != INVALID_SOCK)
+            api.closesocket(sock);
         api.WSACleanup();
-        LeaveCriticalSection(&lock);
         return false;
-    }
+    };
+    if (s == INVALID_SOCK)
+        return fail(INVALID_SOCK);
     int one = 1;
     api.setsockopt(s, SOL_SOCKET_V, SO_REUSEADDR_V, reinterpret_cast<const char *>(&one), sizeof(one));
     SockAddrInMin addr{};
     addr.sin_family = AF_INET_V;
-    addr.sin_addr.addr4 = 0; // INADDR_ANY
     addr.sin_port = api.htons(47821);
     if (api.bind(s, &addr, sizeof(addr)) != 0) {
         addr.sin_port = 0;
-        if (api.bind(s, &addr, sizeof(addr)) != 0) {
-            api.closesocket(s);
-            api.WSACleanup();
-            LeaveCriticalSection(&lock);
-            return false;
-        }
+        if (api.bind(s, &addr, sizeof(addr)) != 0)
+            return fail(s);
     }
-    if (api.listen(s, 4) != 0) {
-        api.closesocket(s);
-        api.WSACleanup();
-        LeaveCriticalSection(&lock);
-        return false;
-    }
+    if (api.listen(s, 4) != 0)
+        return fail(s);
     int len = sizeof(addr);
     api.getsockname(s, &addr, &len);
     port = int(api.ntohs(addr.sin_port));
 
-    // Simple session token (8 hex chars).
     DWORD tick = GetTickCount() ^ (GetCurrentProcessId() << 8) ^ DWORD(reinterpret_cast<uintptr_t>(win));
     wchar_t tok[16] = {};
     swprintf_s(tok, L"%08x", tick);
@@ -321,25 +324,20 @@ static bool start(const wstring &homeDir) {
     importPath = homeDir + L"\\lan-sync-import.json";
     localUrl = L"http://" + detectLanIp() + L":" + std::to_wstring(port) + L"/sync?token=" + authToken;
 
-    listenSock = s;
-    running = true;
+    listenSock.store(s);
+    running.store(true);
     serverThread = CreateThread(nullptr, 0, serverProc, nullptr, 0, nullptr);
     if (!serverThread) {
-        running = false;
-        api.closesocket(s);
-        listenSock = INVALID_SOCK;
-        api.WSACleanup();
-        LeaveCriticalSection(&lock);
-        return false;
+        running.store(false);
+        listenSock.store(INVALID_SOCK);
+        return fail(s);
     }
-    LeaveCriticalSection(&lock);
-    // Request a fresh export snapshot from Blood into exportPath.
     enqueue(Event(41, 0, exportPath));
     return true;
 }
 
 static void refreshExportIfRunning() {
-    if (running && !exportPath.empty())
+    if (running.load() && !exportPath.empty())
         enqueue(Event(41, 0, exportPath));
 }
 

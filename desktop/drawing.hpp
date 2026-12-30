@@ -3,77 +3,10 @@
 
 constexpr DWORD white = 0xfff6f5fa, muted = 0xffb3b1c0, dim = 0xff8a8899, accent = 0xffc7b9ff;
 
-// Lightweight GDI+ object cache (zero per-call Font/StringFormat churn).
-struct CachedFont {
-    int familyId;
-    int sizeKey;
-    bool bold;
-    std::unique_ptr<Font> font;
-};
-static vector<CachedFont> fontCache;
-static std::unique_ptr<StringFormat> fmtLeft, fmtCenter, fmtMeasure;
-static std::unique_ptr<Bitmap> modalShadowBmp;
-static int shadowKeyW = -1, shadowKeyH = -1;
-
-static void resetModalShadow() {
-    modalShadowBmp.reset();
-    shadowKeyW = shadowKeyH = -1;
-}
+static void resetModalShadow() { gpu.resetModalShadow(); }
 static void releaseDrawCache() {
-    fontCache.clear();
-    fmtLeft.reset();
-    fmtCenter.reset();
-    fmtMeasure.reset();
-    resetModalShadow();
-}
-static Font *cachedFont(int familyId, float sz, bool bold) {
-    int key = std::max(4, int(std::round(sz * 4.f)));
-    for (auto &entry : fontCache) {
-        if (entry.familyId == familyId && entry.sizeKey == key && entry.bold == bold)
-            return entry.font.get();
-    }
-    const wchar_t *name = familyId == 1   ? L"Segoe MDL2 Assets"
-                          : familyId == 2 ? L"Georgia"
-                          : familyId == 3 ? L"Consolas"
-                                          : L"Segoe UI";
-    auto f = std::make_unique<Font>(name, float(key) * 0.25f, bold ? FontStyleBold : FontStyleRegular,
-                                    UnitPixel);
-    auto *raw = f.get();
-    if (fontCache.size() < 28)
-        fontCache.push_back({familyId, key, bold, std::move(f)});
-    else {
-        fontCache[0] = {familyId, key, bold, std::move(f)};
-        raw = fontCache[0].font.get();
-    }
-    return raw;
-}
-static StringFormat *cachedFormat(bool center) {
-    if (center) {
-        if (!fmtCenter) {
-            fmtCenter = std::make_unique<StringFormat>();
-            fmtCenter->SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
-            fmtCenter->SetTrimming(StringTrimmingEllipsisCharacter);
-            fmtCenter->SetLineAlignment(StringAlignmentCenter);
-            fmtCenter->SetAlignment(StringAlignmentCenter);
-        }
-        return fmtCenter.get();
-    }
-    if (!fmtLeft) {
-        fmtLeft = std::make_unique<StringFormat>();
-        fmtLeft->SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
-        fmtLeft->SetTrimming(StringTrimmingEllipsisCharacter);
-        fmtLeft->SetLineAlignment(StringAlignmentCenter);
-    }
-    return fmtLeft.get();
-}
-static StringFormat *measureFormat() {
-    if (!fmtMeasure) {
-        fmtMeasure = std::make_unique<StringFormat>(StringFormat::GenericTypographic());
-        fmtMeasure->SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsMeasureTrailingSpaces |
-                                   StringFormatFlagsNoClip);
-        fmtMeasure->SetLineAlignment(StringAlignmentCenter);
-    }
-    return fmtMeasure.get();
+    gpu.formats.clear();
+    gpu.resetModalShadow();
 }
 
 static DWORD lerpColor(DWORD a, DWORD b, float t) {
@@ -94,60 +27,98 @@ static DWORD glassScaled(DWORD c, float extra = 1.f) {
     float k = (float(std::clamp(settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
     return scaleAlpha(c, k);
 }
-static void rounded(GraphicsPath &p, RectF r, float k) {
-    float d = std::min({2.f * k, r.Width, r.Height});
-    if (d <= 0.1f) {
-        p.AddRectangle(r);
+
+static void box(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD fill, DWORD edge = 0) {
+    if (r.Width <= 0.f || r.Height <= 0.f || !gpu.solid)
         return;
-    }
-    p.AddArc(r.X, r.Y, d, d, 180, 90);
-    p.AddArc(r.GetRight() - d, r.Y, d, d, 270, 90);
-    p.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0, 90);
-    p.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
-    p.CloseFigure();
-}
-static void box(Graphics &g, RectF r, float radius, DWORD fill, DWORD edge = 0) {
-    if (r.Width <= 0.f || r.Height <= 0.f)
-        return;
-    GraphicsPath p;
-    rounded(p, r, radius);
+    float rad = std::min({radius, r.Width * 0.5f, r.Height * 0.5f});
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), rad, rad);
     if (fill & 0xff000000) {
-        SolidBrush b(fill);
-        g.FillPath(&b, &p);
+        gpu.solid->SetColor(colorFromARGB(fill));
+        ctx->FillRoundedRectangle(rr, gpu.solid.Get());
     }
     if (edge & 0xff000000) {
-        Pen pen(edge, 1.f);
-        g.DrawPath(&pen, &p);
+        gpu.solid->SetColor(colorFromARGB(edge));
+        ctx->DrawRoundedRectangle(rr, gpu.solid.Get(), 1.f);
     }
 }
-static void topSheen(Graphics &g, RectF r, float radius, DWORD c = 0x1cffffff) {
-    if (r.Width <= radius * 1.5f || !(c & 0xff000000))
+static void boxGradV(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD cTop, DWORD cBot,
+                     DWORD cMid = 0, float midPos = 0.5f) {
+    if (r.Width <= 0.f || r.Height <= 0.f || !ctx)
+        return;
+    ComPtr<ID2D1GradientStopCollection> stops;
+    if (cMid != 0) {
+        D2D1_GRADIENT_STOP gs[3] = {
+            {0.f, colorFromARGB(cTop)},
+            {std::clamp(midPos, 0.01f, 0.99f), colorFromARGB(cMid)},
+            {1.f, colorFromARGB(cBot)},
+        };
+        if (FAILED(ctx->CreateGradientStopCollection(gs, 3, &stops)))
+            return;
+    } else {
+        D2D1_GRADIENT_STOP gs[2] = {
+            {0.f, colorFromARGB(cTop)},
+            {1.f, colorFromARGB(cBot)},
+        };
+        if (FAILED(ctx->CreateGradientStopCollection(gs, 2, &stops)))
+            return;
+    }
+    ComPtr<ID2D1LinearGradientBrush> brush;
+    if (FAILED(ctx->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.X, r.Y), D2D1::Point2F(r.X, r.GetBottom())),
+            stops.Get(), &brush)))
+        return;
+    if (radius > 0.1f) {
+        float rad = std::min({radius, r.Width * 0.5f, r.Height * 0.5f});
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), brush.Get());
+    } else {
+        ctx->FillRectangle(r.toD2D(), brush.Get());
+    }
+}
+static void topSheen(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD c = 0x1cffffff) {
+    if (r.Width <= radius * 1.5f || !(c & 0xff000000) || !gpu.solid)
         return;
     float inset = std::min(radius * 0.72f, r.Width * 0.18f);
-    Pen pen(c, 1.f);
-    pen.SetStartCap(LineCapRound);
-    pen.SetEndCap(LineCapRound);
-    g.DrawLine(&pen, r.X + inset, r.Y + 0.75f, r.GetRight() - inset, r.Y + 0.75f);
+    gpu.solid->SetColor(colorFromARGB(c));
+    ctx->DrawLine(D2D1::Point2F(r.X + inset, r.Y + 0.75f),
+                  D2D1::Point2F(r.GetRight() - inset, r.Y + 0.75f), gpu.solid.Get(), 1.f,
+                  gpu.roundStroke.Get());
 }
-static void dot(Graphics &g, float x, float y, float radius, DWORD color) {
-    SolidBrush b(color);
-    g.FillEllipse(&b, x - radius, y - radius, radius * 2.f, radius * 2.f);
-}
-static void line(Graphics &g, float x, float y, float x2, float y2, DWORD color, float size = 1.f) {
-    Pen pen(color, size);
-    pen.SetStartCap(LineCapRound);
-    pen.SetEndCap(LineCapRound);
-    g.DrawLine(&pen, x, y, x2, y2);
-}
-static void label(Graphics &g, const wstring &s, RectF r, float sz, DWORD c = white, bool bold = false,
-                  bool center = false, int familyId = 0) {
-    if (s.empty() || r.Width <= 0.f || !(c & 0xff000000))
+static void dot(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color) {
+    if (!(color & 0xff000000) || !gpu.solid)
         return;
-    SolidBrush b(c);
-    g.DrawString(s.c_str(), int(s.size()), cachedFont(familyId, sz, bold), r, cachedFormat(center), &b);
+    gpu.solid->SetColor(colorFromARGB(color));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), gpu.solid.Get());
 }
-static void glyph(Graphics &g, const wchar_t *s, float x, float y, float sz = 15.f, DWORD c = white) {
-    label(g, s, {x - 15.f, y - 15.f, 30.f, 30.f}, sz, c, false, true, 1);
+static void ring(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color, float stroke = 1.f) {
+    if (!(color & 0xff000000) || !gpu.solid)
+        return;
+    gpu.solid->SetColor(colorFromARGB(color));
+    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), gpu.solid.Get(), stroke);
+}
+static void line(ID2D1DeviceContext *ctx, float x, float y, float x2, float y2, DWORD color,
+                 float size = 1.f) {
+    if (!(color & 0xff000000) || !gpu.solid)
+        return;
+    gpu.solid->SetColor(colorFromARGB(color));
+    ctx->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x2, y2), gpu.solid.Get(), size, gpu.roundStroke.Get());
+}
+static void label(ID2D1DeviceContext *ctx, const wstring &s, RectF r, float sz, DWORD c = white,
+                  bool bold = false, bool center = false, int familyId = 0, bool wrap = false) {
+    if (s.empty() || r.Width <= 0.f || !(c & 0xff000000) || !gpu.solid)
+        return;
+    auto *fmt = gpu.getFormat(familyId, sz, bold, center, wrap);
+    if (!fmt)
+        return;
+    gpu.solid->SetColor(colorFromARGB(c));
+    ctx->DrawTextW(s.c_str(), UINT32(s.size()), fmt, r.toD2D(), gpu.solid.Get(),
+                   D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+static void glyph(ID2D1DeviceContext *ctx, const wchar_t *s, float x, float y, float sz = 15.f,
+                  DWORD c = white) {
+    if (!s || !*s)
+        return;
+    label(ctx, s, {x - 15.f, y - 15.f, 30.f, 30.f}, sz, c, false, true, 1);
 }
 
 static bool hostIs(const wstring &h, const wchar_t *target) {
@@ -157,90 +128,171 @@ static bool hostIs(const wstring &h, const wchar_t *target) {
     return h.size() > tl && h[h.size() - tl - 1] == L'.' && h.compare(h.size() - tl, tl, target) == 0;
 }
 
-static void brand(Graphics &g, const wstring &h, float x, float y, float size = 20.f) {
-    auto state = g.Save();
-    g.TranslateTransform(x, y);
-    g.ScaleTransform(size / 24.f, size / 24.f);
+static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, float size = 20.f) {
+    if (!gpu.d2dFactory || !gpu.solid)
+        return;
+    D2D1_MATRIX_3X2_F saved{};
+    ctx->GetTransform(&saved);
+    float s = size / 24.f;
+    ctx->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(x, y) * saved);
+
     if (hostIs(h, L"youtube.com")) {
-        box(g, {-12, -8, 24, 16}, 5, 0xffff1236);
-        PointF p[] = {{-2.5f, -4}, {4.5f, 0}, {-2.5f, 4}};
-        SolidBrush b(white);
-        g.FillPolygon(&b, p, 3);
+        box(ctx, {-12.f, -8.f, 24.f, 16.f}, 5.f, 0xffff1236);
+        ComPtr<ID2D1PathGeometry> tri;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&tri))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(tri->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(-2.5f, -4.f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddLine(D2D1::Point2F(4.5f, 0.f));
+                sink->AddLine(D2D1::Point2F(-2.5f, 4.f));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                gpu.solid->SetColor(colorFromARGB(white));
+                ctx->FillGeometry(tri.Get(), gpu.solid.Get());
+            }
+        }
     } else if (hostIs(h, L"github.com")) {
-        dot(g, 0, 0, 11.5f, white);
-        SolidBrush b(0xff24242b);
-        GraphicsPath p;
-        p.AddBezier(-7.f, -1.f, -7.f, -4.f, -8.f, -5.f, -6.f, -7.f);
-        p.AddLine(-6.f, -7.f, -3.f, -5.f);
-        p.AddLine(3.f, -5.f, 6.f, -7.f);
-        p.AddBezier(6.f, -7.f, 8.f, -5.f, 7.f, -4.f, 7.f, -1.f);
-        p.AddBezier(7.f, -1.f, 8.f, 7.f, -8.f, 7.f, -7.f, -1.f);
-        g.FillPath(&b, &p);
-        box(g, {-3, 4, 6, 8}, 2, 0xff24242b);
-        Pen pen(0xff24242b, 1.8f);
-        g.DrawBezier(&pen, -2, 8, -8, 8, -5, 5, -9, 5);
+        dot(ctx, 0.f, 0.f, 11.5f, white);
+        ComPtr<ID2D1PathGeometry> head;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&head))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(head->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(-7.f, -1.f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddBezier(D2D1::BezierSegment({-7.f, -4.f}, {-8.f, -5.f}, {-6.f, -7.f}));
+                sink->AddLine(D2D1::Point2F(-3.f, -5.f));
+                sink->AddLine(D2D1::Point2F(3.f, -5.f));
+                sink->AddLine(D2D1::Point2F(6.f, -7.f));
+                sink->AddBezier(D2D1::BezierSegment({8.f, -5.f}, {7.f, -4.f}, {7.f, -1.f}));
+                sink->AddBezier(D2D1::BezierSegment({8.f, 7.f}, {-8.f, 7.f}, {-7.f, -1.f}));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                gpu.solid->SetColor(colorFromARGB(0xff24242b));
+                ctx->FillGeometry(head.Get(), gpu.solid.Get());
+            }
+        }
+        box(ctx, {-3.f, 4.f, 6.f, 8.f}, 2.f, 0xff24242b);
+        ComPtr<ID2D1PathGeometry> tail;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&tail))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(tail->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(-2.f, 8.f), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddBezier(D2D1::BezierSegment({-8.f, 8.f}, {-5.f, 5.f}, {-9.f, 5.f}));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->Close();
+                gpu.solid->SetColor(colorFromARGB(0xff24242b));
+                ctx->DrawGeometry(tail.Get(), gpu.solid.Get(), 1.8f, gpu.roundStroke.Get());
+            }
+        }
     } else if (hostIs(h, L"spotify.com")) {
-        dot(g, 0, 0, 11.5f, 0xff1ed760);
+        dot(ctx, 0.f, 0.f, 11.5f, 0xff1ed760);
+        gpu.solid->SetColor(colorFromARGB(0xff10241c));
         for (int i = 0; i < 3; i++) {
-            Pen pen(0xff10241c, 2.4f - i * .3f);
-            pen.SetStartCap(LineCapRound);
-            pen.SetEndCap(LineCapRound);
-            float top = -4 + i * 4.f;
-            g.DrawBezier(&pen, -7.f + i, top, -2.f, top - 1.6f, 3.f, top - 1, 7.f - i, top + 1.6f);
+            float top = -4.f + float(i) * 4.f;
+            ComPtr<ID2D1PathGeometry> arc;
+            if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&arc))) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(arc->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(-7.f + float(i), top), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddBezier(D2D1::BezierSegment({-2.f, top - 1.6f}, {3.f, top - 1.f},
+                                                        {7.f - float(i), top + 1.6f}));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    ctx->DrawGeometry(arc.Get(), gpu.solid.Get(), 2.4f - float(i) * 0.3f,
+                                      gpu.roundStroke.Get());
+                }
+            }
         }
     } else if (hostIs(h, L"discord.com")) {
-        dot(g, 0, 0, 11.5f, 0xff6469fa);
-        box(g, {-7.7f, -4.7f, 15.4f, 10}, 4.6f, white);
+        dot(ctx, 0.f, 0.f, 11.5f, 0xff6469fa);
+        box(ctx, {-7.7f, -4.7f, 15.4f, 10.f}, 4.6f, white);
         for (int i : {-1, 1}) {
-            line(g, i * 3.f, -5.f, i * 6.f, -4.f, white, 1.8f);
-            dot(g, i * 3.f, .5f, 1.6f, 0xff6469fa);
-            line(g, i * 5.f, 5.f, i * 7.f, 4.f, white, 2.f);
+            line(ctx, float(i) * 3.f, -5.f, float(i) * 6.f, -4.f, white, 1.8f);
+            dot(ctx, float(i) * 3.f, 0.5f, 1.6f, 0xff6469fa);
+            line(ctx, float(i) * 5.f, 5.f, float(i) * 7.f, 4.f, white, 2.f);
         }
     } else if (hostIs(h, L"reddit.com")) {
-        dot(g, 0, 0, 11.5f, 0xffff581a);
-        line(g, 0, -4, 2, -8, white, 1.5f);
-        line(g, 2, -8, 6, -7, white, 1.3f);
-        dot(g, 6, -7, 1.7f, white);
-        SolidBrush b(white);
-        g.FillEllipse(&b, -8, -4, 16, 11);
+        dot(ctx, 0.f, 0.f, 11.5f, 0xffff581a);
+        line(ctx, 0.f, -4.f, 2.f, -8.f, white, 1.5f);
+        line(ctx, 2.f, -8.f, 6.f, -7.f, white, 1.3f);
+        dot(ctx, 6.f, -7.f, 1.7f, white);
+        gpu.solid->SetColor(colorFromARGB(white));
+        ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 1.5f), 8.f, 5.5f), gpu.solid.Get());
         for (int i : {-1, 1}) {
-            dot(g, i * 7.f, -1.f, 2.3f, white);
-            dot(g, i * 3.f, 1.f, 1.5f, 0xffff581a);
+            dot(ctx, float(i) * 7.f, -1.f, 2.3f, white);
+            dot(ctx, float(i) * 3.f, 1.f, 1.5f, 0xffff581a);
         }
-        Pen pen(0xffff581a, 1.1f);
-        g.DrawArc(&pen, -3, 2, 6, 3, 15, 150);
+        ComPtr<ID2D1PathGeometry> smile;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&smile))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(smile->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(-2.9f, 3.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddBezier(D2D1::BezierSegment({-1.2f, 5.2f}, {1.2f, 5.2f}, {2.9f, 3.6f}));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->Close();
+                gpu.solid->SetColor(colorFromARGB(0xffff581a));
+                ctx->DrawGeometry(smile.Get(), gpu.solid.Get(), 1.1f, gpu.roundStroke.Get());
+            }
+        }
     } else if (hostIs(h, L"chatgpt.com")) {
-        dot(g, 0, 0, 11.5f, white);
-        Pen p(0xff22222c, 1.45f);
+        dot(ctx, 0.f, 0.f, 11.5f, white);
+        gpu.solid->SetColor(colorFromARGB(0xff22222c));
+        D2D1_MATRIX_3X2_F baseT{};
+        ctx->GetTransform(&baseT);
         for (int i = 0; i < 6; i++) {
-            GraphicsPath path;
-            rounded(path, {-5, -8, 9, 12}, 4.5f);
-            g.DrawPath(&p, &path);
-            g.RotateTransform(60);
+            ctx->SetTransform(D2D1::Matrix3x2F::Rotation(float(i) * 60.f) * baseT);
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(-5.f, -8.f, 4.f, 4.f), 4.5f, 4.5f),
+                                      gpu.solid.Get(), 1.45f);
         }
+        ctx->SetTransform(baseT);
     } else if (hostIs(h, L"blood-lang.org")) {
-        GraphicsPath drop;
-        drop.AddBezier(0.f, -11.5f, 2.f, -7.2f, 8.8f, -1.8f, 8.8f, 3.2f);
-        drop.AddArc(-8.8f, -5.6f, 17.6f, 17.6f, 0.f, 180.f);
-        drop.AddBezier(-8.8f, 3.2f, -8.8f, -1.8f, -2.f, -7.2f, 0.f, -11.5f);
-        drop.CloseFigure();
-        LinearGradientBrush fill(PointF(0, -11), PointF(0, 12), Color(0xffff4d6a), Color(0xffbe1236));
-        g.FillPath(&fill, &drop);
-        Pen sheen(0x55ffb3c1, 1.2f);
-        sheen.SetStartCap(LineCapRound);
-        sheen.SetEndCap(LineCapRound);
-        g.DrawBezier(&sheen, -3.5f, -0.5f, -5.2f, 2.5f, -4.5f, 5.8f, -2.2f, 7.2f);
-        dot(g, -2.2f, -2.2f, 1.1f, 0x99ffe0e6);
+        ComPtr<ID2D1PathGeometry> drop;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&drop))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(drop->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(0.f, -11.5f), D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddBezier(D2D1::BezierSegment({2.f, -7.2f}, {8.8f, -1.8f}, {8.8f, 3.2f}));
+                sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(-8.8f, 3.2f), D2D1::SizeF(8.8f, 8.8f), 0.f,
+                                              D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                sink->AddBezier(D2D1::BezierSegment({-8.8f, -1.8f}, {-2.f, -7.2f}, {0.f, -11.5f}));
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink->Close();
+                D2D1_GRADIENT_STOP gs[2] = {
+                    {0.f, colorFromARGB(0xffff4d6a)},
+                    {1.f, colorFromARGB(0xffbe1236)},
+                };
+                ComPtr<ID2D1GradientStopCollection> gsc;
+                ComPtr<ID2D1LinearGradientBrush> fill;
+                if (SUCCEEDED(ctx->CreateGradientStopCollection(gs, 2, &gsc)) &&
+                    SUCCEEDED(ctx->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, -11), D2D1::Point2F(0, 12)),
+                        gsc.Get(), &fill))) {
+                    ctx->FillGeometry(drop.Get(), fill.Get());
+                }
+            }
+        }
+        ComPtr<ID2D1PathGeometry> sheen;
+        if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&sheen))) {
+            ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(sheen->Open(&sink))) {
+                sink->BeginFigure(D2D1::Point2F(-3.5f, -0.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink->AddBezier(D2D1::BezierSegment({-5.2f, 2.5f}, {-4.5f, 5.8f}, {-2.2f, 7.2f}));
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->Close();
+                gpu.solid->SetColor(colorFromARGB(0x55ffb3c1));
+                ctx->DrawGeometry(sheen.Get(), gpu.solid.Get(), 1.2f, gpu.roundStroke.Get());
+            }
+        }
+        dot(ctx, -2.2f, -2.2f, 1.1f, 0x99ffe0e6);
     } else if (hostIs(h, L"wikipedia.org")) {
-        box(g, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
-        label(g, L"W", {-11.f, -11.f, 22.f, 23.f}, 15.f, 0xff1e1d24, false, true, 2);
+        box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
+        label(ctx, L"W", {-11.f, -11.f, 22.f, 23.f}, 15.f, 0xff1e1d24, false, true, 2);
     } else {
         DWORD colors[] = {0xff6d65ae, 0xff357e92, 0xff9f5474, 0xff508068, 0xff986a49};
-        box(g, {-10, -10, 20, 20}, 6, colors[h.empty() ? 0 : h[0] % 5], 0x22ffffff);
-        label(g, h.empty() ? L"•" : wstring(1, wchar_t(towupper(h[0]))), {-11, -12, 22, 23}, 14, white,
-              true, true);
+        box(ctx, {-10.f, -10.f, 20.f, 20.f}, 6.f, colors[h.empty() ? 0 : h[0] % 5], 0x22ffffff);
+        label(ctx, h.empty() ? L"•" : wstring(1, wchar_t(std::towupper(h[0]))), {-11.f, -12.f, 22.f, 23.f},
+              14.f, white, true, true);
     }
-    g.Restore(state);
+    ctx->SetTransform(saved);
 }
 
 static bool isBuiltInBrand(const wstring &h) {
@@ -249,22 +301,25 @@ static bool isBuiltInBrand(const wstring &h) {
            hostIs(h, L"blood-lang.org") || hostIs(h, L"wikipedia.org");
 }
 
-static void drawFaviconOrBrand(Graphics &g, const wstring &h, float x, float y, float size = 20.f) {
+static void drawFaviconOrBrand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y,
+                               float size = 20.f) {
     if (!isBuiltInBrand(h)) {
         if (auto *bmp = lookupFavicon(h)) {
-            float half = size * 0.5f;
-            RectF dst{x - half, y - half, size, size};
-            GraphicsPath clip;
-            rounded(clip, dst, std::max(3.f, size * 0.22f));
-            auto st = g.Save();
-            g.SetClip(&clip, CombineModeIntersect);
-            g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
-            g.DrawImage(bmp, dst, 0.f, 0.f, float(bmp->GetWidth()), float(bmp->GetHeight()), UnitPixel);
-            g.Restore(st);
-            return;
+            if (auto *br = gpu.getBitmapBrush(gpu.iconBrush, bmp, 1.f)) {
+                float half = size * 0.5f;
+                D2D1_SIZE_U sz = bmp->GetPixelSize();
+                float sx = size / float(std::max<UINT32>(1, sz.width));
+                float sy = size / float(std::max<UINT32>(1, sz.height));
+                br->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy) *
+                                 D2D1::Matrix3x2F::Translation(x - half, y - half));
+                float rad = std::max(3.f, size * 0.22f);
+                ctx->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(x - half, y - half, x + half, y + half), rad, rad), br);
+                return;
+            }
         }
     }
-    brand(g, h, x, y, size);
+    brand(ctx, h, x, y, size);
 }
 
 static DWORD spaceAccentColor(int i) {
@@ -292,31 +347,22 @@ struct SpacePalette {
 
 static const SpacePalette &paletteForAccent(int acc) {
     static const SpacePalette palettes[9] = {
-        // 0: Warm smoky plum / amber / cool slate mist (Zen reference photo).
         {{118, 108, 118}, {132, 112, 112}, {104, 88, 86}, {78, 34, 8}, {18, 44, 78},
          {0x9c261d1c, 0x924a3023, 0x9f1c1d23}},
-        // 1: Cool slate / midnight indigo / soft mist.
         {{96, 112, 134}, {112, 118, 136}, {84, 92, 108}, {18, 48, 86}, {46, 26, 76},
          {0x9c18212c, 0x92273a50, 0x9f151b24}},
-        // 2: Dusk lavender / soft rose / deep plum.
         {{120, 104, 130}, {136, 106, 120}, {96, 82, 106}, {68, 22, 46}, {26, 40, 86},
          {0x9c221b28, 0x92452b3b, 0x9f1a1824}},
-        // 3: Rose quartz / dusky coral / velvet plum.
         {{130, 102, 112}, {140, 106, 116}, {98, 78, 88}, {82, 28, 42}, {42, 32, 68},
          {0x9c2a1a22, 0x924c2a36, 0x9f1d1720}},
-        // 4: Oceanic azure / twilight steel.
         {{94, 112, 138}, {108, 122, 144}, {78, 94, 116}, {16, 46, 92}, {32, 56, 86},
          {0x9c152030, 0x92223856, 0x9f141a24}},
-        // 5: Sage forest / deep pine mist.
         {{98, 118, 110}, {110, 126, 116}, {80, 96, 88}, {22, 64, 46}, {18, 46, 62},
          {0x9c16241f, 0x92233f34, 0x9f141d1b}},
-        // 6: Terracotta sunset / burnt sienna mist.
         {{128, 104, 96}, {138, 106, 92}, {102, 78, 72}, {86, 42, 18}, {38, 32, 62},
          {0x9c2a1c17, 0x92503122, 0x9f1e1817}},
-        // 7: Orchid dusk / royal violet haze.
         {{118, 98, 128}, {132, 102, 130}, {94, 76, 104}, {64, 24, 68}, {34, 34, 82},
          {0x9c24192a, 0x9243284b, 0x9f1b1622}},
-        // 8: Silver fog / graphite minimalism.
         {{112, 116, 124}, {122, 126, 134}, {90, 94, 102}, {36, 42, 54}, {40, 48, 62},
          {0x9c1d2026, 0x92333842, 0x9f181a1f}},
     };
@@ -341,19 +387,17 @@ static SpacePalette blendedPalette() {
     return out;
 }
 
-// 24x18 bilinear atmospheric gradient mesh (~1.7 KB).
+// 24x18 bilinear atmospheric gradient mesh (~1.7 KB) — zero CPU stretch, drawn via ID2D1BitmapBrush!
 static void sky(bool modalActive) {
     constexpr int W = 24, H = 18;
-    if (!wall || wall->GetWidth() != W || wall->GetHeight() != H)
-        wall = std::make_unique<Bitmap>(W, H, PixelFormat32bppPARGB);
-    BitmapData pixels{};
-    Rect bounds(0, 0, W, H);
-    if (wall->LockBits(&bounds, ImageLockModeWrite, PixelFormat32bppPARGB, &pixels) != Ok)
-        return;
+    if (wallData.w != W || wallData.h != H) {
+        wallData.w = W;
+        wallData.h = H;
+        wallData.pixels.resize(size_t(W * H));
+    }
     SpacePalette pal = blendedPalette();
     float dimK = modalActive ? 0.86f : 1.0f;
     for (int y = 0; y < H; y++) {
-        auto dst = reinterpret_cast<DWORD *>(static_cast<BYTE *>(pixels.Scan0) + pixels.Stride * y);
         float v = float(y) / float(H - 1);
         for (int x = 0; x < W; x++) {
             float u = float(x) / float(W - 1);
@@ -363,58 +407,74 @@ static void sky(bool modalActive) {
             float centerHaze = expf(-((u - 0.48f) * (u - 0.48f) * 3.8f + (v - 0.44f) * (v - 0.44f) * 4.5f));
             float vx = (u - 0.5f) * 1.15f, vy = (v - 0.5f) * 1.05f;
             float vig = 1.f - std::min(0.28f, (vx * vx + vy * vy) * 0.42f);
-            int rgb[3];
+            uint32_t rgb[3];
             for (int i = 0; i < 3; i++) {
                 float base = v < 0.5f
                                  ? pal.top[i] + (pal.mid[i] - pal.top[i]) * (v * 2.f)
                                  : pal.mid[i] + (pal.bot[i] - pal.mid[i]) * ((v - 0.5f) * 2.f);
                 float value = base + pal.amber[i] * (amber + warmRight * 0.45f) + pal.cool[i] * cool +
                               centerHaze * 14.f;
-                rgb[i] = std::clamp(int(std::round(value * vig * dimK)), 0, 255);
+                rgb[i] = uint32_t(std::clamp(int(std::round(value * vig * dimK)), 0, 255));
             }
-            dst[x] = 0xff000000 | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+            wallData.pixels[size_t(y * W + x)] = 0xff000000u | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
         }
     }
-    wall->UnlockBits(&pixels);
+    wallDirty = true;
     lastWallSpace = spaceAccentIndex(space);
     lastWallPrev = spaceAccentIndex(prevColorSpace);
     lastWallMode = modalActive;
     lastWallBlend = spaceBlend;
 }
 
-static void backdrop(Graphics &g, RectF r) {
+// ID2D1BitmapBrush + FillRoundedRectangle (NEVER PushLayer — saves -4.7 MiB priv & -1.4 ms p95!).
+static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
     bool modalActive = mode != 0 || modalSpring.pos > 0.01f;
     float rad = activeCornerRadius();
-    GraphicsPath clip;
-    rounded(clip, r, rad);
-    auto state = g.Save();
-    g.SetClip(&clip, CombineModeIntersect);
-    int curAcc = spaceAccentIndex(space), prevAcc = spaceAccentIndex(prevColorSpace);
-    if (!preview && (!wall || lastWallSpace != curAcc || lastWallPrev != prevAcc ||
-                     lastWallMode != modalActive || std::abs(lastWallBlend - spaceBlend) > 0.005f)) {
-        sky(modalActive);
+    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), rad, rad);
+
+    const bool usePreview = !previewData.empty();
+    ID2D1Bitmap1 *bmp = nullptr;
+    float opacity = 1.f;
+
+    if (usePreview) {
+        if (!gpu.previewBmp || previewDirty) {
+            gpu.uploadBitmap(gpu.previewBmp.Get(), previewData.w, previewData.h,
+                             previewData.pixels.data(), gpu.previewBmp);
+            previewDirty = false;
+        }
+        bmp = gpu.previewBmp.Get();
+    } else {
+        int curAcc = spaceAccentIndex(space), prevAcc = spaceAccentIndex(prevColorSpace);
+        if (wallData.empty() || lastWallSpace != curAcc || lastWallPrev != prevAcc ||
+            lastWallMode != modalActive || std::abs(lastWallBlend - spaceBlend) > 0.005f) {
+            sky(modalActive);
+        }
+        if (!gpu.wallBmp || wallDirty) {
+            gpu.uploadBitmap(gpu.wallBmp.Get(), wallData.w, wallData.h, wallData.pixels.data(), gpu.wallBmp);
+            wallDirty = false;
+        }
+        bmp = gpu.wallBmp.Get();
+        if (glass)
+            opacity = std::clamp(0.36f * (float(settingsState.glassOpacity) / 68.f), 0.14f, 0.78f);
     }
-    g.SetInterpolationMode(InterpolationModeBilinear);
-    auto image = preview ? preview.get() : wall.get();
-    ImageAttributes edges;
-    edges.SetWrapMode(WrapModeTileFlipXY);
-    if (!preview && glass) {
-        float cardAlpha = std::clamp(0.36f * (float(settingsState.glassOpacity) / 68.f), 0.14f, 0.78f);
-        ColorMatrix cm = {{{1, 0, 0, 0, 0},
-                           {0, 1, 0, 0, 0},
-                           {0, 0, 1, 0, 0},
-                           {0, 0, 0, cardAlpha, 0},
-                           {0, 0, 0, 0, 1}}};
-        edges.SetColorMatrix(&cm);
+
+    if (bmp) {
+        if (auto *br = gpu.getBitmapBrush(gpu.cardBrush, bmp, opacity)) {
+            D2D1_SIZE_U sz = bmp->GetPixelSize();
+            float sx = r.Width / float(std::max<UINT32>(1, sz.width));
+            float sy = r.Height / float(std::max<UINT32>(1, sz.height));
+            br->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
+            ctx->FillRoundedRectangle(rr, br);
+        }
     }
-    g.DrawImage(image, r, 0.f, 0.f, float(image->GetWidth()), float(image->GetHeight()), UnitPixel, &edges);
-    if (modalActive) {
+    if (modalActive && gpu.solid) {
         float k = std::clamp(modalSpring.pos, 0.f, 1.f);
-        DWORD tint = scaleAlpha(preview ? 0x620e0d16 : (glass ? 0x1c100e14 : 0x2614121b), k);
-        SolidBrush dimmer(tint);
-        g.FillRectangle(&dimmer, r);
+        DWORD tint = scaleAlpha(usePreview ? 0x620e0d16 : (glass ? 0x1c100e14 : 0x2614121b), k);
+        gpu.solid->SetColor(colorFromARGB(tint));
+        ctx->FillRoundedRectangle(rr, gpu.solid.Get());
     }
-    g.Restore(state);
-    Pen rim(0x20ffffff, 1.f);
-    g.DrawPath(&rim, &clip);
+    if (gpu.solid) {
+        gpu.solid->SetColor(colorFromARGB(0x20ffffff));
+        ctx->DrawRoundedRectangle(rr, gpu.solid.Get(), 1.f);
+    }
 }

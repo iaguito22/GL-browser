@@ -324,7 +324,7 @@ static void kickAnim() {
         return;
     lastQpcSec = nowSec();
     animActive = true;
-    SetTimer(win, TIMER_ANIM, 12, nullptr);
+    SetTimer(win, TIMER_ANIM, 8, nullptr);
 }
 
 static void tickAnim() {
@@ -332,53 +332,53 @@ static void tickAnim() {
     float dt = std::clamp(float(now - lastQpcSec), 0.001f, 0.05f);
     lastQpcSec = now;
     bool more = false;
-    bool fullDirty = false;
-    bool sideDirty = false;
-    bool modalDirty = false;
+    bool anyDirty = false;
 
     if (sideSpring.step(dt)) {
         side = sideSpring.pos;
         layoutPanelOnly();
-        fullDirty = true;
+        anyDirty = true;
         more = true;
     } else if (side != sideSpring.target) {
         side = sideSpring.target;
         layoutPanelOnly();
-        fullDirty = true;
+        anyDirty = true;
     }
 
     float prevModalPos = modalSpring.pos;
     if (modalSpring.step(dt)) {
-        fullDirty = true;
+        anyDirty = true;
         more = true;
     } else if (modalClosing) {
         modalClosing = false;
         modalSpring.snap(0.f);
-        preview.reset();
+        previewData.reset();
+        previewDirty = true;
+        gpu.releasePreview();
         resetModalShadow();
         updateView();
         if (controller && !paused)
             controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         else
             SetFocus(win);
-        fullDirty = true;
+        anyDirty = true;
     } else if (std::abs(modalSpring.pos - prevModalPos) > 0.0001f) {
-        fullDirty = true;
+        anyDirty = true;
     }
 
     if (rowSpring.step(dt)) {
-        modalDirty = true;
+        anyDirty = true;
         more = true;
     }
 
     if (tabPillValid && tabPillSpring.step(dt)) {
-        sideDirty = true;
+        anyDirty = true;
         more = true;
     }
 
     if (spaceBlend < 1.f) {
         spaceBlend = std::min(1.f, spaceBlend + dt * 3.8f);
-        fullDirty = true;
+        anyDirty = true;
         if (spaceBlend < 1.f)
             more = true;
     }
@@ -392,7 +392,7 @@ static void tickAnim() {
             trafficHover = tGoal;
         else
             more = true;
-        sideDirty = true;
+        anyDirty = true;
     }
     int cols = favs.size() > 6 ? 4 : 3;
     float fw = (side - 20.f - 7.f * float(cols - 1)) / float(cols);
@@ -409,7 +409,7 @@ static void tickAnim() {
                 favHover[i] = goal;
             else
                 more = true;
-            sideDirty = true;
+            anyDirty = true;
         }
     }
 
@@ -420,14 +420,7 @@ static void tickAnim() {
             breathPhase += 0.12f;
             if (breathPhase > 6.2831853f)
                 breathPhase -= 6.2831853f;
-            float cx = side + std::max(1.f, width - side - 8.f) * 0.5f, cy = height * 0.5f;
-            RECT cardMoon{px(cx - 120.f), px(cy - 18.f), px(cx - 82.f), px(cy + 18.f)};
-            InvalidateRect(win, &cardMoon, FALSE);
-            if (tabPillValid && side > 160.f) {
-                RECT sideMoon{px(side - 44.f), px(tabPillSpring.pos + 2.f), px(side - 10.f),
-                              px(tabPillSpring.pos + 38.f)};
-                InvalidateRect(win, &sideMoon, FALSE);
-            }
+            anyDirty = true;
         }
         more = true;
     }
@@ -436,24 +429,13 @@ static void tickAnim() {
         bool nextCaret = (int((now - caretEpoch) / 0.53) % 2) == 0;
         if (nextCaret != caretOn) {
             caretOn = nextCaret;
-            invalidateModalHeader();
+            anyDirty = true;
         }
         more = true;
     }
 
-    if (fullDirty) {
-        redraw();
-    } else {
-        if (sideDirty) {
-            RECT r{0, 0, px(side) + 2, px(height)};
-            InvalidateRect(win, &r, FALSE);
-        }
-        if (modalDirty) {
-            RECT r{px(modal.X - 30.f), px(modal.Y - 30.f), px(modal.GetRight() + 30.f),
-                   px(modal.GetBottom() + 42.f)};
-            InvalidateRect(win, &r, FALSE);
-        }
-    }
+    if (anyDirty)
+        renderChrome();
 
     if (!more) {
         KillTimer(win, TIMER_ANIM);
@@ -913,9 +895,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         updateAnimPref();
         applyGlass(h);
         break;
-    case WM_PAINT:
-        paint(h);
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        renderChrome();
+        EndPaint(h, &ps);
         return 0;
+    }
     case WM_COMMAND:
         if (HWND(l) == edit && HIWORD(w) == EN_CHANGE && mode && mode != 91) {
             choice = 0;
@@ -925,6 +911,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DPICHANGED: {
         dpi = HIWORD(w) / 96.f;
+        gpu.setDpi(dpi);
         auto r = reinterpret_cast<RECT *>(l);
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -949,6 +936,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     SetTimer(h, TIMER_SLEEP, UINT(settingsState.hibernateSecs) * 1000U + 30U, nullptr);
                 KillTimer(h, TIMER_ANIM);
                 animActive = false;
+                gpu.trim();
                 trimWorkingSet();
             } else {
                 KillTimer(h, TIMER_SLEEP);
@@ -958,6 +946,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             syncMemoryTarget();
             enqueue(Event(next ? 32 : 33));
         }
+        if (!next && LOWORD(l) > 0 && HIWORD(l) > 0)
+            gpu.resize(LOWORD(l), HIWORD(l));
         layout();
         return 0;
     }
@@ -1244,9 +1234,6 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
         return false;
-    GdiplusStartupInput gd;
-    if (GdiplusStartup(&token, &gd, nullptr) != Ok)
-        return false;
     auto instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -1274,6 +1261,8 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     DwmSetWindowAttribute(win, 20, &dark, sizeof(dark));
     DwmSetWindowAttribute(win, 33, &round, sizeof(round));
     applyGlass(win);
+    if (!gpu.init(win, w, h, dpi))
+        return false;
     panel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, win,
                             nullptr, instance, nullptr);
     splitPanel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
@@ -1587,16 +1576,16 @@ extern "C" void lumen_finish() {
     closePeek();
     releaseView();
     env.Reset();
-    wall.reset();
-    preview.reset();
+    wallData.reset();
+    previewData.reset();
     releaseFaviconCache();
     releaseDrawCache();
+    gpu.shutdown();
     DestroyWindow(win);
     if (editFont)
         DeleteObject(editFont);
     if (findFont)
         DeleteObject(findFont);
-    GdiplusShutdown(token);
     CoUninitialize();
     CloseHandle(lockFile);
 }

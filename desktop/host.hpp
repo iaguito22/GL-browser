@@ -3,7 +3,7 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shlwapi.h>
-#include <gdiplus.h>
+#include "gpu_chrome.hpp"
 #include <wrl.h>
 #include <WebView2.h>
 #include <algorithm>
@@ -16,11 +16,48 @@
 #include <vector>
 
 using namespace Microsoft::WRL;
-using namespace Gdiplus;
 using std::vector;
 using std::wstring;
 using U = uint64_t;
 using Bytes = const unsigned char *;
+
+struct RectF {
+    float X = 0.f, Y = 0.f, Width = 0.f, Height = 0.f;
+    RectF() = default;
+    RectF(float x, float y, float w, float h) : X(x), Y(y), Width(w), Height(h) {}
+    float GetRight() const { return X + Width; }
+    float GetBottom() const { return Y + Height; }
+    bool Contains(float px, float py) const {
+        return px >= X && px < X + Width && py >= Y && py < Y + Height;
+    }
+    void Intersect(const RectF &o) {
+        float l = std::max(X, o.X);
+        float t = std::max(Y, o.Y);
+        float r = std::min(GetRight(), o.GetRight());
+        float b = std::min(GetBottom(), o.GetBottom());
+        if (r > l && b > t) {
+            X = l;
+            Y = t;
+            Width = r - l;
+            Height = b - t;
+        } else {
+            X = Y = Width = Height = 0.f;
+        }
+    }
+    D2D1_RECT_F toD2D() const { return D2D1::RectF(X, Y, X + Width, Y + Height); }
+};
+
+struct RawImage {
+    int w = 0, h = 0;
+    vector<uint32_t> pixels;
+    bool empty() const { return w <= 0 || h <= 0 || pixels.empty(); }
+    void reset() {
+        w = h = 0;
+        pixels.clear();
+    }
+};
+
+static GpuChrome gpu;
 
 extern "C" bool lumen_blocked(Bytes, size_t);
 extern "C" bool lumen_blocked_url(Bytes, size_t, U, bool);
@@ -204,7 +241,6 @@ struct ContextItem {
 static HWND win = nullptr, panel = nullptr, edit = nullptr;
 static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr;
 static HFONT editFont = nullptr, findFont = nullptr;
-static ULONG_PTR token = 0;
 static float dpi = 1.f, width = 0.f, height = 0.f, side = SIDE_W, offset = 0.f, limit = 0.f;
 static int space = 0, selected = -1, mode = 0, choice = 0, hover = -1, mx = -1, my = -1;
 static bool sidebar = true, blocking = true, folded = false, paused = false;
@@ -263,7 +299,10 @@ static float splitDividerX = 0.f;
 static ComPtr<ICoreWebView2Environment> env;
 static ComPtr<ICoreWebView2Controller> controller, splitController, peekController;
 static ComPtr<ICoreWebView2> web, splitWeb, peekWeb;
-static std::unique_ptr<Bitmap> preview, wall;
+static RawImage previewData;
+static bool previewDirty = false;
+static RawImage wallData;
+static bool wallDirty = false;
 static bool creating = false, creatingSplit = false, creatingPeek = false;
 static bool initializing = false, pendingBlur = false, reveal = true;
 static U blurToken = 0;
@@ -524,7 +563,7 @@ static void openFind();
 static void closeFind();
 static void runFind(bool forward = true, bool reset = false);
 static void blurPage();
-static void paint(HWND);
+static void renderChrome();
 static void kickAnim();
 static void tickAnim();
 static void invalidateModalHeader();

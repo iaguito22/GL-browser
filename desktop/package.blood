@@ -5,7 +5,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["lumen_*"]
         windows: Link {
-            libs: ["lumenhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "gdiplus", "comctl32", "windowscodecs", "urlmon", "uuid"]
+            libs: ["lumenhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "d3d11", "dxgi", "d2d1", "dwrite", "dcomp", "comctl32", "windowscodecs", "urlmon", "uuid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }

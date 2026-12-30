@@ -2,55 +2,27 @@
 #include "host.hpp"
 #include <list>
 #include <unordered_map>
+#include <unordered_set>
 
-// Small 32x32 max GDI+ LRU RAM cache (max 48 icons, ~200 KB total!)
-// plus persistent disk cache under <LUMEN_HOME>\favicons\.
+// 32x32 max WIC + Direct2D LRU RAM cache (max 48 icons, ~200 KB) + disk cache under <LUMEN_HOME>\favicons\.
+// CPU PBGRA pixel buffer survives D2DERR_RECREATE_TARGET device resets automatically!
 struct FaviconEntry {
     wstring host;
-    std::unique_ptr<Bitmap> bmp;
+    int w = 0, h = 0;
+    vector<uint32_t> pixels;
+    ComPtr<ID2D1Bitmap1> bmp;
+    uint32_t gpuGen = 0;
 };
 
 static constexpr size_t FAVICON_CACHE_MAX = 48;
 static constexpr int FAVICON_PX = 32;
 static std::list<FaviconEntry> favLru;
 static std::unordered_map<wstring, std::list<FaviconEntry>::iterator> favIndex;
-static std::unordered_map<wstring, bool> favMissing;
-static CLSID pngEncoderClsid{};
-static bool pngEncoderReady = false;
+static std::unordered_set<wstring> favMissing;
 
-static bool ensurePngEncoder() {
-    if (pngEncoderReady)
-        return true;
-    UINT num = 0, sz = 0;
-    if (GetImageEncodersSize(&num, &sz) != Ok || !sz)
-        return false;
-    std::vector<BYTE> buf(sz);
-    auto *info = reinterpret_cast<ImageCodecInfo *>(buf.data());
-    if (GetImageEncoders(num, sz, info) != Ok)
-        return false;
-    for (UINT i = 0; i < num; i++) {
-        if (info[i].MimeType && wcscmp(info[i].MimeType, L"image/png") == 0) {
-            pngEncoderClsid = info[i].Clsid;
-            pngEncoderReady = true;
-            return true;
-        }
-    }
-    return false;
-}
-
-static wstring faviconDir() {
-    if (folder.empty())
-        return {};
-    return folder + L"\\favicons";
-}
-
-static wstring faviconPathForHost(const wstring &host) {
-    auto dir = faviconDir();
-    if (dir.empty())
-        return {};
-    U h = fnv1a64(utf8(lowerW(host)));
+static wstring faviconPath(const wstring &dir, const wstring &key) {
     wchar_t hex[32] = {};
-    swprintf_s(hex, L"\\%016llx.png", static_cast<unsigned long long>(h));
+    swprintf_s(hex, L"\\%016llx.png", static_cast<unsigned long long>(fnv1a64(utf8(key))));
     return dir + hex;
 }
 
@@ -62,85 +34,81 @@ static void releaseFaviconCache() {
     favMissing.clear();
 }
 
-static void putFaviconInLru(const wstring &key, std::unique_ptr<Bitmap> bmp) {
-    if (!bmp)
+static void putFaviconInLru(const wstring &key, int w, int h, vector<uint32_t> pixels) {
+    if (w <= 0 || h <= 0 || pixels.empty())
         return;
+    favMissing.erase(key);
     auto it = favIndex.find(key);
     if (it != favIndex.end()) {
-        it->second->bmp = std::move(bmp);
+        it->second->w = w;
+        it->second->h = h;
+        it->second->pixels = std::move(pixels);
+        it->second->bmp.Reset();
+        it->second->gpuGen = 0;
         favLru.splice(favLru.begin(), favLru, it->second);
-        favMissing.erase(key);
         return;
     }
     if (favLru.size() >= FAVICON_CACHE_MAX) {
-        auto last = favLru.end();
-        --last;
-        favIndex.erase(last->host);
+        favIndex.erase(favLru.back().host);
         favLru.pop_back();
     }
-    favLru.push_front({key, std::move(bmp)});
+    FaviconEntry entry;
+    entry.host = key;
+    entry.w = w;
+    entry.h = h;
+    entry.pixels = std::move(pixels);
+    favLru.push_front(std::move(entry));
     favIndex[key] = favLru.begin();
-    favMissing.erase(key);
 }
 
-static std::unique_ptr<Bitmap> normalizeFavicon(Bitmap &src) {
-    if (src.GetLastStatus() != Ok || src.GetWidth() == 0 || src.GetHeight() == 0)
-        return nullptr;
-    int sw = int(src.GetWidth()), sh = int(src.GetHeight());
-    int tw = std::min(FAVICON_PX, std::max(1, sw));
-    int th = std::min(FAVICON_PX, std::max(1, sh));
-    auto out = std::make_unique<Bitmap>(tw, th, PixelFormat32bppPARGB);
-    Graphics g(out.get());
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    g.Clear(Color(0));
-    g.DrawImage(&src, Rect(0, 0, tw, th), 0, 0, sw, sh, UnitPixel);
-    return out;
+static ID2D1Bitmap1 *ensureFaviconBitmap(FaviconEntry &entry) {
+    if (entry.bmp && entry.gpuGen == gpu.gpuGen)
+        return entry.bmp.Get();
+    entry.bmp.Reset();
+    auto *b = gpu.uploadBitmap(nullptr, entry.w, entry.h, entry.pixels.data(), entry.bmp);
+    if (b)
+        entry.gpuGen = gpu.gpuGen;
+    return b;
 }
 
-static Bitmap *lookupFavicon(const wstring &rawHost) {
+static ID2D1Bitmap1 *lookupFavicon(const wstring &rawHost) {
     if (rawHost.empty())
         return nullptr;
     wstring key = lowerW(rawHost);
-    auto it = favIndex.find(key);
-    if (it != favIndex.end()) {
+    if (auto it = favIndex.find(key); it != favIndex.end()) {
         favLru.splice(favLru.begin(), favLru, it->second);
-        return it->second->bmp.get();
+        return ensureFaviconBitmap(*it->second);
     }
-    if (favMissing.find(key) != favMissing.end())
+    if (favMissing.count(key))
         return nullptr;
-    wstring path = faviconPathForHost(key);
-    if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        Bitmap disk(path.c_str());
-        auto norm = normalizeFavicon(disk);
-        if (norm) {
-            auto *raw = norm.get();
-            putFaviconInLru(key, std::move(norm));
-            return raw;
+    if (!folder.empty()) {
+        wstring path = faviconPath(folder + L"\\favicons", key);
+        if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            int w = 0, h = 0;
+            vector<uint32_t> px;
+            if (decodeFilePBGRA(gpu.wicFactory(), path.c_str(), FAVICON_PX, FAVICON_PX, w, h, px)) {
+                putFaviconInLru(key, w, h, std::move(px));
+                return ensureFaviconBitmap(*favLru.begin());
+            }
         }
     }
-    favMissing[key] = true;
+    favMissing.insert(std::move(key));
     return nullptr;
 }
 
 static void cacheFaviconStream(const wstring &rawHost, IStream *stream) {
     if (rawHost.empty() || !stream)
         return;
-    LARGE_INTEGER zero{};
-    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-    Bitmap src(stream);
-    auto norm = normalizeFavicon(src);
-    if (!norm)
+    int w = 0, h = 0;
+    vector<uint32_t> px;
+    if (!decodeStreamPBGRA(gpu.wicFactory(), stream, FAVICON_PX, FAVICON_PX, false, w, h, px))
         return;
     wstring key = lowerW(rawHost);
-    // Persist tiny PNG copy under <LUMEN_HOME>\favicons\ (best effort).
-    auto dir = faviconDir();
-    if (!dir.empty() && ensurePngEncoder()) {
+    if (!folder.empty()) {
+        wstring dir = folder + L"\\favicons";
         CreateDirectoryW(dir.c_str(), nullptr);
-        auto path = faviconPathForHost(key);
-        if (!path.empty())
-            norm->Save(path.c_str(), &pngEncoderClsid, nullptr);
+        savePngPBGRA(gpu.wicFactory(), faviconPath(dir, key).c_str(), w, h, px.data());
     }
-    putFaviconInLru(key, std::move(norm));
+    putFaviconInLru(key, w, h, std::move(px));
     redraw();
 }
