@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.util.AtomicFile;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -25,6 +26,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -80,7 +82,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         GLCore.ensureLoaded();
-        state = BrowserState.fresh();
+        state = loadState();
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         state.showHistoryOnNewTab = prefs.getBoolean(KEY_NTP_HISTORY, true);
@@ -247,16 +249,17 @@ public final class MainActivity extends Activity {
             return insets;
         });
 
-        String startUrl = extractIntentUrl(getIntent());
+        // A recreated or recents-relaunched activity redelivers the old link; the tab for it was saved.
+        boolean replayed = savedInstanceState != null
+                || (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        String startUrl = replayed ? null : extractIntentUrl(getIntent());
         if (startUrl != null) {
-            state.activeTab().url = startUrl;
-            state.activeTab().title = GLCore.displayHost(startUrl);
-            engine.loadTab(state.activeTab());
-        } else {
-            state.activeTab().url = BrowserState.START_URL;
-            state.activeTab().title = "New Tab";
-            engine.loadStartPage();
+            BrowserState.Tab tab = state.activeTab();
+            if (!BrowserState.START_URL.equals(tab.url)) tab = state.addTab(null, null, true);
+            tab.url = startUrl;
+            tab.title = GLCore.displayHost(startUrl);
         }
+        engine.loadTab(state.activeTab());
         syncChrome();
         crossfadeSystemChrome(ThemePalette.DARK_BG, false);
     }
@@ -268,6 +271,41 @@ public final class MainActivity extends Activity {
         if (url != null) {
             openUrlInCurrentOrNewTab(url, false);
         }
+    }
+
+    private AtomicFile stateFile() {
+        return new AtomicFile(new File(getFilesDir(), "state.json"));
+    }
+
+    private BrowserState loadState() {
+        try {
+            BrowserState saved = BrowserState.fromJson(new String(stateFile().readFully(), StandardCharsets.UTF_8));
+            if (saved != null) return saved;
+        } catch (IOException ignored) {
+            // First run.
+        }
+        return BrowserState.fresh();
+    }
+
+    private void saveState() {
+        String json = state.toJson();
+        if (json == null) return;
+        AtomicFile file = stateFile();
+        FileOutputStream out = null;
+        try {
+            out = file.startWrite();
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            file.finishWrite(out);
+        } catch (IOException e) {
+            if (out != null) file.failWrite(out);
+        }
+    }
+
+    // onPause is the last callback guaranteed before the app is swiped away or killed.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveState();
     }
 
     @Override

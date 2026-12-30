@@ -113,32 +113,10 @@ public final class BrowserState {
         BrowserState s = new BrowserState();
         Space personal = new Space("Personal", ThemePalette.ACCENT_BLOOD, 0); // Home
         personal.tabs.add(new Tab(s.nextId(), START_URL, "New Tab"));
-        Tab wiki = new Tab(s.nextId(), "https://es.wikipedia.org/wiki/Interfaz_de_usuario", "Interfaz de usuario - Wikipedia");
-        wiki.hibernated = true;
-        wiki.pageIsLight = true;
-        wiki.pageBgColor = 0xFFFFFFFF;
-        personal.tabs.add(wiki);
-        Tab blood = new Tab(s.nextId(), "https://blood-lang.org", "Blood");
-        blood.hibernated = true;
-        personal.tabs.add(blood);
-
-        Space work = new Space("Work", ThemePalette.ACCENT_BLUE, 1); // Briefcase
-        Tab gh = new Tab(s.nextId(), "https://github.com/anomalyco/blood", "anomalyco/blood");
-        gh.pinned = true;
-        gh.hibernated = true;
-        work.tabs.add(gh);
-        Tab docs = new Tab(s.nextId(), "https://blood-lang.org/docs", "Blood Docs");
-        docs.hibernated = true;
-        work.tabs.add(docs);
-
-        Space studio = new Space("Studio", ThemePalette.ACCENT_PURPLE, 2); // Code
-        Tab sp = new Tab(s.nextId(), START_URL, "Studio Home");
-        sp.hibernated = true;
-        studio.tabs.add(sp);
-
         s.spaces.add(personal);
-        s.spaces.add(work);
-        s.spaces.add(studio);
+        // Other spaces stay empty until opened; activeTab() adds their start page then.
+        s.spaces.add(new Space("Work", ThemePalette.ACCENT_BLUE, 1)); // Briefcase
+        s.spaces.add(new Space("Studio", ThemePalette.ACCENT_PURPLE, 2)); // Code
         s.currentSpace = 0;
 
         s.favorites.add(new Page("https://blood-lang.org", "Blood"));
@@ -150,12 +128,121 @@ public final class BrowserState {
         s.favorites.add(new Page("https://discord.com", "Discord"));
         s.favorites.add(new Page("https://open.spotify.com", "Spotify"));
 
-        s.bookmarks.add(new Page("https://blood-lang.org", "Blood Language"));
-        s.bookmarks.add(new Page("https://es.wikipedia.org/wiki/Interfaz_de_usuario", "Interfaz de usuario"));
-        s.bookmarks.add(new Page("https://github.com/anomalyco/blood", "Blood on GitHub"));
-
         s.recomputeSleeping();
         return s;
+    }
+
+    /** Everything that survives closing the app. Private tabs are left out. */
+    public String toJson() {
+        try {
+            JSONObject root = new JSONObject();
+            JSONArray outSpaces = new JSONArray();
+            for (Space sp : spaces) {
+                JSONArray outTabs = new JSONArray();
+                int selected = 0;
+                for (int i = 0; i < sp.tabs.size(); i++) {
+                    Tab t = sp.tabs.get(i);
+                    if (t.incognito) continue;
+                    // A closed private tab hands the selection to the tab before it.
+                    if (i <= sp.selected) selected = outTabs.length();
+                    outTabs.put(new JSONObject()
+                            .put("id", t.id).put("url", t.url).put("title", t.title)
+                            .put("scroll", t.scrollY).put("pinned", t.pinned)
+                            .put("zoom", t.zoomPct).put("desktop", t.desktopSite)
+                            .put("night", t.nightShade).put("active", t.lastActiveMs));
+                }
+                outSpaces.put(new JSONObject()
+                        .put("name", sp.name).put("accent", sp.accent).put("icon", sp.icon)
+                        .put("folded", sp.folded).put("selected", selected).put("tabs", outTabs));
+            }
+            root.put("spaces", outSpaces).put("current", currentSpace).put("serial", serial)
+                    .put("favorites", pagesToJson(favorites))
+                    .put("bookmarks", pagesToJson(bookmarks))
+                    .put("recent", pagesToJson(recent))
+                    .put("blocking", blocking).put("adblock", adblockLevel)
+                    .put("blocked", blockedTotal).put("night", nightShadeGlobal)
+                    .put("js", javascriptEnabled).put("zoom", zoomDefault)
+                    .put("zooms", new JSONObject(domainZooms))
+                    .put("nightHosts", new JSONArray(nightShadeHosts));
+            return root.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Reads toJson() back. Returns null when there is nothing usable. */
+    public static BrowserState fromJson(String json) {
+        try {
+            JSONObject root = new JSONObject(json);
+            JSONArray inSpaces = root.getJSONArray("spaces");
+            BrowserState s = new BrowserState();
+            long maxId = 0;
+            for (int si = 0; si < inSpaces.length(); si++) {
+                JSONObject so = inSpaces.getJSONObject(si);
+                Space sp = new Space(so.getString("name"), so.getInt("accent"), so.getInt("icon"));
+                sp.folded = so.optBoolean("folded");
+                JSONArray inTabs = so.getJSONArray("tabs");
+                for (int ti = 0; ti < inTabs.length(); ti++) {
+                    JSONObject to = inTabs.getJSONObject(ti);
+                    String url = to.optString("url", START_URL);
+                    if (url.startsWith("data:") || url.startsWith("about:")) url = START_URL;
+                    Tab t = new Tab(to.getLong("id"), url, to.optString("title"));
+                    t.scrollY = to.optInt("scroll");
+                    t.pinned = to.optBoolean("pinned");
+                    t.zoomPct = to.optInt("zoom", 100);
+                    t.desktopSite = to.optBoolean("desktop");
+                    t.nightShade = to.optBoolean("night");
+                    t.lastActiveMs = to.optLong("active", t.lastActiveMs);
+                    t.hibernated = true;
+                    maxId = Math.max(maxId, t.id);
+                    sp.tabs.add(t);
+                }
+                sp.selected = so.optInt("selected");
+                s.spaces.add(sp);
+            }
+            if (s.spaces.isEmpty()) return null;
+            s.currentSpace = root.optInt("current");
+            s.serial = Math.max(root.optLong("serial", 1), maxId + 1);
+            pagesFromJson(root.optJSONArray("favorites"), s.favorites);
+            pagesFromJson(root.optJSONArray("bookmarks"), s.bookmarks);
+            pagesFromJson(root.optJSONArray("recent"), s.recent);
+            s.blocking = root.optBoolean("blocking", true);
+            s.adblockLevel = root.optInt("adblock", 2);
+            s.blockedTotal = root.optInt("blocked");
+            s.nightShadeGlobal = root.optBoolean("night");
+            s.javascriptEnabled = root.optBoolean("js", true);
+            s.zoomDefault = root.optInt("zoom", 100);
+            JSONObject zooms = root.optJSONObject("zooms");
+            if (zooms != null) {
+                for (java.util.Iterator<String> it = zooms.keys(); it.hasNext(); ) {
+                    String host = it.next();
+                    s.domainZooms.put(host, zooms.getInt(host));
+                }
+            }
+            JSONArray hosts = root.optJSONArray("nightHosts");
+            if (hosts != null) {
+                for (int i = 0; i < hosts.length(); i++) s.nightShadeHosts.add(hosts.getString(i));
+            }
+            s.activeTab().hibernated = false;
+            s.recomputeSleeping();
+            return s;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static JSONArray pagesToJson(List<Page> pages) throws org.json.JSONException {
+        JSONArray out = new JSONArray();
+        for (Page p : pages) out.put(new JSONObject().put("url", p.url).put("title", p.title));
+        return out;
+    }
+
+    private static void pagesFromJson(JSONArray in, List<Page> out) throws org.json.JSONException {
+        if (in == null) return;
+        for (int i = 0; i < in.length(); i++) {
+            JSONObject p = in.getJSONObject(i);
+            out.add(new Page(p.getString("url"), p.optString("title")));
+        }
     }
 
     public long nextId() {
