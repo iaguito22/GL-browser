@@ -329,7 +329,8 @@ static void layoutPanelOnly() {
 static void watchEdges() {
     // Watch for the pointer only while there is hidden chrome it can bring back.
     static bool watching = false;
-    const bool watch = !sidebar && settingsState.sidebarAutoReveal;
+    // A maximised page can reach the top of the screen, so the drag strip there needs watching too.
+    const bool watch = (!sidebar && settingsState.sidebarAutoReveal) || (sidebar && !isHorizontal() && IsZoomed(win));
     if (watch != watching) {
         watching = watch;
         if (watch)
@@ -1494,7 +1495,7 @@ static void armAutoHide(HWND h) {
 // so this runs for non-client moves too.
 static void edgeHover(HWND h, int x, int y) {
     // The strip under the top edge grows into a comfortable drag handle while the pointer is on it.
-    setTopEdgeHover(!mode && chromeShown() && !isHorizontal() && !IsZoomed(h) && !IsWindowArranged(h) &&
+    setTopEdgeHover(!mode && chromeShown() && !isHorizontal() &&
                     y <= px(topEdgeHover ? TOP_GRAB + 2.f : 10.f));
     if (mode || sidebar || !settingsState.sidebarAutoReveal)
         return;
@@ -2152,7 +2153,7 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
     if (title.empty() || title == u)
         title = host;
     if (isSettingsUrl(u))
-        title = L"Settings";
+        title = T(L"Settings");
     if (k == 30 && current()) {
         auto old = tabs[selected];
         tabs[selected] = {std::move(title), std::move(u), std::move(host), old.pinned, old.id, old.folderId,

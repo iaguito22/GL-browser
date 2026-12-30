@@ -1,4 +1,5 @@
 #pragma once
+#include "lang.hpp"
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -679,7 +680,7 @@ static RectF cardRect() {
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
-    else if (chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
+    else if (chromeShown())
         top = pad + (std::max(pad, TOP_GRAB) - pad) * topEdgeSpring.pos;
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;

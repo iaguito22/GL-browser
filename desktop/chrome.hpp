@@ -245,7 +245,7 @@ static void suggestions() {
             }
         }
         if (actions) {
-            add(ACT_OPEN_SETTINGS, 0, L"Settings", L"Ctrl + ,  ·  Appearance, privacy, performance, sync", L"\uE713");
+            add(ACT_OPEN_SETTINGS, 0, T(L"Settings"), T(L"Ctrl + ,  ·  Appearance, privacy, performance, sync"), L"\uE713");
             add(ACT_OPEN_HISTORY, 0, L"History", L"Ctrl + Y", L"\uE81C");
             if (web && !paused) {
                 add(ACT_OPEN_FIND, 0, L"Find on page", L"Ctrl + F", L"\uE721");

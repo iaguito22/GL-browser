@@ -73,40 +73,40 @@ static wstring nameOf(const Control &c) {
     const wstring n = std::to_wstring(c.index + 1);
     switch (c.action) {
     case ACT_SET_CLOSE:
-        return L"Close settings";
+        return T(L"Close settings");
     case ACT_SET_CORNER_NODE:
-        return L"Corner color " + n;
+        return T(L"Corner color ") + n;
     case ACT_SET_PICKER_SV:
-        return L"Saturation and brightness";
+        return T(L"Saturation and brightness");
     case ACT_SET_PICKER_HUE:
-        return L"Hue";
+        return T(L"Hue");
     case ACT_SET_PICKER_SWATCH:
-        return L"Color swatch " + n;
+        return T(L"Color swatch ") + n;
     case ACT_SET_PICKER_COPY:
-        return L"Copy color code";
+        return T(L"Copy color code");
     case ACT_SET_PICKER_PASTE:
-        return L"Paste color code";
+        return T(L"Paste color code");
     case ACT_SET_PICKER_CLOSE:
-        return L"Close color picker";
+        return T(L"Close color picker");
     case ACT_SET_SPACE_ICON:
-        return L"Space icon " + n;
+        return T(L"Space icon ") + n;
     case 29:
-        return L"Space accent " + n;
+        return T(L"Space accent ") + n;
     case ACT_SET_RESET_APPEARANCE:
-        return L"Reset appearance";
+        return T(L"Reset appearance");
     case ACT_SET_ALLOW_CUR:
-        return currentPageAllowlisted() ? L"Remove current site from allowlist" : L"Allow current site";
+        return currentPageAllowlisted() ? T(L"Remove current site from allowlist") : T(L"Allow current site");
     case ACT_SET_ALLOW_DEL:
-        return c.index < int(settingsState.allowlist.size()) ? L"Remove " + settingsState.allowlist[size_t(c.index)]
+        return c.index < int(settingsState.allowlist.size()) ? T(L"Remove ") + settingsState.allowlist[size_t(c.index)]
                                                              : wstring{};
     case ACT_SET_HIBERNATE_NOW:
-        return paused ? L"Wake active tab" : L"Hibernate active tab";
+        return paused ? T(L"Wake active tab") : T(L"Hibernate active tab");
     case ACT_SET_EXPORT:
-        return L"Export JSON";
+        return T(L"Export JSON");
     case ACT_SET_IMPORT:
-        return L"Import JSON";
+        return T(L"Import JSON");
     case ACT_SET_LAN_COPY:
-        return L"Copy sync address";
+        return T(L"Copy sync address");
     }
     return L"Control";
 }
@@ -189,7 +189,7 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         const int at = find();
         switch (id) {
         case UIA_NamePropertyId:
-            str(action == -1 ? L"Settings" : at < 0 ? L"" : nameOf(controls[size_t(at)]));
+            str(action == -1 ? T(L"Settings") : at < 0 ? L"" : nameOf(controls[size_t(at)]));
             break;
         case UIA_AutomationIdPropertyId:
             str(action == -1 ? L"settings" : L"settings-" + std::to_wstring(action) + L"-" + std::to_wstring(index));

@@ -56,7 +56,7 @@ class App:
             serial=max(1, len(tabs)), split_tab=2 if split else 0, settings=settings, recent=[page(r) for r in recent],
             favorites=[dict(url='https://github.com/', title='GitHub'),
                        dict(url='https://www.youtube.com/', title='YouTube')])), 'utf-8')
-        self.process = subprocess.Popen([exe], env=dict(os.environ, GL_HOME=self.home.name))
+        self.process = subprocess.Popen([exe], env=dict(os.environ, GL_LANG='en', GL_HOME=self.home.name))
         self.hwnd = until(lambda: u.FindWindowW('GLBrowser', None))
         until(lambda: u.IsWindowVisible(self.hwnd))
         self.dpi = u.GetDpiForWindow(self.hwnd) / 96
