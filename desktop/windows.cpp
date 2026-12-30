@@ -181,6 +181,7 @@ static void openHistory() {
     closeContextMenu();
     if (findOpen)
         closeFind();
+    blurPage();
     if (!historyEdit) {
         historyEdit = CreateWindowExW(WS_EX_LAYERED, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, win,
                                       nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -207,10 +208,9 @@ static void openHistory() {
         ShowWindow(historyEdit, SW_SHOW);
         SetFocus(historyEdit);
     }
-    if (controller)
-        controller->put_IsVisible(FALSE);
-    if (panel)
-        ShowWindow(panel, SW_HIDE);
+    if (!web || !controller || failed) {
+        updateView();
+    }
     redraw();
 }
 
@@ -220,6 +220,12 @@ static void closeHistory() {
     historyOpen = false;
     if (historyEdit)
         ShowWindow(historyEdit, SW_HIDE);
+    if (!mode) {
+        previewData.reset();
+        previewDirty = true;
+        gpu.releasePreview();
+        resetModalShadow();
+    }
     updateView();
     if (controller && !paused && !mode)
         controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -278,9 +284,10 @@ static void applyGlass(HWND window) {
     contrast.cbSize = sizeof(contrast);
     SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
     const bool highContrast = (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
-    DWM_SYSTEMBACKDROP_TYPE material = highContrast ? DWMSBT_NONE : DWMSBT_TRANSIENTWINDOW;
+    const bool wantGlass = !highContrast && settingsState.transparency;
+    DWM_SYSTEMBACKDROP_TYPE material = wantGlass ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
     HRESULT hr = DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material));
-    glass = !highContrast && SUCCEEDED(hr);
+    glass = wantGlass && SUCCEEDED(hr);
     MARGINS margins = glass ? MARGINS{-1, -1, -1, -1} : MARGINS{1, 1, 1, 1};
     if (FAILED(DwmExtendFrameIntoClientArea(window, &margins)))
         glass = false;
@@ -361,22 +368,24 @@ static void layoutPanelOnly() {
         return;
     RECT r;
     GetClientRect(win, &r);
-    int topInset = px(8.f);
-    int cardX = px(8.f);
-    int rightMargin = px(8.f);
+    float pad = activeCardPadding();
+    int topInset = px(pad);
+    int cardX = px(pad);
+    int rightMargin = px(pad);
     if (isHorizontal()) {
         float tBase = topBarSpring.pos;
-        topInset = px(findOpen && !mode ? (tBase + 44.f) : std::max(8.f, tBase));
-        cardX = px(8.f);
-        rightMargin = px(8.f);
+        topInset = px(findOpen && !mode ? (tBase + 40.f + pad * 0.5f) : std::max(pad, tBase));
+        cardX = px(pad);
+        rightMargin = px(pad);
     } else {
-        topInset = (findOpen && !mode) ? px(48.f) : (compactFloatPillVisible() ? px(40.f) : px(8.f));
-        cardX = isRightSidebar() ? px(8.f) : px(side);
-        rightMargin = isRightSidebar() ? px(side) : px(8.f);
+        topInset = px(findOpen && !mode ? (40.f + pad) : (compactFloatPillVisible() ? (32.f + pad) : pad));
+        cardX = isRightSidebar() ? px(pad) : px(side);
+        rightMargin = isRightSidebar() ? px(side) : px(pad);
     }
     int totalW = std::max<int>(1, int(r.right) - cardX - rightMargin);
-    int ph = std::max<int>(1, int(r.bottom) - topInset - px(8));
-    int radPx = px(activeCornerRadius() * 2.f);
+    int ph = std::max<int>(1, int(r.bottom) - topInset - px(pad));
+    // Seamless Zen integration: flush edge-to-edge (pad == 0) uses crisp square panel corners!
+    int radPx = pad <= 0.5f ? 0 : px(activeCornerRadius() * 2.f);
 
     if (splitActive()) {
         int ratio = std::clamp(splitRatio, 25, 75);
@@ -408,9 +417,10 @@ static void layoutPanelOnly() {
         lastPanelDpi = dpi;
     } else {
         MoveWindow(panel, cardX, topInset, totalW, ph, TRUE);
+        int keyRad = radPx;
         if (totalW != lastPanelW || ph != lastPanelH || dpi != lastPanelDpi || lastSplitW != -1) {
-            if (radPx > 0) {
-                HRGN rgn = CreateRoundRectRgn(0, 0, totalW + 1, ph + 1, radPx, radPx);
+            if (keyRad > 0) {
+                HRGN rgn = CreateRoundRectRgn(0, 0, totalW + 1, ph + 1, keyRad, keyRad);
                 if (rgn && !SetWindowRgn(panel, rgn, TRUE))
                     DeleteObject(rgn);
             } else {
@@ -597,6 +607,12 @@ static void tickAnim() {
             more = true;
         }
     }
+    for (auto &ws : hTabWidthSprings) {
+        if (ws.step(dt)) {
+            anyDirty = true;
+            more = true;
+        }
+    }
 
     if (settingsCatSpring.step(dt)) {
         anyDirty = true;
@@ -674,7 +690,7 @@ static void tickAnim() {
 
     // Split View divider hover bloom + floating '×' pill visibility.
     bool divHot = splitActive() && !mode &&
-                  (draggingSplit || (mx >= 0 && std::abs(mx / dpi - splitDividerX) <= 10.f));
+                  (draggingSplit || (mx >= 0 && std::abs(mx / dpi - splitDividerX) <= 14.f));
     float divGoal = divHot ? 1.f : 0.f;
     if (std::abs(splitHoverAlpha - divGoal) > 0.01f) {
         splitHoverAlpha += (divGoal - splitHoverAlpha) * scrollEase;
@@ -690,6 +706,13 @@ static void tickAnim() {
         spaceBlend = std::min(1.f, spaceBlend + dt * 3.8f);
         anyDirty = true;
         if (spaceBlend < 1.f)
+            more = true;
+    }
+
+    if (bgFade < 1.f) {
+        bgFade = std::min(1.f, bgFade + dt * 4.2f);
+        anyDirty = true;
+        if (bgFade < 1.f)
             more = true;
     }
 
@@ -803,7 +826,7 @@ static int atPoint(int x, int y) {
 }
 
 static void updateSliderAt(int sliderIdx, int xPx) {
-    if (sliderIdx < 0 || sliderIdx > 3)
+    if (sliderIdx < 0 || sliderIdx > 9)
         return;
     const auto &sr = settingsSliderRects[sliderIdx];
     if (sr.Width <= 4.f)
@@ -841,6 +864,45 @@ static void updateSliderAt(int sliderIdx, int xPx) {
             settingsState.hibernateSecs = val;
             redraw();
         }
+    } else if (sliderIdx == 4) {
+        int val = std::clamp(int(std::round(norm * 100.f)), 0, 100);
+        if (val != settingsState.bgBlend) {
+            settingsState.bgBlend = val;
+            bgMeshDirty = true;
+            redraw();
+        }
+    } else if (sliderIdx == 5) {
+        int val = std::clamp(int(std::round(norm * 100.f)), 0, 100);
+        if (val != settingsState.bgGrain) {
+            settingsState.bgGrain = val;
+            redraw();
+        }
+    } else if (sliderIdx == 6) {
+        int val = std::clamp(int(std::round(norm * 100.f)), 0, 100);
+        if (val != settingsState.glassContrast) {
+            settingsState.glassContrast = val;
+            redraw();
+        }
+    } else if (sliderIdx == 7) {
+        int val = std::clamp(int(std::round(norm * 100.f)), 0, 100);
+        if (val != settingsState.rimOpacity) {
+            settingsState.rimOpacity = val;
+            redraw();
+        }
+    } else if (sliderIdx == 8) {
+        int val = std::clamp(int(std::round(norm * 16.f)), 0, 16);
+        if (val != settingsState.cardPadding) {
+            settingsState.cardPadding = val;
+            lastPanelW = -1;
+            layoutPanelOnly();
+            redraw();
+        }
+    } else if (sliderIdx == 9) {
+        int val = std::clamp(int(std::round(norm * 32.f)), 0, 32);
+        if (val != settingsState.overlayBlur) {
+            settingsState.overlayBlur = val;
+            redraw();
+        }
     }
 }
 
@@ -853,6 +915,61 @@ static void commitSlider(int sliderIdx) {
         sendSetting(L"corner_radius=" + std::to_wstring(settingsState.cornerRadius));
     else if (sliderIdx == 3)
         sendSetting(L"hibernate_secs=" + std::to_wstring(settingsState.hibernateSecs));
+    else if (sliderIdx == 4)
+        sendSetting(L"bg_blend=" + std::to_wstring(settingsState.bgBlend));
+    else if (sliderIdx == 5)
+        sendSetting(L"bg_grain=" + std::to_wstring(settingsState.bgGrain));
+    else if (sliderIdx == 6)
+        sendSetting(L"glass_contrast=" + std::to_wstring(settingsState.glassContrast));
+    else if (sliderIdx == 7)
+        sendSetting(L"rim_opacity=" + std::to_wstring(settingsState.rimOpacity));
+    else if (sliderIdx == 8)
+        sendSetting(L"card_padding=" + std::to_wstring(settingsState.cardPadding));
+    else if (sliderIdx == 9)
+        sendSetting(L"overlay_blur=" + std::to_wstring(settingsState.overlayBlur));
+}
+
+static void updatePickerSVAt(int xPx, int yPx) {
+    if (selectedCornerIdx < 0 || selectedCornerIdx >= int(settingsState.bgColors.size()) ||
+        pickerSVRect.Width <= 4.f || pickerSVRect.Height <= 4.f)
+        return;
+    pickerS = std::clamp((float(xPx) / dpi - pickerSVRect.X) / pickerSVRect.Width, 0.f, 1.f);
+    pickerV = std::clamp(1.f - (float(yPx) / dpi - pickerSVRect.Y) / pickerSVRect.Height, 0.f, 1.f);
+    settingsState.bgColors[size_t(selectedCornerIdx)] = hsvToRgb(pickerH, pickerS, pickerV);
+    bgMeshDirty = true;
+    redraw();
+}
+
+static void updatePickerHueAt(int xPx) {
+    if (selectedCornerIdx < 0 || selectedCornerIdx >= int(settingsState.bgColors.size()) ||
+        pickerHueRect.Width <= 4.f)
+        return;
+    float norm = std::clamp((float(xPx) / dpi - pickerHueRect.X) / pickerHueRect.Width, 0.f, 1.f);
+    pickerH = norm * 359.5f;
+    settingsState.bgColors[size_t(selectedCornerIdx)] = hsvToRgb(pickerH, pickerS, pickerV);
+    bgMeshDirty = true;
+    redraw();
+}
+
+static void commitBgColors() {
+    bgMeshDirty = true;
+    sendSetting(L"bg_colors=" + bgColorsCsvW());
+}
+
+static wstring readClipboardText() {
+    if (!OpenClipboard(win))
+        return {};
+    wstring out;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        auto *p = static_cast<const wchar_t *>(GlobalLock(h));
+        if (p) {
+            out = p;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
 }
 
 static void openFolderContextMenu(int fi, float x, float y) {
@@ -1227,6 +1344,221 @@ static void click(int a, int i) {
         SetCapture(win);
         updateSliderAt(i, mx);
         break;
+    case ACT_SET_TRANSPARENCY:
+        settingsState.transparency = !settingsState.transparency;
+        applyGlass(win);
+        sendSetting(wstring(L"transparency=") + (settingsState.transparency ? L"true" : L"false"));
+        bgMeshDirty = true;
+        redraw();
+        break;
+    case ACT_SET_BG_MODE:
+        settingsState.bgMode = std::clamp(i, 0, 1);
+        if (settingsState.bgMode == 0)
+            selectedCornerIdx = -1;
+        sendSetting(L"bg_mode=" + std::to_wstring(settingsState.bgMode));
+        bgMeshDirty = true;
+        redraw();
+        break;
+    case ACT_SET_CORNER_NODE:
+        if (i >= 0 && i < int(settingsState.bgColors.size())) {
+            selectedCornerIdx = (selectedCornerIdx == i) ? -1 : i;
+            if (selectedCornerIdx >= 0)
+                syncPickerFromCorner(selectedCornerIdx);
+            redraw();
+        }
+        break;
+    case ACT_SET_CORNER_ADD: {
+        static const DWORD defaults[4] = {0x1e1b4b, 0x0f766e, 0xb45309, 0x831843};
+        if (settingsState.bgColors.size() < 4) {
+            DWORD next = defaults[settingsState.bgColors.size()];
+            settingsState.bgColors.push_back(next);
+            selectedCornerIdx = int(settingsState.bgColors.size()) - 1;
+            syncPickerFromCorner(selectedCornerIdx);
+            commitBgColors();
+            redraw();
+        }
+        break;
+    }
+    case ACT_SET_CORNER_DEL:
+        if (!settingsState.bgColors.empty()) {
+            int rem = (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size()))
+                          ? selectedCornerIdx
+                          : int(settingsState.bgColors.size()) - 1;
+            settingsState.bgColors.erase(settingsState.bgColors.begin() + rem);
+            if (settingsState.bgColors.empty())
+                selectedCornerIdx = -1;
+            else
+                selectedCornerIdx = std::min(rem, int(settingsState.bgColors.size()) - 1);
+            if (selectedCornerIdx >= 0)
+                syncPickerFromCorner(selectedCornerIdx);
+            commitBgColors();
+            redraw();
+        }
+        break;
+    case ACT_SET_CORNER_ROTATE:
+        if (settingsState.bgColors.size() >= 2) {
+            DWORD last = settingsState.bgColors.back();
+            settingsState.bgColors.pop_back();
+            settingsState.bgColors.insert(settingsState.bgColors.begin(), last);
+            if (selectedCornerIdx >= 0)
+                selectedCornerIdx = (selectedCornerIdx + 1) % int(settingsState.bgColors.size());
+            if (selectedCornerIdx >= 0)
+                syncPickerFromCorner(selectedCornerIdx);
+            commitBgColors();
+            redraw();
+        }
+        break;
+    case ACT_SET_CORNER_RANDOM: {
+        static int seedIdx = 0;
+        static const MoodPreset *pool[6] = {&kMoodPresets[0], &kMoodPresets[1], &kMoodPresets[2],
+                                            &kMoodPresets[3], &kMoodPresets[4], &kMoodPresets[5]};
+        const auto *pr = pool[(seedIdx++) % 6];
+        float hueShift = float((GetTickCount64() / 37) % 360);
+        int cnt = pr->count;
+        if (cnt < 2)
+            cnt = 2;
+        settingsState.bgColors.clear();
+        for (int c = 0; c < cnt; c++) {
+            float h, s, v;
+            rgbToHsv(pr->colors[c], h, s, v);
+            settingsState.bgColors.push_back(hsvToRgb(h + hueShift, std::clamp(s, 0.35f, 0.85f),
+                                                      std::clamp(v, 0.16f, 0.62f)));
+        }
+        settingsState.bgMode = 1;
+        selectedCornerIdx = 0;
+        syncPickerFromCorner(0);
+        commitBgColors();
+        redraw();
+        break;
+    }
+    case ACT_SET_CORNER_USE_SPACE:
+        settingsState.bgColors.clear();
+        selectedCornerIdx = -1;
+        commitBgColors();
+        redraw();
+        break;
+    case ACT_SET_PICKER_SV:
+        draggingPickerSV = true;
+        SetCapture(win);
+        updatePickerSVAt(mx, my);
+        break;
+    case ACT_SET_PICKER_HUE:
+        draggingPickerHue = true;
+        SetCapture(win);
+        updatePickerHueAt(mx);
+        break;
+    case ACT_SET_PICKER_SWATCH:
+        if (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size()) &&
+            i >= 0 && i < 10) {
+            settingsState.bgColors[size_t(selectedCornerIdx)] = kDesignerSwatches[i];
+            syncPickerFromCorner(selectedCornerIdx);
+            commitBgColors();
+            redraw();
+        }
+        break;
+    case ACT_SET_PICKER_COPY:
+        if (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size())) {
+            copyTextToClipboard(formatHexRGB(settingsState.bgColors[size_t(selectedCornerIdx)]));
+            hexCopiedUntilSec = nowSec() + 1.1;
+            redraw();
+        }
+        break;
+    case ACT_SET_PICKER_PASTE:
+        if (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size())) {
+            DWORD rgb = 0;
+            if (parseHexRGB(utf8(readClipboardText()), rgb)) {
+                settingsState.bgColors[size_t(selectedCornerIdx)] = rgb;
+                syncPickerFromCorner(selectedCornerIdx);
+                commitBgColors();
+                redraw();
+            }
+        }
+        break;
+    case ACT_SET_PICKER_CLOSE:
+        selectedCornerIdx = -1;
+        redraw();
+        break;
+    case ACT_SET_PRESET:
+        if (i >= 0 && i < 8) {
+            const auto &pr = kMoodPresets[i];
+            settingsState.bgMode = pr.bgMode;
+            settingsState.transparency = pr.transparency;
+            settingsState.bgBlend = pr.blend;
+            settingsState.bgGrain = pr.grain;
+            settingsState.rimOpacity = pr.rim;
+            settingsState.glassOpacity = pr.opacity;
+            settingsState.bgColors.clear();
+            for (int c = 0; c < pr.count; c++)
+                settingsState.bgColors.push_back(pr.colors[c]);
+            selectedCornerIdx = -1;
+            applyGlass(win);
+            wstring patch = L"{\"bg_mode\":" + std::to_wstring(pr.bgMode) + L",\"transparency\":" +
+                            (pr.transparency ? L"true" : L"false") + L",\"bg_blend\":" +
+                            std::to_wstring(pr.blend) + L",\"bg_grain\":" + std::to_wstring(pr.grain) +
+                            L",\"rim_opacity\":" + std::to_wstring(pr.rim) + L",\"glass_opacity\":" +
+                            std::to_wstring(pr.opacity) + L",\"bg_colors\":[";
+            for (int c = 0; c < pr.count; c++) {
+                if (c > 0)
+                    patch += L",";
+                patch += L"\"" + formatHexRGB(pr.colors[c]) + L"\"";
+            }
+            patch += L"]}";
+            sendSetting(patch);
+            bgMeshDirty = true;
+            redraw();
+        }
+        break;
+    case ACT_SET_BG_PER_SPACE:
+        settingsState.bgPerSpace = !settingsState.bgPerSpace;
+        sendSetting(wstring(L"bg_per_space=") + (settingsState.bgPerSpace ? L"true" : L"false"));
+        bgMeshDirty = true;
+        redraw();
+        break;
+    case ACT_SET_TAB_STYLE:
+        settingsState.activeTabStyle = std::clamp(i, 0, 2);
+        sendSetting(L"active_tab_style=" + std::to_wstring(settingsState.activeTabStyle));
+        redraw();
+        break;
+    case ACT_SET_TAB_DENSITY:
+        settingsState.tabDensity = std::clamp(i, 0, 2);
+        settingsState.compactTabs = (settingsState.tabDensity == 2);
+        tabPillValid = false;
+        sendSetting(L"tab_density=" + std::to_wstring(settingsState.tabDensity));
+        redraw();
+        break;
+    case ACT_SET_FAV_LAYOUT:
+        settingsState.favLayout = std::clamp(i, 0, 2);
+        tabPillValid = false;
+        sendSetting(L"fav_layout=" + std::to_wstring(settingsState.favLayout));
+        redraw();
+        break;
+    case ACT_SET_RESET_APPEARANCE:
+        settingsState.glassOpacity = 68;
+        settingsState.transparency = true;
+        settingsState.bgMode = 1;
+        settingsState.bgColors.clear();
+        settingsState.bgBlend = 65;
+        settingsState.bgGrain = 12;
+        settingsState.bgPerSpace = true;
+        settingsState.glassContrast = 50;
+        settingsState.rimOpacity = 12;
+        settingsState.cardPadding = 0;
+        settingsState.overlayBlur = 18;
+        settingsState.activeTabStyle = 0;
+        settingsState.tabDensity = 1;
+        settingsState.favLayout = 0;
+        settingsState.sidebarWidth = 236;
+        settingsState.sidebarAutoReveal = true;
+        settingsState.cornerRadius = 11;
+        settingsState.compactTabs = false;
+        settingsState.compactFloatUrl = false;
+        settingsState.tabLayout = 0;
+        settingsState.reducedMotion = false;
+        selectedCornerIdx = -1;
+        applyGlass(win);
+        sendSetting(L"reset_appearance=1");
+        layout();
+        break;
     default:
         enqueue(Event(a, i));
     }
@@ -1476,6 +1808,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             updateSliderAt(activeSlider, mx);
             return 0;
         }
+        if (draggingPickerSV) {
+            updatePickerSVAt(mx, my);
+            return 0;
+        }
+        if (draggingPickerHue) {
+            updatePickerHueAt(mx);
+            return 0;
+        }
         if (draggingSplit) {
             float leftEdge = isRightSidebar() ? 8.f : (isHorizontal() ? 8.f : side);
             float rightEdge = isRightSidebar() ? (width - side) : (width - 8.f);
@@ -1532,6 +1872,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (onDivider && splitHoverAlpha < 0.99f)
             kickAnim();
         SetCursor(LoadCursorW(nullptr, onDivider ? IDC_SIZEWE : i >= 0 ? IDC_HAND : IDC_ARROW));
+        bool inBar = isHorizontal() && !mode && my >= 0 && my <= px(HORIZ_BAR_H + 8.f);
+        if (inBar && effectiveAnim())
+            kickAnim();
         if (i != hover) {
             hover = i;
             if (mode == 91) {
@@ -1551,6 +1894,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (effectiveAnim())
                     kickAnim();
             }
+        } else if (inBar) {
+            RECT r{0, 0, px(width), px(HORIZ_BAR_H + 4.f)};
+            InvalidateRect(h, &r, FALSE);
         }
         return 0;
     }
@@ -1617,6 +1963,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             activeSlider = -1;
             ReleaseCapture();
             commitSlider(s);
+            return 0;
+        }
+        if (draggingPickerSV || draggingPickerHue) {
+            draggingPickerSV = draggingPickerHue = false;
+            ReleaseCapture();
+            commitBgColors();
             return 0;
         }
         if (draggingSplit) {
@@ -1936,9 +2288,12 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
         splitUrl = wide(url, m);
         return;
     }
-    if (k == 45) {
+        if (k == 45) {
         // Settings JSON.
+        bool prevTrans = settingsState.transparency;
         parseSettingsJson(urlUtf8);
+        if (win && prevTrans != settingsState.transparency)
+            applyGlass(win);
         return;
     }
     auto &list = k == 4 ? favs : k == 17 ? recent : tabs;

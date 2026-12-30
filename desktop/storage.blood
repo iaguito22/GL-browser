@@ -8,6 +8,17 @@ const MAX_SERIAL: u64 = 9007199254740991
 
 priv fn valid_settings(st: Settings) -> bool {
     if st.glass_opacity < 25 || st.glass_opacity > 95 ||
+       st.bg_mode > 1 ||
+       st.bg_colors.len() > MAX_BG_COLORS ||
+       st.bg_blend > 100 ||
+       st.bg_grain > 100 ||
+       st.glass_contrast > 100 ||
+       st.rim_opacity > 100 ||
+       st.card_padding > 16 ||
+       st.overlay_blur > 32 ||
+       st.active_tab_style > 2 ||
+       st.tab_density > 2 ||
+       st.fav_layout > 2 ||
        st.sidebar_width < 200 || st.sidebar_width > 320 ||
        st.corner_radius > 20 ||
        st.hibernate_secs > 300 ||
@@ -18,6 +29,9 @@ priv fn valid_settings(st: Settings) -> bool {
        st.zooms.len() > MAX_ZOOMS ||
        st.night_shade_hosts.len() > MAX_NIGHT_SHADE {
         return false
+    }
+    for c in st.bg_colors {
+        if normalize_hex_color(c).is_empty() { return false }
     }
     for z in st.zooms {
         if z.host.is_empty() || z.pct < MIN_ZOOM_PCT || z.pct > MAX_ZOOM_PCT { return false }

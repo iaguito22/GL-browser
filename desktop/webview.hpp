@@ -867,6 +867,13 @@ static void targetView() {
                            return S_OK;
                        }
                        controller = c;
+                       {
+                           ComPtr<ICoreWebView2Controller2> c2;
+                           if (SUCCEEDED(controller.As(&c2))) {
+                               COREWEBVIEW2_COLOR darkBg{255, 17, 17, 22};
+                               c2->put_DefaultBackgroundColor(darkBg);
+                           }
+                       }
                        controller->get_CoreWebView2(&web);
                        attach();
                        updateView();
@@ -952,7 +959,8 @@ static void blurPage() {
                         Callback<ICoreWebView2CapturePreviewCompletedHandler>([capture, id = ++blurToken](
                                                                                   HRESULT hr) -> HRESULT {
                             if (FAILED(hr) ||
-                                (!mode && !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen))) ||
+                                (!mode && !historyOpen &&
+                                 !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen))) ||
                                 id != blurToken)
                                 return S_OK;
                             int w = 0, h = 0;

@@ -71,6 +71,10 @@ struct GpuChrome {
     ComPtr<ID2D1BitmapBrush> iconBrush;
 
     ComPtr<ID2D1Bitmap1> wallBmp;
+    ComPtr<ID2D1Bitmap1> bgMeshBmp;
+    ComPtr<ID2D1BitmapBrush> bgMeshBrush;
+    ComPtr<ID2D1Bitmap1> grainBmp;
+    ComPtr<ID2D1BitmapBrush> grainBrush;
     ComPtr<ID2D1Bitmap1> previewBmp;
     ComPtr<ID2D1Bitmap1> shadowBmp;
     int shadowKeyW = -1, shadowKeyH = -1;
@@ -247,6 +251,10 @@ struct GpuChrome {
         shadowBmp.Reset();
         shadowKeyW = shadowKeyH = -1;
         previewBmp.Reset();
+        grainBrush.Reset();
+        grainBmp.Reset();
+        bgMeshBrush.Reset();
+        bgMeshBmp.Reset();
         wallBmp.Reset();
         iconBrush.Reset();
         cardBrush.Reset();
@@ -437,7 +445,45 @@ struct GpuChrome {
 
     void releaseWall() {
         wallBmp.Reset();
+        bgMeshBrush.Reset();
+        bgMeshBmp.Reset();
         cardBrush.Reset();
+    }
+
+    ID2D1BitmapBrush *ensureGrainBrush(float opacity) {
+        if (!d2dCtx || opacity <= 0.001f)
+            return nullptr;
+        if (!grainBmp) {
+            constexpr int G = 96;
+            std::vector<uint32_t> px(size_t(G * G));
+            uint32_t seed = 0x9e3779b9u;
+            for (int i = 0; i < G * G; i++) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                uint32_t v = (seed >> 24) & 0xffu;
+                // Subtle monochrome frosted film noise (premultiplied white/black shimmer).
+                uint32_t a = v > 128 ? (v - 128) : (128 - v);
+                uint32_t lum = v > 128 ? a : 0u;
+                px[size_t(i)] = (a << 24) | (lum << 16) | (lum << 8) | lum;
+            }
+            D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (FAILED(d2dCtx->CreateBitmap(D2D1::SizeU(G, G), px.data(), G * 4, &bp, &grainBmp)))
+                return nullptr;
+        }
+        if (!grainBrush) {
+            D2D1_BITMAP_BRUSH_PROPERTIES bbp =
+                D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+                                            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            D2D1_BRUSH_PROPERTIES bp = D2D1::BrushProperties(opacity);
+            if (FAILED(d2dCtx->CreateBitmapBrush(grainBmp.Get(), &bbp, &bp, &grainBrush)))
+                return nullptr;
+        } else {
+            grainBrush->SetOpacity(opacity);
+        }
+        return grainBrush.Get();
     }
 
     void releasePreview() {

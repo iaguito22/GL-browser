@@ -22,7 +22,54 @@ constexpr int ACT_SET_COMPACT_FLOAT = 215;
 constexpr int ACT_SET_NIGHT_SHADE = 216;
 constexpr int ACT_SET_SPACE_ICON = 217;
 constexpr int ACT_SET_TAB_LAYOUT = 218;
-constexpr int ACT_SET_SLIDER = 220; // index = 0..3
+constexpr int ACT_SET_SLIDER = 220; // index = 0..9
+constexpr int ACT_SET_TRANSPARENCY = 225;
+constexpr int ACT_SET_BG_MODE = 226;
+constexpr int ACT_SET_CORNER_NODE = 227;
+constexpr int ACT_SET_CORNER_ADD = 228;
+constexpr int ACT_SET_CORNER_DEL = 229;
+constexpr int ACT_SET_CORNER_ROTATE = 230;
+constexpr int ACT_SET_CORNER_RANDOM = 231;
+constexpr int ACT_SET_CORNER_USE_SPACE = 232;
+constexpr int ACT_SET_PICKER_SV = 233;
+constexpr int ACT_SET_PICKER_HUE = 234;
+constexpr int ACT_SET_PICKER_SWATCH = 235;
+constexpr int ACT_SET_PICKER_COPY = 236;
+constexpr int ACT_SET_PICKER_PASTE = 237;
+constexpr int ACT_SET_PICKER_CLOSE = 238;
+constexpr int ACT_SET_PRESET = 239;
+constexpr int ACT_SET_BG_PER_SPACE = 240;
+constexpr int ACT_SET_TAB_STYLE = 241;
+constexpr int ACT_SET_TAB_DENSITY = 242;
+constexpr int ACT_SET_FAV_LAYOUT = 243;
+constexpr int ACT_SET_RESET_APPEARANCE = 244;
+
+struct MoodPreset {
+    const wchar_t *name;
+    int bgMode; // 0 = Full Transparent, 1 = Colors
+    bool transparency;
+    int blend;
+    int grain;
+    int rim;
+    int opacity;
+    int count;
+    DWORD colors[4];
+};
+static const MoodPreset kMoodPresets[8] = {
+    {L"Aurora", 1, true, 72, 14, 12, 68, 4, {0x1e1b4b, 0x0f766e, 0x312e81, 0x111827}},
+    {L"Sunset", 1, true, 68, 12, 10, 70, 2, {0x3b1d2e, 0xb45309, 0, 0}},
+    {L"Nordic", 1, true, 74, 10, 10, 66, 3, {0x0f172a, 0x1e3a5f, 0x334155, 0}},
+    {L"Ember", 1, true, 62, 16, 12, 72, 3, {0x1c1112, 0x7f1d1d, 0x9a3412, 0}},
+    {L"Sakura", 1, true, 75, 10, 12, 66, 3, {0x2d1b2e, 0x831843, 0x3b2f63, 0}},
+    {L"Forest", 1, true, 70, 14, 10, 70, 3, {0x0f1f18, 0x1e3a2f, 0x0f2930, 0}},
+    {L"Obsidian", 1, true, 50, 8, 8, 84, 1, {0x0d0d11, 0, 0, 0}},
+    {L"Clear", 0, true, 65, 6, 8, 44, 0, {0, 0, 0, 0}},
+};
+
+static const DWORD kDesignerSwatches[10] = {
+    0x0d0d11, 0x1e1b4b, 0x0f766e, 0x1e3a5f, 0x7f1d1d,
+    0x9a3412, 0x831843, 0xb45309, 0x1e3a2f, 0x334155,
+};
 
 static int hibernatePresetToSecs(int step) {
     static const int presets[] = {0, 10, 15, 30, 60, 120, 300};
@@ -51,217 +98,269 @@ static wstring hibernateLabel(int secs) {
     return std::to_wstring(secs) + L"s";
 }
 
-static void drawToggleSwitch(ID2D1DeviceContext *ctx, RectF r, bool on, DWORD accentCol, float alpha) {
-    DWORD track = on ? scaleAlpha(accentCol, 0.88f * alpha) : scaleAlpha(0x32ffffff, alpha);
-    DWORD edge = on ? scaleAlpha(accentCol, 0.95f * alpha) : scaleAlpha(0x28ffffff, alpha);
-    box(ctx, r, r.Height * 0.5f, track, edge);
-    float thumbD = r.Height - 6.f;
-    float tx = on ? (r.GetRight() - thumbD - 3.f) : (r.X + 3.f);
-    dot(ctx, tx + thumbD * 0.5f, r.Y + r.Height * 0.5f, thumbD * 0.5f, scaleAlpha(0xffffffff, alpha));
+static const wchar_t *cornerLabel(size_t count, size_t idx) {
+    if (count <= 1)
+        return L"ALL";
+    if (count == 2)
+        return idx == 0 ? L"TL" : L"BR";
+    if (count == 3)
+        return idx == 0 ? L"TL" : idx == 1 ? L"TR" : L"BR";
+    return idx == 0 ? L"TL" : idx == 1 ? L"TR" : idx == 2 ? L"BR" : L"BL";
+}
+static const wchar_t *cornerFullLabel(size_t count, size_t idx) {
+    if (count <= 1)
+        return L"Uniform";
+    if (count == 2)
+        return idx == 0 ? L"Top-Left" : L"Bottom-Right";
+    if (count == 3)
+        return idx == 0 ? L"Top-Left" : idx == 1 ? L"Top-Right" : L"Bottom-Right";
+    return idx == 0 ? L"Top-Left" : idx == 1 ? L"Top-Right" : idx == 2 ? L"Bottom-Right" : L"Bottom-Left";
+}
+static void cornerNodeNormPos(size_t count, size_t idx, float &u, float &v) {
+    if (count <= 1) {
+        u = 0.5f;
+        v = 0.5f;
+    } else if (count == 2) {
+        u = idx == 0 ? 0.14f : 0.86f;
+        v = idx == 0 ? 0.24f : 0.76f;
+    } else if (count == 3) {
+        u = idx == 0 ? 0.14f : 0.86f;
+        v = idx == 2 ? 0.76f : 0.24f;
+    } else {
+        u = (idx == 0 || idx == 3) ? 0.14f : 0.86f;
+        v = (idx == 0 || idx == 1) ? 0.24f : 0.76f;
+    }
+}
+static void syncPickerFromCorner(int idx) {
+    if (idx >= 0 && idx < int(settingsState.bgColors.size()))
+        rgbToHsv(settingsState.bgColors[size_t(idx)], pickerH, pickerS, pickerV);
 }
 
-static void drawSlider(ID2D1DeviceContext *ctx, RectF r, float norm, DWORD accentCol, float alpha) {
+// Calm, minimal macOS-grade pill switch (neutral white when on, zero loud orange/borders).
+static void drawToggleSwitch(ID2D1DeviceContext *ctx, RectF r, bool on, DWORD, float alpha) {
+    DWORD track = on ? scaleAlpha(0xdcf5f5f7, alpha) : scaleAlpha(0x26ffffff, alpha);
+    box(ctx, r, r.Height * 0.5f, track);
+    float thumbD = r.Height - 4.f;
+    float tx = on ? (r.GetRight() - thumbD - 2.f) : (r.X + 2.f);
+    DWORD thumbCol = on ? scaleAlpha(0xff141418, alpha) : scaleAlpha(0xe6f5f5f7, alpha);
+    dot(ctx, tx + thumbD * 0.5f, r.Y + r.Height * 0.5f, thumbD * 0.5f, thumbCol);
+}
+
+// Razor-minimal Linear/macOS slider: whisper 2.5px track, crisp white fill, clean round thumb.
+static void drawSlider(ID2D1DeviceContext *ctx, RectF r, float norm, DWORD, float alpha) {
     norm = std::clamp(norm, 0.f, 1.f);
     float cy = r.Y + r.Height * 0.5f;
-    RectF track{r.X, cy - 3.f, r.Width, 6.f};
-    box(ctx, track, 3.f, scaleAlpha(0x26ffffff, alpha));
-    float fillW = std::max(6.f, r.Width * norm);
-    box(ctx, {r.X, cy - 3.f, fillW, 6.f}, 3.f, scaleAlpha(accentCol, 0.92f * alpha));
+    box(ctx, {r.X, cy - 1.25f, r.Width, 2.5f}, 1.25f, scaleAlpha(0x22ffffff, alpha));
+    float fillW = std::max(3.f, r.Width * norm);
+    box(ctx, {r.X, cy - 1.25f, fillW, 2.5f}, 1.25f, scaleAlpha(0xd8f5f5f7, alpha));
     float kx = r.X + r.Width * norm;
-    dot(ctx, kx, cy, 8.5f, scaleAlpha(0x30000000, alpha));
-    dot(ctx, kx, cy, 7.2f, scaleAlpha(white, alpha));
-    dot(ctx, kx, cy, 3.2f, scaleAlpha(accentCol, alpha));
+    dot(ctx, kx, cy + 0.5f, 6.8f, scaleAlpha(0x38000000, alpha));
+    dot(ctx, kx, cy, 5.8f, scaleAlpha(0xffffffff, alpha));
 }
 
-static void drawLiveSimulator(ID2D1DeviceContext *ctx, RectF boxRect, float alpha) {
-    DWORD accCol = activeAccentColor();
-    box(ctx, boxRect, 12.f, scaleAlpha(0x660e0c14, alpha), scaleAlpha(0x2affffff, alpha));
-    topSheen(ctx, boxRect, 12.f, scaleAlpha(0x20ffffff, alpha));
+static void drawHueSlider(ID2D1DeviceContext *ctx, RectF r, float hue, float alpha) {
+    float cy = r.Y + r.Height * 0.5f;
+    RectF track{r.X, cy - 3.f, r.Width, 6.f};
+    static const DWORD stops[7] = {0xffff3b30, 0xffffcc00, 0xff34c759, 0xff32ade6,
+                                   0xff007aff, 0xffaf52de, 0xffff3b30};
+    D2D1_GRADIENT_STOP gs[7];
+    for (int i = 0; i < 7; i++)
+        gs[i] = {float(i) / 6.f, colorFromARGB(scaleAlpha(stops[i], alpha))};
+    ComPtr<ID2D1GradientStopCollection> gsc;
+    ComPtr<ID2D1LinearGradientBrush> br;
+    if (SUCCEEDED(ctx->CreateGradientStopCollection(gs, 7, &gsc)) &&
+        SUCCEEDED(ctx->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(track.X, cy),
+                                                D2D1::Point2F(track.GetRight(), cy)),
+            gsc.Get(), &br))) {
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(track.toD2D(), 3.f, 3.f), br.Get());
+    }
+    float norm = std::clamp(fmodf(fmodf(hue, 360.f) + 360.f, 360.f) / 360.f, 0.f, 1.f);
+    float kx = track.X + track.Width * norm;
+    dot(ctx, kx, cy, 7.2f, scaleAlpha(0x40000000, alpha));
+    dot(ctx, kx, cy, 6.f, scaleAlpha(0xffffffff, alpha));
+    dot(ctx, kx, cy, 3.6f, scaleAlpha(0xff000000u | hsvToRgb(hue, 1.f, 1.f), alpha));
+}
 
-    // Tiny miniature GL window centered cleanly inside the showcase box.
-    float mw = std::min(boxRect.Width - 28.f, 340.f);
-    float mh = boxRect.Height - 28.f;
-    float mx0 = boxRect.X + 16.f;
-    float my0 = boxRect.Y + 14.f;
-    RectF miniWin{mx0, my0, mw, mh};
-
-    // Diagonal atmospheric gradient inside mini window representing desktop wallpaper glow.
-    SpacePalette pal = paletteForAccent(spaceAccentIndex(space));
+static void drawSVSquare(ID2D1DeviceContext *ctx, RectF r, float hue, float sat, float val, float alpha) {
+    DWORD pure = 0xff000000u | hsvToRgb(hue, 1.f, 1.f);
+    float rad = 8.f;
     {
         D2D1_GRADIENT_STOP gs[2] = {
-            {0.f, colorFromARGB(scaleAlpha(0xff2c2430, alpha))},
-            {1.f, colorFromARGB(scaleAlpha(lerpColor(0xff1e2430, accCol, 0.34f), alpha))},
+            {0.f, colorFromARGB(scaleAlpha(0xffffffff, alpha))},
+            {1.f, colorFromARGB(scaleAlpha(pure, alpha))},
         };
         ComPtr<ID2D1GradientStopCollection> gsc;
-        ComPtr<ID2D1LinearGradientBrush> bg;
+        ComPtr<ID2D1LinearGradientBrush> br;
         if (SUCCEEDED(ctx->CreateGradientStopCollection(gs, 2, &gsc)) &&
             SUCCEEDED(ctx->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(mx0, my0),
-                                                    D2D1::Point2F(mx0 + mw, my0 + mh)),
-                gsc.Get(), &bg))) {
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(miniWin.toD2D(), 8.f, 8.f), bg.Get());
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.X, r.Y),
+                                                    D2D1::Point2F(r.GetRight(), r.Y)),
+                gsc.Get(), &br))) {
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br.Get());
         }
+    }
+    {
+        D2D1_GRADIENT_STOP gs[2] = {
+            {0.f, colorFromARGB(0x00000000)},
+            {1.f, colorFromARGB(scaleAlpha(0xff000000, alpha))},
+        };
+        ComPtr<ID2D1GradientStopCollection> gsc;
+        ComPtr<ID2D1LinearGradientBrush> br;
+        if (SUCCEEDED(ctx->CreateGradientStopCollection(gs, 2, &gsc)) &&
+            SUCCEEDED(ctx->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.X, r.Y),
+                                                    D2D1::Point2F(r.X, r.GetBottom())),
+                gsc.Get(), &br))) {
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br.Get());
+        }
+    }
+    float px = r.X + std::clamp(sat, 0.f, 1.f) * r.Width;
+    float py = r.Y + (1.f - std::clamp(val, 0.f, 1.f)) * r.Height;
+    DWORD curRgb = 0xff000000u | hsvToRgb(hue, sat, val);
+    dot(ctx, px, py, 7.6f, scaleAlpha(0x48000000, alpha));
+    dot(ctx, px, py, 6.2f, scaleAlpha(0xffffffff, alpha));
+    dot(ctx, px, py, 4.0f, scaleAlpha(curRgb, alpha));
+}
+
+// Quiet, borderless miniature browser preview floating directly on the Settings glass canvas.
+static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin, float alpha) {
+    float mx0 = miniWin.X, my0 = miniWin.Y, mw = miniWin.Width, mh = miniWin.Height;
+    DWORD accCol = activeAccentColor();
+    SpacePalette pal = settingsState.bgPerSpace ? paletteForAccent(spaceAccentIndex(space)) : paletteForAccent(0);
+    bool useTrans = isTransparentEnabled();
+    bool fullTrans = (settingsState.bgMode == 0);
+    float previewAlpha = useTrans
+                             ? (fullTrans ? 0.22f
+                                          : std::clamp(float(settingsState.glassOpacity) / 100.f * 0.92f,
+                                                       0.28f, 0.94f))
+                             : 1.f;
+
+    if (fullTrans) {
+        drawCornerGradientPreview(ctx, miniWin, 10.f, {}, settingsState.bgBlend, previewAlpha, useTrans,
+                                  settingsState.bgGrain);
+    } else if (!settingsState.bgColors.empty()) {
+        drawCornerGradientPreview(ctx, miniWin, 10.f, settingsState.bgColors, settingsState.bgBlend,
+                                  previewAlpha, useTrans, settingsState.bgGrain);
+    } else {
+        vector<DWORD> spCols = {pal.sideStops[0] & 0x00ffffffu, pal.sideStops[2] & 0x00ffffffu};
+        drawCornerGradientPreview(ctx, miniWin, 10.f, spCols, 72, previewAlpha, useTrans,
+                                  settingsState.bgGrain);
     }
 
     float swNorm = float(std::clamp(settingsState.sidebarWidth, 200, 320) - 200) / 120.f;
-    float miniSideW = 68.f + swNorm * 38.f;
-    float glassK = float(std::clamp(settingsState.glassOpacity, 25, 95)) / 100.f;
-    DWORD sideTint = scaleAlpha((DWORD(std::clamp(int(std::round(235.f * glassK)), 40, 240)) << 24) |
-                                    (pal.sideStops[1] & 0x00ffffff),
-                                alpha);
-    float miniRad = activeCornerRadius() * 0.72f;
-    DWORD shCol = settingsState.adblockLevel == 0   ? 0xff706f7f
-                  : settingsState.adblockLevel == 1 ? 0xffffbd72
-                                                    : 0xff8ae2b0;
+    float miniSideW = 66.f + swNorm * 30.f;
+    float miniPad = activeCardPadding() * 0.5f;
+    float miniRad = activeCardPadding() <= 0.5f ? 0.f : activeCornerRadius() * 0.65f;
+    int tStyle = std::clamp(settingsState.activeTabStyle, 0, 2);
     RectF miniCard{};
 
     if (settingsState.tabLayout == 2) {
-        // LIVE PREVIEW: Single-Row Horizontal Tabs (~95% pure webpage!)
-        box(ctx, {mx0, my0, mw, 18.f}, 6.f, sideTint);
-        dot(ctx, mx0 + 8.f, my0 + 9.f, 2.f, scaleAlpha(0xffff5f57, alpha));
-        dot(ctx, mx0 + 14.f, my0 + 9.f, 2.f, scaleAlpha(0xffffbd2e, alpha));
-        dot(ctx, mx0 + 20.f, my0 + 9.f, 2.f, scaleAlpha(0xff28c840, alpha));
-        glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), mx0 + 34.f, my0 + 9.f, 7.5f, scaleAlpha(accCol, alpha));
-        line(ctx, mx0 + 44.f, my0 + 4.f, mx0 + 44.f, my0 + 14.f, scaleAlpha(0x28ffffff, alpha));
-        // Compact tab 1 + expanded active tab pill + tab 3 + '+'
-        box(ctx, {mx0 + 50.f, my0 + 6.f, 24.f, 5.f}, 2.f, scaleAlpha(0x44ffffff, alpha));
-        RectF actPill{mx0 + 80.f, my0 + 3.5f, 88.f, 11.f};
-        box(ctx, actPill, 4.f, scaleAlpha(0x28ffffff, alpha));
-        dot(ctx, actPill.X + 7.f, actPill.Y + 5.5f, 2.f, scaleAlpha(accCol, alpha));
-        box(ctx, {actPill.X + 13.f, actPill.Y + 4.f, 60.f, 3.f}, 1.5f, scaleAlpha(0xddffffff, alpha));
-        box(ctx, {mx0 + 174.f, my0 + 6.f, 24.f, 5.f}, 2.f, scaleAlpha(0x44ffffff, alpha));
-        label(ctx, L"+", {mx0 + 202.f, my0 + 1.f, 12.f, 15.f}, 9.f, scaleAlpha(muted, alpha), true, true);
-        dot(ctx, mx0 + mw - 24.f, my0 + 9.f, 2.2f, scaleAlpha(shCol, alpha));
-        dot(ctx, mx0 + mw - 14.f, my0 + 9.f, 2.f, scaleAlpha(0x99ffffff, alpha));
-        miniCard = {mx0 + 5.f, my0 + 20.f, mw - 10.f, mh - 25.f};
+        // Single-row horizontal bar with compact Dock-collapsed icons + expanded active tab.
+        dot(ctx, mx0 + 8.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        dot(ctx, mx0 + 13.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        dot(ctx, mx0 + 18.f, my0 + 8.5f, 1.8f, scaleAlpha(0x66ffffff, alpha));
+        RectF actPill{mx0 + 30.f, my0 + 3.5f, 76.f, 10.f};
+        if (tStyle == 1) {
+            box(ctx, actPill, 3.f, scaleAlpha(0x0fffffff, alpha));
+            box(ctx, {actPill.X + 6.f, actPill.GetBottom() - 1.5f, actPill.Width - 12.f, 1.5f}, 0.75f,
+                scaleAlpha(accCol, alpha));
+        } else if (tStyle == 2) {
+            box(ctx, actPill, 3.f, scaleAlpha(lerpColor(0x1fffffff, accCol, 0.25f), alpha));
+        } else {
+            box(ctx, actPill, 3.f, scaleAlpha(0x24ffffff, alpha));
+        }
+        box(ctx, {actPill.X + 8.f, actPill.Y + 3.5f, 52.f, 3.f}, 1.5f, scaleAlpha(0xccffffff, alpha));
+        for (int i = 0; i < 4; i++)
+            box(ctx, {mx0 + 111.f + float(i) * 14.f, my0 + 3.5f, 10.f, 10.f}, 3.f, scaleAlpha(0x20ffffff, alpha));
+        miniCard = {mx0 + miniPad, my0 + 17.f + miniPad * 0.4f, mw - miniPad * 2.f,
+                    mh - 17.f - miniPad * 1.4f};
     } else {
         bool isRight = settingsState.tabLayout == 1;
         float sx0 = isRight ? (mx0 + mw - miniSideW) : mx0;
-        box(ctx, {sx0, my0, miniSideW, mh}, 8.f, sideTint);
-        if (!isRight) {
-            dot(ctx, sx0 + 8.f, my0 + 9.f, 2.2f, scaleAlpha(0xffff5f57, alpha));
-            dot(ctx, sx0 + 15.f, my0 + 9.f, 2.2f, scaleAlpha(0xffffbd2e, alpha));
-            dot(ctx, sx0 + 22.f, my0 + 9.f, 2.2f, scaleAlpha(0xff28c840, alpha));
-        } else {
-            dot(ctx, sx0 + miniSideW - 22.f, my0 + 9.f, 2.2f, scaleAlpha(0xff28c840, alpha));
-            dot(ctx, sx0 + miniSideW - 15.f, my0 + 9.f, 2.2f, scaleAlpha(0xffffbd2e, alpha));
-            dot(ctx, sx0 + miniSideW - 8.f, my0 + 9.f, 2.2f, scaleAlpha(0xffff5f57, alpha));
+        dot(ctx, sx0 + 8.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        dot(ctx, sx0 + 13.5f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        dot(ctx, sx0 + 19.f, my0 + 8.f, 1.8f, scaleAlpha(0x55ffffff, alpha));
+        box(ctx, {sx0 + 6.f, my0 + 15.f, miniSideW - 12.f, 9.f}, 3.f, scaleAlpha(0x24000000, alpha));
+        float ty = my0 + 29.f;
+        if (settingsState.favLayout == 0) {
+            float fg = 2.5f, fw = (miniSideW - 12.f - fg * 2.f) / 3.f;
+            for (int i = 0; i < 6; i++)
+                box(ctx, {sx0 + 6.f + float(i % 3) * (fw + fg), my0 + 28.f + float(i / 3) * 12.f, fw, 9.5f},
+                    2.5f, scaleAlpha(0x16ffffff, alpha));
+            ty = my0 + 56.f;
+        } else if (settingsState.favLayout == 1) {
+            float fg = 2.f, fw = (miniSideW - 12.f - fg * 5.f) / 6.f;
+            for (int i = 0; i < 6; i++)
+                box(ctx, {sx0 + 6.f + float(i) * (fw + fg), my0 + 28.f, fw, 7.5f}, 2.f,
+                    scaleAlpha(0x16ffffff, alpha));
+            ty = my0 + 40.f;
         }
-        // Mini recessed borderless URL pill with Shield dot.
-        RectF miniUrl{sx0 + 6.f, my0 + 16.f, miniSideW - 12.f, 11.f};
-        box(ctx, miniUrl, 3.5f, scaleAlpha(0x28000000, alpha));
-        box(ctx, {miniUrl.X + 4.f, miniUrl.Y + 4.f, miniUrl.Width - 20.f, 3.f}, 1.5f,
-            scaleAlpha(0x88ffffff, alpha));
-        dot(ctx, miniUrl.GetRight() - 6.f, miniUrl.Y + 5.5f, 2.8f, scaleAlpha(shCol, alpha));
-
-        // Mini borderless Favorites 3x2 grid.
-        float fgap = 3.f, fw = (miniSideW - 12.f - fgap * 2.f) / 3.f;
-        for (int i = 0; i < 6; i++) {
-            RectF ft{sx0 + 6.f + float(i % 3) * (fw + fgap), my0 + 31.f + float(i / 3) * 14.f, fw, 11.f};
-            box(ctx, ft, 3.f, scaleAlpha(0x18ffffff, alpha));
+        float th = settingsState.tabDensity == 2 ? 7.f : (settingsState.tabDensity == 0 ? 11.5f : 9.f);
+        for (int i = 0; i < 3 && ty + th < my0 + mh - 6.f; i++) {
+            RectF tr{sx0 + 6.f, ty, miniSideW - 12.f, th};
+            if (i == 0) {
+                if (tStyle == 1) {
+                    box(ctx, tr, 2.5f, scaleAlpha(0x0cffffff, alpha));
+                    box(ctx, {tr.X + 1.f, tr.Y + 1.5f, 1.5f, th - 3.f}, 0.75f, scaleAlpha(accCol, alpha));
+                } else if (tStyle == 2) {
+                    box(ctx, tr, 2.5f, scaleAlpha(lerpColor(0x1effffff, accCol, 0.25f), alpha));
+                } else {
+                    box(ctx, tr, 2.5f, scaleAlpha(0x20ffffff, alpha));
+                }
+            }
+            box(ctx, {tr.X + 5.f, tr.Y + th * 0.5f - 1.2f, tr.Width - 12.f, 2.4f}, 1.2f,
+                scaleAlpha(i == 0 ? 0xccffffff : 0x44ffffff, alpha));
+            ty += th + 3.f;
         }
+        miniCard = isRight ? RectF{mx0 + miniPad, my0 + miniPad, mw - miniSideW - miniPad, mh - miniPad * 2.f}
+                           : RectF{mx0 + miniSideW, my0 + miniPad, mw - miniSideW - miniPad, mh - miniPad * 2.f};
+    }
 
-        // Mini Space icon + tabs (compact mode shrinks height LIVE!).
-        float tabH = settingsState.compactTabs ? 9.f : 12.5f;
-        float ty = my0 + 62.f;
-        glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), sx0 + 10.f, ty, 6.5f, scaleAlpha(accCol, alpha));
-        box(ctx, {sx0 + 17.f, ty - 1.5f, std::min(36.f, miniSideW - 25.f), 3.f}, 1.5f,
-            scaleAlpha(0xbbffffff, alpha));
-        ty += 7.f;
-        for (int i = 0; i < 3 && ty + tabH < my0 + mh - 6.f; i++) {
-            RectF tr{sx0 + 6.f, ty, miniSideW - 12.f, tabH};
-            if (i == 0)
-                box(ctx, tr, 3.5f, scaleAlpha(0x22ffffff, alpha));
-            dot(ctx, tr.X + 6.f, tr.Y + tabH * 0.5f, 2.f, scaleAlpha(i == 0 ? accCol : 0x77b3b1c0, alpha));
-            box(ctx, {tr.X + 12.f, tr.Y + tabH * 0.5f - 1.5f, tr.Width - 20.f, 3.f}, 1.5f,
-                scaleAlpha(i == 0 ? 0xe0ffffff : 0x66ffffff, alpha));
-            ty += tabH + 2.5f;
+    // Crisp dark content surface (flush when pad == 0, rounded floating card when pad > 0).
+    box(ctx, miniCard, miniRad, scaleAlpha(0xf2111116, alpha));
+    if (activeCardPadding() <= 0.5f) {
+        if (settingsState.tabLayout == 2)
+            line(ctx, mx0, miniCard.Y, mx0 + mw, miniCard.Y, scaleAlpha(0x1cffffff, alpha));
+        else {
+            float sx = settingsState.tabLayout == 1 ? miniCard.GetRight() : miniCard.X;
+            line(ctx, sx, my0, sx, my0 + mh, scaleAlpha(0x1cffffff, alpha));
         }
-        miniCard = isRight ? RectF{mx0 + 5.f, my0 + 5.f, mw - miniSideW - 7.f, mh - 10.f}
-                           : RectF{mx0 + miniSideW + 2.f, my0 + 5.f, mw - miniSideW - 7.f, mh - 10.f};
     }
-
-    // Mini rounded WebView card curving LIVE with Corner Radius, Split View & Night Shade!
-    bool simNight = currentPageNightShade() || !settingsState.nightShadeHosts.empty();
-    box(ctx, miniCard, miniRad, scaleAlpha(simNight ? 0xf20b0a10 : 0xe6181720, alpha),
-        scaleAlpha(0x2cffffff, alpha));
-    box(ctx, {miniCard.X + 12.f, miniCard.Y + 14.f, miniCard.Width * 0.52f, 7.f}, 3.f,
-        scaleAlpha(lerpColor(0x40ffffff, accCol, 0.4f), alpha));
-    box(ctx, {miniCard.X + 12.f, miniCard.Y + 26.f, miniCard.Width - 24.f, 3.5f}, 1.5f,
-        scaleAlpha(0x28ffffff, alpha));
-    box(ctx, {miniCard.X + 12.f, miniCard.Y + 34.f, miniCard.Width * 0.78f, 3.5f}, 1.5f,
-        scaleAlpha(0x22ffffff, alpha));
-    if (splitActive()) {
-        float sx = miniCard.X + miniCard.Width * float(splitRatio) / 100.f;
-        line(ctx, sx, miniCard.Y + 4.f, sx, miniCard.GetBottom() - 4.f, scaleAlpha(accCol, 0.75f * alpha),
-             1.5f);
-        label(ctx, L"SPLIT", {sx + 4.f, miniCard.Y + 5.f, 32.f, 12.f}, 8.f, scaleAlpha(accCol, alpha), true);
-    }
-    if (simNight) {
-        RectF nsBadge{miniCard.GetRight() - 44.f, miniCard.Y + 6.f, 36.f, 13.f};
-        box(ctx, nsBadge, 4.f, scaleAlpha(0x28ffffff, alpha));
-        label(ctx, L"DARK", nsBadge, 7.5f, scaleAlpha(accCol, alpha), true, true);
-    }
-    if (settingsState.compactFloatUrl) {
-        RectF floatPill{miniCard.X + miniCard.Width * 0.25f, miniCard.Y + 4.f, miniCard.Width * 0.5f, 8.f};
-        box(ctx, floatPill, 4.f, scaleAlpha(0x22ffffff, alpha), scaleAlpha(0x1effffff, alpha));
-    }
-    RectF chip{miniCard.X + 12.f, miniCard.GetBottom() - 25.f, std::min(120.f, miniCard.Width - 24.f), 15.f};
-    box(ctx, chip, 4.f, scaleAlpha(0x20ffffff, alpha));
-    wstring chipTxt = (settingsState.adblockLevel == 0   ? L"Shield Off"
-                       : settingsState.adblockLevel == 1 ? L"Std · 199"
-                                                         : L"Agg · 381");
-    label(ctx, chipTxt, chip, 9.5f, scaleAlpha(shCol, alpha), true, true);
-
-    box(ctx, miniWin, 8.f, 0, scaleAlpha(0x36ffffff, alpha));
-
-    // Live telemetry summary on the right side of the simulator card.
-    float rx = mx0 + mw + 16.f;
-    float rw = std::max(40.f, boxRect.GetRight() - rx - 14.f);
-    if (rw > 90.f) {
-        label(ctx, L"LIVE PREVIEW", {rx, my0 + 2.f, rw, 16.f}, 10.f, scaleAlpha(accCol, alpha), true);
-        label(ctx, L"Changes apply immediately", {rx, my0 + 18.f, rw, 18.f}, 12.f, scaleAlpha(muted, alpha));
-        wchar_t stats[160] = {};
-        const wchar_t *layName = settingsState.tabLayout == 1 ? L"Right"
-                                 : settingsState.tabLayout == 2 ? L"1-Row"
-                                                                : L"Left";
-        swprintf_s(stats, L"Glass %d%%  ·  %s\nRadius %dpx  ·  %s", settingsState.glassOpacity, layName,
-                   settingsState.cornerRadius, settingsState.compactTabs ? L"Compact" : L"Regular");
-        label(ctx, stats, {rx, my0 + 44.f, rw, 44.f}, 11.5f, scaleAlpha(white, 0.9f * alpha), false, false, 0,
-              true);
-        wstring hib = settingsState.hibernateSecs == 0 ? L"Manual sleep"
-                                                       : (L"Sleep " + hibernateLabel(settingsState.hibernateSecs));
-        RectF pill{rx, my0 + 92.f, std::min(rw, 130.f), 22.f};
-        box(ctx, pill, 6.f, scaleAlpha(0x18ffffff, alpha), scaleAlpha(0x22ffffff, alpha));
-        label(ctx, hib, pill, 10.5f, scaleAlpha(accCol, alpha), true, true);
-    }
+    box(ctx, {miniCard.X + 14.f, miniCard.Y + 16.f, miniCard.Width * 0.44f, 6.f}, 3.f,
+        scaleAlpha(0x36ffffff, alpha));
+    box(ctx, {miniCard.X + 14.f, miniCard.Y + 28.f, miniCard.Width - 28.f, 3.f}, 1.5f,
+        scaleAlpha(0x18ffffff, alpha));
+    box(ctx, {miniCard.X + 14.f, miniCard.Y + 36.f, miniCard.Width * 0.72f, 3.f}, 1.5f,
+        scaleAlpha(0x14ffffff, alpha));
+    box(ctx, miniWin, 10.f, 0, scaleAlpha(0x1effffff, alpha));
 }
 
 static void drawSettingsModal(ID2D1DeviceContext *ctx, float alpha) {
+    constexpr DWORD kText = 0xfff5f5f7;
+    constexpr DWORD kSub = 0xff9898a3;
+    constexpr DWORD kDim = 0xff666672;
+    constexpr DWORD kLine = 0x12ffffff;
+
     float ease = 1.f - (1.f - alpha) * (1.f - alpha);
-    float mw = std::min(width - 48.f, 840.f);
-    float mh = std::min(height - 44.f, 626.f);
+    float mw = std::min(width - 56.f, 780.f);
+    float mh = std::min(height - 52.f, 590.f);
     RectF base{(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
     settingsRect = base;
-    float dy = (1.f - ease) * 14.f;
+    float dy = (1.f - ease) * 12.f;
     RectF m{base.X, base.Y + dy, base.Width, base.Height};
 
-    // Cached 1/4-res GPU shadow underneath modal.
     drawCachedModalShadow(ctx, m, int(std::round(base.Width)), int(std::round(base.Height)), alpha);
 
-    DWORD accCol = activeAccentColor();
-    gpu.fillBlurredRounded(ctx, 0, m.toD2D(), 16.f, alpha * 0.92f, false);
-    boxGradV(ctx, m, 16.f, scaleAlpha(0xcc15121c, alpha), scaleAlpha(0xc60e0c13, alpha));
-    topSheen(ctx, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, 14.f, scaleAlpha(0x2effffff, alpha));
-    box(ctx, m, 16.f, 0, scaleAlpha(0x3affffff, alpha));
+    // Pure crystalline frosted glass surface — neutral, airy, zero muddy purple slab!
+    gpu.fillBlurredRounded(ctx, 0, m.toD2D(), 18.f, alpha * 0.96f, false);
+    box(ctx, m, 18.f, scaleAlpha(0xc6121216, alpha), scaleAlpha(0x1effffff, alpha));
 
-    // Left category rail.
-    float railW = 176.f;
-    box(ctx, {m.X, m.Y, railW, m.Height}, 16.f, scaleAlpha(0x240a0810, alpha));
-    line(ctx, m.X + railW, m.Y + 12.f, m.X + railW, m.GetBottom() - 12.f, scaleAlpha(0x1cffffff, alpha));
-    label(ctx, L"Settings", {m.X + 20.f, m.Y + 18.f, railW - 36.f, 28.f}, 18.f, scaleAlpha(white, alpha),
+    // Clean flat left navigation rail (NO extra box behind it, just one whisper hairline!).
+    float railW = 166.f;
+    line(ctx, m.X + railW, m.Y + 18.f, m.X + railW, m.GetBottom() - 18.f, scaleAlpha(kLine, alpha));
+    label(ctx, L"Settings", {m.X + 22.f, m.Y + 20.f, railW - 36.f, 26.f}, 16.5f, scaleAlpha(kText, alpha),
           true);
-    label(ctx, L"GL v0.0.5", {m.X + 20.f, m.Y + 42.f, railW - 36.f, 16.f}, 11.f, scaleAlpha(muted, alpha));
 
     struct CatDef {
         const wchar_t *name;
@@ -269,360 +368,607 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx, float alpha) {
     };
     static const CatDef cats[5] = {
         {L"Appearance", L"\uE790"},
-        {L"Adblock & Privacy", L"\uEA18"},
+        {L"Privacy", L"\uEA18"},
         {L"Performance", L"\uE9D9"},
         {L"Search & Sync", L"\uE895"},
         {L"Shortcuts", L"\uE765"},
     };
-    // Smoothly gliding active category pill!
     {
-        float indY = m.Y + 74.f + settingsCatSpring.pos * 40.f;
-        RectF ind{m.X + 10.f, indY, railW - 20.f, 34.f};
-        box(ctx, ind, 9.f, scaleAlpha(lerpColor(0x20ffffff, accCol, 0.22f), alpha));
+        float indY = m.Y + 62.f + settingsCatSpring.pos * 36.f;
+        box(ctx, {m.X + 12.f, indY, railW - 24.f, 32.f}, 8.f, scaleAlpha(0x16ffffff, alpha));
     }
     for (int i = 0; i < 5; i++) {
-        RectF cr{m.X + 10.f, m.Y + 74.f + float(i) * 40.f, railW - 20.f, 34.f};
+        RectF cr{m.X + 12.f, m.Y + 62.f + float(i) * 36.f, railW - 24.f, 32.f};
         hits.push_back({cr, ACT_SET_CAT, i});
         bool active = (settingsCat == i);
         bool hot = cr.Contains(mx / dpi, my / dpi);
         if (!active && hot)
-            box(ctx, cr, 9.f, scaleAlpha(0x10ffffff, alpha));
-        glyph(ctx, cats[i].icon, cr.X + 18.f, cr.Y + 17.f, 13.5f, scaleAlpha(active ? accCol : muted, alpha));
-        label(ctx, cats[i].name, {cr.X + 34.f, cr.Y, cr.Width - 40.f, cr.Height}, 12.5f,
-              scaleAlpha(active ? white : muted, alpha), active);
+            box(ctx, cr, 8.f, scaleAlpha(0x0bffffff, alpha));
+        glyph(ctx, cats[i].icon, cr.X + 16.f, cr.Y + 16.f, 12.5f,
+              scaleAlpha(active ? kText : kSub, alpha));
+        label(ctx, cats[i].name, {cr.X + 32.f, cr.Y, cr.Width - 38.f, cr.Height}, 12.2f,
+              scaleAlpha(active ? kText : kSub, alpha), active);
     }
+    label(ctx, L"GL v0.0.6", {m.X + 22.f, m.GetBottom() - 32.f, railW - 36.f, 16.f}, 10.5f,
+          scaleAlpha(kDim, alpha));
 
-    // Close button at bottom-left of rail.
-    RectF doneBtn{m.X + 14.f, m.GetBottom() - 48.f, railW - 28.f, 32.f};
-    hits.push_back({doneBtn, ACT_SET_CLOSE, 0});
-    box(ctx, doneBtn, 8.f, scaleAlpha(doneBtn.Contains(mx / dpi, my / dpi) ? 0x26ffffff : 0x16ffffff, alpha),
-        scaleAlpha(0x20ffffff, alpha));
-    label(ctx, L"Done   ·   Esc", doneBtn, 12.f, scaleAlpha(white, alpha), true, true);
+    // Clean top-right '×' close button (replaces clunky bottom-left Done rectangle!).
+    RectF clsBtn{m.GetRight() - 40.f, m.Y + 16.f, 26.f, 26.f};
+    hits.push_back({clsBtn, ACT_SET_CLOSE, 0});
+    if (clsBtn.Contains(mx / dpi, my / dpi))
+        box(ctx, clsBtn, 7.f, scaleAlpha(0x18ffffff, alpha));
+    glyph(ctx, L"\uE711", clsBtn.X + 13.f, clsBtn.Y + 13.f, 10.5f,
+          scaleAlpha(clsBtn.Contains(mx / dpi, my / dpi) ? kText : kSub, alpha));
 
-    // Right pane coordinates.
-    float px0 = m.X + railW + 20.f;
-    float pw = m.Width - railW - 40.f;
-    float py0 = m.Y + 16.f;
+    // Right pane coordinates with pinned clean header (nothing ever scrolls under '×'!).
+    float px0 = m.X + railW + 28.f;
+    float pw = m.Width - railW - 56.f;
+    static const wchar_t *catTitles[5] = {L"Appearance", L"Privacy", L"Performance", L"Search & Sync",
+                                          L"Shortcuts"};
+    label(ctx, catTitles[std::clamp(settingsCat, 0, 4)], {px0, m.Y + 18.f, pw - 36.f, 26.f}, 17.f,
+          scaleAlpha(kText, alpha), true);
+    if (settingsCat == 1) {
+        wchar_t blkBadge[64] = {};
+        swprintf_s(blkBadge, L"%llu blocked", static_cast<unsigned long long>(blockedCount));
+        label(ctx, blkBadge, {px0 + pw - 160.f, m.Y + 22.f, 118.f, 18.f}, 11.f, scaleAlpha(kDim, alpha),
+              false, false, 3, false, true);
+    }
+    line(ctx, px0, m.Y + 51.f, px0 + pw, m.Y + 51.f, scaleAlpha(kLine, alpha));
 
-    // Live interactive visual simulator at top of right pane!
-    RectF simRect{px0, py0, pw, 130.f};
-    drawLiveSimulator(ctx, simRect, alpha);
-    float paneTop = simRect.GetBottom() + 12.f;
-    float paneBot = m.GetBottom() - 14.f;
+    float paneTop = m.Y + 56.f;
+    float paneBot = m.GetBottom() - 16.f;
     float paneH = std::max(60.f, paneBot - paneTop);
-    float yStart = paneTop - settingsOffset;
+    float yStart = paneTop + 8.f - settingsOffset;
     float y = yStart;
 
-    ctx->PushAxisAlignedClip(D2D1::RectF(px0 - 4.f, paneTop, px0 + pw + 10.f, paneBot),
+    // Quiet category heading at top of right pane (non-scrolling? Scrolling cleanly feels airy!).
+    DWORD accCol = activeAccentColor();
+    ctx->PushAxisAlignedClip(D2D1::RectF(px0 - 6.f, paneTop, px0 + pw + 12.f, paneBot),
                              D2D1_ANTIALIAS_MODE_ALIASED);
 
     auto addPaneHit = [&](RectF r, int actionId, int idx) {
         if (r.GetBottom() <= paneTop || r.Y >= paneBot)
             return;
         RectF clipped = r;
-        clipped.Intersect({px0 - 4.f, paneTop, pw + 14.f, paneH});
+        clipped.Intersect({px0 - 6.f, paneTop, pw + 18.f, paneH});
         if (clipped.Height > 1.f && clipped.Width > 1.f)
             hits.push_back({clipped, actionId, idx});
     };
 
+    auto drawHairline = [&](float gap = 14.f) {
+        y += gap * 0.5f;
+        line(ctx, px0, y, px0 + pw, y, scaleAlpha(kLine, alpha));
+        y += gap * 0.5f;
+    };
+
+    auto drawSectionLabel = [&](const wchar_t *title) {
+        label(ctx, title, {px0, y, pw, 18.f}, 11.f, scaleAlpha(kDim, alpha), true);
+        y += 24.f;
+    };
+
+    // Flat typographic toggle row — ZERO box around each row!
     auto drawRowToggle = [&](const wchar_t *title, const wchar_t *desc, bool on, int actionId,
-                             float rowH = 42.f) {
-        RectF row{px0, y, pw, rowH};
+                             bool sep = true) {
+        RectF row{px0, y, pw, desc && *desc ? 42.f : 32.f};
         addPaneHit(row, actionId, 0);
-        box(ctx, row, 10.f, scaleAlpha(row.Contains(mx / dpi, my / dpi) ? 0x16ffffff : 0x0affffff, alpha));
-        label(ctx, title, {row.X + 14.f, row.Y + 3.f, pw - 90.f, 19.f}, 12.5f, scaleAlpha(white, alpha),
-              true);
-        label(ctx, desc, {row.X + 14.f, row.Y + 21.f, pw - 90.f, 16.f}, 10.5f, scaleAlpha(muted, alpha));
-        drawToggleSwitch(ctx, {row.GetRight() - 56.f, row.Y + (rowH - 22.f) * 0.5f, 44.f, 22.f}, on, accCol,
-                         alpha);
-        y += rowH + 6.f;
+        if (row.Contains(mx / dpi, my / dpi))
+            box(ctx, {row.X - 8.f, row.Y, row.Width + 16.f, row.Height}, 8.f, scaleAlpha(0x08ffffff, alpha));
+        if (desc && *desc) {
+            label(ctx, title, {row.X, row.Y + 4.f, pw - 56.f, 18.f}, 12.5f, scaleAlpha(kText, alpha), true);
+            label(ctx, desc, {row.X, row.Y + 21.f, pw - 56.f, 16.f}, 10.8f, scaleAlpha(kDim, alpha));
+        } else {
+            label(ctx, title, {row.X, row.Y, pw - 56.f, row.Height}, 12.5f, scaleAlpha(kText, alpha), true);
+        }
+        drawToggleSwitch(ctx, {row.GetRight() - 36.f, row.Y + (row.Height - 20.f) * 0.5f, 36.f, 20.f}, on,
+                         accCol, alpha);
+        y += row.Height;
+        if (sep)
+            line(ctx, px0, y + 3.f, px0 + pw, y + 3.f, scaleAlpha(kLine, alpha));
+        y += 6.f;
+    };
+
+    // Whisper-clean borderless segmented switch.
+    auto drawSegButtons = [&](int count, const wchar_t *const titles[], const wchar_t *const subs[],
+                              int activeIdx, int actionId, float segH = 28.f) {
+        float gap = 3.f, sw = (pw - 6.f - gap * float(count - 1)) / float(count);
+        box(ctx, {px0, y, pw, segH}, 8.f, scaleAlpha(0x10ffffff, alpha));
+        for (int i = 0; i < count; i++) {
+            RectF sr{px0 + 3.f + float(i) * (sw + gap), y + 3.f, sw, segH - 6.f};
+            addPaneHit(sr, actionId, i);
+            bool active = (activeIdx == i);
+            bool hot = sr.Contains(mx / dpi, my / dpi);
+            if (active)
+                box(ctx, sr, 6.f, scaleAlpha(0x22ffffff, alpha));
+            else if (hot)
+                box(ctx, sr, 6.f, scaleAlpha(0x0cffffff, alpha));
+            if (subs) {
+                label(ctx, titles[i], {sr.X, sr.Y + 4.f, sr.Width, 18.f}, 12.f,
+                      scaleAlpha(active ? kText : kSub, alpha), active, true);
+                label(ctx, subs[i], {sr.X, sr.Y + 21.f, sr.Width, 14.f}, 9.8f,
+                      scaleAlpha(active ? kSub : kDim, alpha), false, true);
+            } else {
+                label(ctx, titles[i], sr, 11.6f, scaleAlpha(active ? kText : kSub, alpha), active, true);
+            }
+        }
+        y += segH + 10.f;
+    };
+
+    // Inline labeled slider (label left, right-aligned mono value, thin white track below).
+    auto drawSliderRow = [&](int sliderIdx, const wchar_t *title, const wstring &valText, float norm) {
+        label(ctx, title, {px0, y, 220.f, 18.f}, 12.2f, scaleAlpha(kText, alpha), false);
+        label(ctx, valText, {px0 + pw - 104.f, y, 104.f, 18.f}, 11.f, scaleAlpha(kSub, alpha), false, false,
+              3, false, true);
+        RectF sr{px0, y + 19.f, pw, 14.f};
+        settingsSliderRects[sliderIdx] = sr;
+        addPaneHit(sr, ACT_SET_SLIDER, sliderIdx);
+        drawSlider(ctx, sr, norm, accCol, alpha);
+        y += 38.f;
+    };
+
+    // Compact horizontal inline row for label + segmented selector (macOS System Settings feel!).
+    auto drawInlineSeg3 = [&](const wchar_t *title, const wchar_t *const labels[3], int activeIdx,
+                              int actionId) {
+        float segW = 286.f;
+        float sx0 = px0 + pw - segW;
+        label(ctx, title, {px0, y, pw - segW - 12.f, 28.f}, 12.2f, scaleAlpha(kText, alpha));
+        box(ctx, {sx0, y, segW, 28.f}, 8.f, scaleAlpha(0x10ffffff, alpha));
+        float bw = (segW - 6.f) / 3.f;
+        for (int i = 0; i < 3; i++) {
+            RectF sr{sx0 + 3.f + float(i) * bw, y + 3.f, bw, 22.f};
+            addPaneHit(sr, actionId, i);
+            bool active = (activeIdx == i);
+            bool hot = sr.Contains(mx / dpi, my / dpi);
+            if (active)
+                box(ctx, sr, 6.f, scaleAlpha(0x22ffffff, alpha));
+            else if (hot)
+                box(ctx, sr, 6.f, scaleAlpha(0x0cffffff, alpha));
+            label(ctx, labels[i], sr, 11.2f, scaleAlpha(active ? kText : kSub, alpha), active, true);
+        }
+        y += 36.f;
     };
 
     if (settingsCat == 0) {
-        // Tab Layout segmented selector: Left · Right · Single Row
-        label(ctx, L"Tab Layout", {px0 + 2.f, y, 160.f, 18.f}, 12.f, scaleAlpha(white, alpha), true);
-        y += 22.f;
-        static const wchar_t *layLabels[3] = {L"Left", L"Right", L"Single Row"};
-        float lg = 8.f, lw = (pw - lg * 2.f) / 3.f;
-        for (int i = 0; i < 3; i++) {
-            RectF lr{px0 + float(i) * (lw + lg), y, lw, 32.f};
-            addPaneHit(lr, ACT_SET_TAB_LAYOUT, i);
-            bool active = (settingsState.tabLayout == i);
-            box(ctx, lr, 8.f,
-                scaleAlpha(active ? lerpColor(0x26ffffff, accCol, 0.25f) : 0x10ffffff, alpha),
-                scaleAlpha(active ? accCol : 0x18ffffff, alpha));
-            label(ctx, layLabels[i], lr, 12.f, scaleAlpha(active ? white : muted, alpha), active, true);
+        // Borderless floating miniature preview directly below pinned header!
+        RectF miniWin{px0, y, 250.f, 108.f};
+        drawMiniPreview(ctx, miniWin, alpha);
+        float rx = miniWin.GetRight() + 24.f;
+        float rw = std::max(60.f, px0 + pw - rx);
+        wstring modeLbl = !settingsState.transparency ? L"Solid surface"
+                          : settingsState.bgMode == 0  ? L"Clear acrylic glass"
+                          : settingsState.bgColors.empty()
+                              ? L"Adaptive Space theme"
+                              : (settingsState.bgColors.size() == 1   ? L"1 color · uniform"
+                                 : settingsState.bgColors.size() == 2 ? L"2 corners · TL → BR"
+                                                                      : (std::to_wstring(settingsState.bgColors.size()) +
+                                                                         L" corner gradient"));
+        const wchar_t *layName = settingsState.tabLayout == 1 ? L"Right sidebar"
+                                 : settingsState.tabLayout == 2 ? L"Single-row bar"
+                                                                : L"Left sidebar";
+        label(ctx, modeLbl, {rx, y + 20.f, rw, 22.f}, 13.5f, scaleAlpha(kText, alpha), true);
+        wchar_t sub[128] = {};
+        swprintf_s(sub, L"%s  ·  %d%% opacity\n%s  ·  %d%% grain", layName, settingsState.glassOpacity,
+                   settingsState.cardPadding == 0 ? L"Edge-to-edge" : L"Floating card",
+                   settingsState.bgGrain);
+        label(ctx, sub, {rx, y + 46.f, rw, 42.f}, 11.2f, scaleAlpha(kSub, alpha), false, false, 0, true);
+        y += 120.f;
+
+        drawHairline(18.f);
+
+        // Backdrop & Transparency
+        drawSectionLabel(L"BACKDROP");
+        drawRowToggle(L"Window transparency", L"Translucent DWM acrylic behind chrome",
+                      settingsState.transparency, ACT_SET_TRANSPARENCY, false);
+        y += 6.f;
+        static const wchar_t *modeNames[2] = {L"Full Transparent", L"Colors"};
+        drawSegButtons(2, modeNames, nullptr, settingsState.bgMode, ACT_SET_BG_MODE, 30.f);
+
+        if (settingsState.bgMode == 1) {
+            // Pure borderless Corner Gradient Pad!
+            RectF canvas{px0, y, pw, 108.f};
+            bool hasCustom = !settingsState.bgColors.empty();
+            float cAlpha = settingsState.transparency ? 0.88f : 1.f;
+            if (hasCustom) {
+                drawCornerGradientPreview(ctx, canvas, 12.f, settingsState.bgColors, settingsState.bgBlend,
+                                          cAlpha, settingsState.transparency, settingsState.bgGrain);
+            } else {
+                SpacePalette sp = paletteForAccent(spaceAccentIndex(space));
+                vector<DWORD> spCols = {sp.sideStops[0] & 0x00ffffffu, sp.sideStops[1] & 0x00ffffffu};
+                drawCornerGradientPreview(ctx, canvas, 12.f, spCols, 72,
+                                          settingsState.transparency ? 0.72f : 1.f,
+                                          settingsState.transparency, settingsState.bgGrain);
+            }
+            box(ctx, canvas, 12.f, 0, scaleAlpha(0x1effffff, alpha));
+
+            if (hasCustom) {
+                size_t cnt = settingsState.bgColors.size();
+                if (cnt == 2) {
+                    float u0, v0, u1, v1;
+                    cornerNodeNormPos(2, 0, u0, v0);
+                    cornerNodeNormPos(2, 1, u1, v1);
+                    line(ctx, canvas.X + u0 * canvas.Width, canvas.Y + v0 * canvas.Height,
+                         canvas.X + u1 * canvas.Width, canvas.Y + v1 * canvas.Height,
+                         scaleAlpha(0x48ffffff, alpha), 1.f);
+                }
+                for (size_t i = 0; i < cnt; i++) {
+                    float u, v;
+                    cornerNodeNormPos(cnt, i, u, v);
+                    float nx = canvas.X + u * canvas.Width;
+                    float ny = canvas.Y + v * canvas.Height;
+                    bool sel = (selectedCornerIdx == int(i));
+                    addPaneHit({nx - 24.f, ny - 22.f, 48.f, 44.f}, ACT_SET_CORNER_NODE, int(i));
+                    DWORD rgb = 0xff000000u | (settingsState.bgColors[i] & 0x00ffffffu);
+                    if (sel)
+                        ring(ctx, nx, ny, 14.5f, scaleAlpha(0xffffffff, alpha), 2.f);
+                    else
+                        ring(ctx, nx, ny, 12.5f, scaleAlpha(0xaaffffff, alpha), 1.2f);
+                    dot(ctx, nx, ny, 10.5f, scaleAlpha(rgb, alpha));
+                    label(ctx, cornerLabel(cnt, i), {nx - 18.f, ny + (v < 0.5f ? 14.f : -28.f), 36.f, 14.f},
+                          8.6f, scaleAlpha(0xd8ffffff, alpha), true, true);
+                }
+            } else {
+                label(ctx, L"Following active Space  ·  add colors to customize corners", canvas, 11.2f,
+                      scaleAlpha(0xd8f5f5f7, alpha), false, true);
+            }
+            y += 116.f;
+
+            // Ghost text actions (zero boxy button row!).
+            {
+                float bx = px0;
+                auto ghostAct = [&](const wchar_t *txt, float w, int actId, bool en = true) {
+                    RectF r{bx, y, w, 24.f};
+                    if (en)
+                        addPaneHit(r, actId, 0);
+                    bool hot = en && r.Contains(mx / dpi, my / dpi);
+                    if (hot)
+                        box(ctx, r, 6.f, scaleAlpha(0x14ffffff, alpha));
+                    label(ctx, txt, r, 11.2f,
+                          scaleAlpha(en ? (hot ? kText : kSub) : kDim, alpha), hot, true);
+                    bx += w + 8.f;
+                };
+                size_t cnt = settingsState.bgColors.size();
+                ghostAct(cnt < 4 ? L"+ Add corner" : L"Max 4", 84.f, ACT_SET_CORNER_ADD, cnt < 4);
+                ghostAct(L"Remove", 62.f, ACT_SET_CORNER_DEL, cnt > 0);
+                ghostAct(L"Swap", 48.f, ACT_SET_CORNER_ROTATE, cnt >= 2);
+                ghostAct(L"Shuffle", 56.f, ACT_SET_CORNER_RANDOM, true);
+                if (hasCustom)
+                    ghostAct(L"Use Space", 72.f, ACT_SET_CORNER_USE_SPACE, true);
+                y += 32.f;
+            }
+
+            // Minimal frameless inline HSV Picker (only when a corner node is selected!).
+            if (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size())) {
+                size_t cnt = settingsState.bgColors.size();
+                DWORD curRgb = settingsState.bgColors[size_t(selectedCornerIdx)];
+                label(ctx, cornerFullLabel(cnt, size_t(selectedCornerIdx)), {px0, y, 160.f, 20.f}, 11.5f,
+                      scaleAlpha(kText, alpha), true);
+                bool justCopied = nowSec() < hexCopiedUntilSec;
+                RectF hexHit{px0 + pw - 140.f, y, 68.f, 20.f};
+                addPaneHit(hexHit, ACT_SET_PICKER_COPY, 0);
+                label(ctx, justCopied ? L"Copied" : formatHexRGB(curRgb), hexHit, 10.5f,
+                      scaleAlpha(justCopied ? kText : kSub, alpha), justCopied, true, justCopied ? 0 : 3);
+                RectF pasteHit{px0 + pw - 68.f, y, 42.f, 20.f};
+                addPaneHit(pasteHit, ACT_SET_PICKER_PASTE, 0);
+                label(ctx, L"Paste", pasteHit, 10.5f,
+                      scaleAlpha(pasteHit.Contains(mx / dpi, my / dpi) ? kText : kDim, alpha), false, true);
+                RectF clsP{px0 + pw - 22.f, y, 22.f, 20.f};
+                addPaneHit(clsP, ACT_SET_PICKER_CLOSE, 0);
+                glyph(ctx, L"\uE711", clsP.X + 11.f, clsP.Y + 10.f, 9.f, scaleAlpha(kSub, alpha));
+                y += 26.f;
+
+                RectF svRect{px0, y, pw, 84.f};
+                pickerSVRect = svRect;
+                addPaneHit(svRect, ACT_SET_PICKER_SV, 0);
+                drawSVSquare(ctx, svRect, pickerH, pickerS, pickerV, alpha);
+                y += 92.f;
+
+                RectF hueRect{px0, y, pw, 16.f};
+                pickerHueRect = hueRect;
+                addPaneHit(hueRect, ACT_SET_PICKER_HUE, 0);
+                drawHueSlider(ctx, hueRect, pickerH, alpha);
+                y += 26.f;
+
+                // Clean circular swatches (no boxy bordered tiles!).
+                float step = 28.f;
+                for (int si = 0; si < 10; si++) {
+                    float cx = px0 + 11.f + float(si) * step;
+                    float cy = y + 9.f;
+                    addPaneHit({cx - 11.f, cy - 11.f, 22.f, 22.f}, ACT_SET_PICKER_SWATCH, si);
+                    bool match = ((curRgb & 0x00ffffffu) == (kDesignerSwatches[si] & 0x00ffffffu));
+                    if (match)
+                        ring(ctx, cx, cy, 10.5f, scaleAlpha(kText, alpha), 1.5f);
+                    dot(ctx, cx, cy, 7.8f, scaleAlpha(0xff000000u | kDesignerSwatches[si], alpha));
+                }
+                y += 30.f;
+            }
+            drawSliderRow(4, L"Corner blend", std::to_wstring(settingsState.bgBlend) + L"%",
+                          float(settingsState.bgBlend) / 100.f);
         }
-        y += 42.f;
 
-        auto drawSliderRow = [&](int sliderIdx, const wchar_t *title, const wstring &valText, float norm) {
-            label(ctx, title, {px0 + 2.f, y, 220.f, 18.f}, 12.f, scaleAlpha(white, alpha), true);
-            label(ctx, valText, {px0 + pw - 90.f, y, 88.f, 18.f}, 11.5f, scaleAlpha(accCol, alpha), true,
-                  true);
-            RectF sr{px0 + 2.f, y + 18.f, pw - 4.f, 18.f};
-            settingsSliderRects[sliderIdx] = sr;
-            addPaneHit(sr, ACT_SET_SLIDER, sliderIdx);
-            drawSlider(ctx, sr, norm, accCol, alpha);
-            y += 40.f;
-        };
-        drawSliderRow(0, L"Glass Opacity", std::to_wstring(settingsState.glassOpacity) + L"%",
+        drawSliderRow(0, settingsState.bgMode == 0 ? L"Glass density" : L"Opacity",
+                      std::to_wstring(settingsState.glassOpacity) + L"%",
                       float(settingsState.glassOpacity - 25) / 70.f);
-        drawSliderRow(1, L"Sidebar Width", std::to_wstring(settingsState.sidebarWidth) + L" px",
-                      float(settingsState.sidebarWidth - 200) / 120.f);
-        drawSliderRow(2, L"Card Corner Radius", std::to_wstring(settingsState.cornerRadius) + L" px",
-                      float(settingsState.cornerRadius) / 20.f);
+        drawSliderRow(5, L"Grain", std::to_wstring(settingsState.bgGrain) + L"%",
+                      float(settingsState.bgGrain) / 100.f);
+        drawSliderRow(6, L"Contrast", std::to_wstring(settingsState.glassContrast) + L"%",
+                      float(settingsState.glassContrast) / 100.f);
 
-        label(ctx, L"Space Theme", {px0 + 2.f, y + 2.f, 140.f, 22.f}, 12.f, scaleAlpha(white, alpha), true);
+        drawHairline(16.f);
+
+        // Pure borderless Preset thumbnails with clean micro-label BELOW each swatch!
+        drawSectionLabel(L"PRESETS");
+        {
+            float pg = 12.f, pcw = (pw - pg * 3.f) / 4.f, pch = 38.f;
+            for (int i = 0; i < 8; i++) {
+                const auto &pr = kMoodPresets[i];
+                float colX = px0 + float(i % 4) * (pcw + pg);
+                float rowY = y + float(i / 4) * (pch + 26.f);
+                RectF swRect{colX, rowY, pcw, pch};
+                addPaneHit({colX, rowY, pcw, pch + 18.f}, ACT_SET_PRESET, i);
+                vector<DWORD> cols;
+                for (int c = 0; c < pr.count; c++)
+                    cols.push_back(pr.colors[c]);
+                drawCornerGradientPreview(ctx, swRect, 8.f, cols, pr.blend, pr.bgMode == 0 ? 0.28f : 0.94f,
+                                          pr.bgMode == 0, pr.grain);
+                bool matches = (settingsState.bgMode == pr.bgMode &&
+                                int(settingsState.bgColors.size()) == pr.count);
+                if (matches) {
+                    for (int c = 0; c < pr.count; c++)
+                        if ((settingsState.bgColors[size_t(c)] & 0x00ffffffu) != (pr.colors[c] & 0x00ffffffu))
+                            matches = false;
+                }
+                if (matches)
+                    box(ctx, {swRect.X - 2.f, swRect.Y - 2.f, swRect.Width + 4.f, swRect.Height + 4.f}, 10.f,
+                        0, scaleAlpha(0xb8ffffff, alpha));
+                else
+                    box(ctx, swRect, 8.f, 0, scaleAlpha(0x16ffffff, alpha));
+                label(ctx, pr.name, {colX, rowY + pch + 3.f, pcw, 15.f}, 10.2f,
+                      scaleAlpha(matches ? kText : kSub, alpha), matches, true);
+            }
+            y += (pch + 26.f) * 2.f;
+        }
+
+        drawHairline(14.f);
+
+        // Layout & Chrome
+        drawSectionLabel(L"LAYOUT");
+        static const wchar_t *layLabels[3] = {L"Left", L"Right", L"Top 1-Row"};
+        drawInlineSeg3(L"Tabs position", layLabels, settingsState.tabLayout, ACT_SET_TAB_LAYOUT);
+        static const wchar_t *denLabels[3] = {L"Airy", L"Regular", L"Compact"};
+        drawInlineSeg3(L"Tab density", denLabels, settingsState.tabDensity, ACT_SET_TAB_DENSITY);
+        static const wchar_t *styLabels[3] = {L"Pill", L"Bar", L"Tint"};
+        drawInlineSeg3(L"Active tab", styLabels, settingsState.activeTabStyle, ACT_SET_TAB_STYLE);
+        static const wchar_t *favLabels[3] = {L"Grid", L"Strip", L"Hidden"};
+        drawInlineSeg3(L"Favorites", favLabels, settingsState.favLayout, ACT_SET_FAV_LAYOUT);
+        y += 6.f;
+
+        drawSliderRow(1, L"Sidebar width", std::to_wstring(settingsState.sidebarWidth) + L" px",
+                      float(settingsState.sidebarWidth - 200) / 120.f);
+        drawSliderRow(8, L"Frame padding",
+                      settingsState.cardPadding == 0 ? L"Flush"
+                                                     : (std::to_wstring(settingsState.cardPadding) + L" px"),
+                      float(settingsState.cardPadding) / 16.f);
+        drawSliderRow(2, L"Card radius", std::to_wstring(settingsState.cornerRadius) + L" px",
+                      float(settingsState.cornerRadius) / 20.f);
+        drawSliderRow(7, L"Edge sheen",
+                      settingsState.rimOpacity == 0 ? L"Off" : (std::to_wstring(settingsState.rimOpacity) + L"%"),
+                      float(settingsState.rimOpacity) / 100.f);
+        drawSliderRow(9, L"Overlay blur",
+                      settingsState.overlayBlur == 0 ? L"Off"
+                                                     : (std::to_wstring(settingsState.overlayBlur) + L" px"),
+                      float(settingsState.overlayBlur) / 32.f);
+
+        drawHairline(16.f);
+
+        // Space identity (clean inline dots + naked glyphs!)
+        drawSectionLabel(L"SPACE");
+        label(ctx, L"Accent", {px0, y + 1.f, 100.f, 22.f}, 12.2f, scaleAlpha(kText, alpha));
         int curAcc = spaceAccentIndex(space);
         for (int i = 0; i < 9; i++) {
-            float sx = px0 + 168.f + float(i) * 30.f;
-            float sy = y + 13.f;
+            float sx = px0 + pw - 248.f + float(i) * 29.f;
+            float sy = y + 12.f;
             addPaneHit({sx - 11.f, sy - 11.f, 22.f, 22.f}, 29, i);
-            DWORD col = spaceAccentColor(i);
-            if (i == curAcc) {
-                dot(ctx, sx, sy, 10.5f, scaleAlpha(col, 0.28f * alpha));
-                ring(ctx, sx, sy, 8.8f, scaleAlpha(white, alpha), 1.5f);
-            }
-            dot(ctx, sx, sy, 6.8f, scaleAlpha(col, alpha));
-        }
-        y += 30.f;
-
-        label(ctx, L"Space Icon", {px0 + 2.f, y + 2.f, 140.f, 22.f}, 12.f, scaleAlpha(white, alpha), true);
-        int curIco = spaceIconIndex(space);
-        for (int i = 0; i < 9; i++) {
-            RectF ir{px0 + 156.f + float(i) * 30.f, y + 1.f, 24.f, 24.f};
-            addPaneHit(ir, ACT_SET_SPACE_ICON, i);
-            bool on = (i == curIco);
-            box(ctx, ir, 6.f, scaleAlpha(on ? lerpColor(0x28ffffff, accCol, 0.30f) : 0x0effffff, alpha));
-            glyph(ctx, spaceIconGlyph(i), ir.X + 12.f, ir.Y + 12.f, 11.5f,
-                  scaleAlpha(on ? accCol : muted, alpha));
-        }
-        y += 34.f;
-
-        drawRowToggle(L"Compact Tabs", L"Tighter 30px tab rows for dense workspaces",
-                      settingsState.compactTabs, ACT_SET_COMPACT, 39.f);
-        drawRowToggle(L"Auto-reveal Sidebar", L"Hover edge when collapsed to peek sidebar or bar",
-                      settingsState.sidebarAutoReveal, ACT_SET_AUTOREVEAL, 39.f);
-        drawRowToggle(L"Compact Floating URL Pill", L"Off = 100% pure edge-to-edge webpage when collapsed",
-                      settingsState.compactFloatUrl, ACT_SET_COMPACT_FLOAT, 39.f);
-        drawRowToggle(L"Reduced Motion", L"Disable spring transitions for instant snaps",
-                      settingsState.reducedMotion, ACT_SET_REDUCED, 39.f);
-    } else if (settingsCat == 1) {
-        label(ctx, L"Blocking Strength", {px0 + 2.f, y, 220.f, 20.f}, 13.f, scaleAlpha(white, alpha), true);
-        wchar_t blkBadge[64] = {};
-        swprintf_s(blkBadge, L"%llu blocked this session", static_cast<unsigned long long>(blockedCount));
-        label(ctx, blkBadge, {px0 + pw - 200.f, y, 198.f, 20.f}, 11.5f, scaleAlpha(accCol, alpha), true,
-              true);
-        y += 26.f;
-
-        struct Tier {
-            const wchar_t *name;
-            const wchar_t *sub;
-        };
-        static const Tier tiers[3] = {
-            {L"Off", L"0 rules"},
-            {L"Standard", L"199 domains"},
-            {L"Aggressive", L"381 + 19 path"},
-        };
-        float segGap = 8.f, segW = (pw - segGap * 2.f) / 3.f;
-        for (int i = 0; i < 3; i++) {
-            RectF sr{px0 + float(i) * (segW + segGap), y, segW, 56.f};
-            addPaneHit(sr, ACT_SET_ADBLOCK, i);
-            bool active = (settingsState.adblockLevel == i);
-            box(ctx, sr, 10.f,
-                scaleAlpha(active ? lerpColor(0x28ffffff, accCol, 0.25f) : 0x10ffffff, alpha),
-                scaleAlpha(active ? accCol : 0x1cffffff, alpha));
-            label(ctx, tiers[i].name, {sr.X, sr.Y + 8.f, sr.Width, 22.f}, 13.5f,
-                  scaleAlpha(active ? white : muted, alpha), true, true);
-            label(ctx, tiers[i].sub, {sr.X, sr.Y + 30.f, sr.Width, 16.f}, 10.5f,
-                  scaleAlpha(active ? accCol : dim, alpha), false, true);
-        }
-        y += 70.f;
-
-        drawRowToggle(L"Cosmetic Ad Hiding",
-                      L"Static 347 B CSS (zero MutationObservers, zero Speedometer cost)",
-                      settingsState.cosmeticFilter, ACT_SET_COSMETIC);
-        drawRowToggle(L"Night Shade (This Site)",
-                      current() ? L"Force dark mode CSS on active site (keeps images & video natural)"
-                                : L"Open a webpage to toggle per-site forced dark mode",
-                      currentPageNightShade(), ACT_SET_NIGHT_SHADE);
-
-        y += 6.f;
-        label(ctx, L"Site Allowlist", {px0 + 2.f, y, 200.f, 20.f}, 13.f, scaleAlpha(white, alpha), true);
-        if (current()) {
-            bool isAl = currentPageAllowlisted();
-            RectF addBtn{px0 + pw - 190.f, y - 3.f, 188.f, 26.f};
-            addPaneHit(addBtn, ACT_SET_ALLOW_CUR, 0);
-            box(ctx, addBtn, 7.f, scaleAlpha(isAl ? 0x30ff6b6b : 0x24ffffff, alpha),
-                scaleAlpha(isAl ? 0x55ff6b6b : 0x26ffffff, alpha));
-            wstring txt = (isAl ? L"Remove " : L"+ Allow ") + tabs[selected].host;
-            label(ctx, txt, addBtn, 11.f, scaleAlpha(white, alpha), true, true);
+            if (i == curAcc)
+                ring(ctx, sx, sy, 9.2f, scaleAlpha(kText, alpha), 1.4f);
+            dot(ctx, sx, sy, 6.4f, scaleAlpha(spaceAccentColor(i), alpha));
         }
         y += 32.f;
 
-        RectF chipBox{px0, y, pw, 110.f};
-        box(ctx, chipBox, 10.f, scaleAlpha(0x0cffffff, alpha));
+        label(ctx, L"Icon", {px0, y + 1.f, 100.f, 24.f}, 12.2f, scaleAlpha(kText, alpha));
+        int curIco = spaceIconIndex(space);
+        for (int i = 0; i < 9; i++) {
+            RectF ir{px0 + pw - 258.f + float(i) * 29.f, y, 24.f, 24.f};
+            addPaneHit(ir, ACT_SET_SPACE_ICON, i);
+            bool on = (i == curIco);
+            if (on)
+                box(ctx, ir, 6.f, scaleAlpha(0x1cffffff, alpha));
+            glyph(ctx, spaceIconGlyph(i), ir.X + 12.f, ir.Y + 12.f, 11.5f,
+                  scaleAlpha(on ? kText : kDim, alpha));
+        }
+        y += 36.f;
+
+        drawHairline(14.f);
+
+        drawSectionLabel(L"BEHAVIOR");
+        drawRowToggle(L"Per-Space palette", L"Shift default atmosphere per Space",
+                      settingsState.bgPerSpace, ACT_SET_BG_PER_SPACE);
+        drawRowToggle(L"Auto-reveal sidebar", L"Peek chrome when hovering the edge",
+                      settingsState.sidebarAutoReveal, ACT_SET_AUTOREVEAL);
+        drawRowToggle(L"Floating URL pill", L"Show compact pill when collapsed",
+                      settingsState.compactFloatUrl, ACT_SET_COMPACT_FLOAT);
+        drawRowToggle(L"Reduced motion", L"Disable spring animations",
+                      settingsState.reducedMotion, ACT_SET_REDUCED, false);
+
+        y += 14.f;
+        RectF resetHit{px0, y, 160.f, 26.f};
+        addPaneHit(resetHit, ACT_SET_RESET_APPEARANCE, 0);
+        label(ctx, L"Reset appearance", resetHit, 11.5f,
+              scaleAlpha(resetHit.Contains(mx / dpi, my / dpi) ? kText : kDim, alpha));
+        y += 34.f;
+    } else if (settingsCat == 1) {
+        static const wchar_t *tierNames[3] = {L"Off", L"Standard", L"Aggressive"};
+        static const wchar_t *tierSubs[3] = {L"0 rules", L"199 domains", L"381 + 19 path"};
+        drawSegButtons(3, tierNames, tierSubs, settingsState.adblockLevel, ACT_SET_ADBLOCK, 46.f);
+        y += 8.f;
+
+        drawRowToggle(L"Cosmetic ad hiding", L"Static 347 B CSS (zero runtime observer cost)",
+                      settingsState.cosmeticFilter, ACT_SET_COSMETIC);
+        drawRowToggle(L"Night Shade",
+                      current() ? L"Force dark mode on active site"
+                                : L"Open a webpage to toggle per-site dark mode",
+                      currentPageNightShade(), ACT_SET_NIGHT_SHADE, false);
+
+        drawHairline(22.f);
+        drawSectionLabel(L"ALLOWLIST");
+        if (current()) {
+            bool isAl = currentPageAllowlisted();
+            RectF addBtn{px0 + pw - 170.f, y - 28.f, 170.f, 22.f};
+            addPaneHit(addBtn, ACT_SET_ALLOW_CUR, 0);
+            label(ctx, (isAl ? L"Remove " : L"+ Allow ") + tabs[selected].host, addBtn, 11.2f,
+                  scaleAlpha(kSub, alpha), false, true);
+        }
         if (settingsState.allowlist.empty()) {
-            label(ctx, L"No sites allowlisted yet. Protection is active everywhere.", chipBox, 12.f,
-                  scaleAlpha(dim, alpha), false, true);
+            label(ctx, L"No sites allowlisted. Protection is active everywhere.", {px0, y, pw, 28.f}, 12.f,
+                  scaleAlpha(kDim, alpha));
+            y += 34.f;
         } else {
-            float cx = chipBox.X + 12.f, cy = chipBox.Y + 12.f;
+            float cx = px0, cy = y;
             for (int i = 0; i < int(settingsState.allowlist.size()); i++) {
                 const auto &dom = settingsState.allowlist[i];
-                float cw = std::clamp(float(dom.size()) * 7.2f + 36.f, 74.f, 220.f);
-                if (cx + cw > chipBox.GetRight() - 10.f) {
-                    cx = chipBox.X + 12.f;
-                    cy += 34.f;
+                float cw = std::clamp(float(dom.size()) * 7.2f + 34.f, 70.f, 210.f);
+                if (cx + cw > px0 + pw) {
+                    cx = px0;
+                    cy += 32.f;
                 }
-                if (cy + 26.f > chipBox.GetBottom() - 6.f)
-                    break;
-                RectF cr{cx, cy, cw, 26.f};
+                RectF cr{cx, cy, cw, 25.f};
                 addPaneHit(cr, ACT_SET_ALLOW_DEL, i);
-                box(ctx, cr, 7.f, scaleAlpha(0x1cffffff, alpha));
-                label(ctx, dom, {cr.X + 10.f, cr.Y, cw - 30.f, 25.f}, 11.5f, scaleAlpha(white, alpha));
-                label(ctx, L"×", {cr.GetRight() - 22.f, cr.Y, 18.f, 25.f}, 13.f, scaleAlpha(muted, alpha),
-                      true, true);
+                box(ctx, cr, 12.5f, scaleAlpha(0x14ffffff, alpha));
+                label(ctx, dom, {cr.X + 10.f, cr.Y, cw - 28.f, 24.f}, 11.2f, scaleAlpha(kText, alpha));
+                label(ctx, L"×", {cr.GetRight() - 20.f, cr.Y, 16.f, 24.f}, 12.f, scaleAlpha(kDim, alpha),
+                      false, true);
                 cx += cw + 8.f;
             }
+            y = cy + 38.f;
         }
-        y += 116.f;
     } else if (settingsCat == 2) {
-        label(ctx, L"Auto-Hibernate Timeout", {px0 + 2.f, y, 240.f, 20.f}, 13.f, scaleAlpha(white, alpha),
-              true);
-        label(ctx, settingsState.hibernateSecs == 0 ? L"Manual only"
-                                                    : hibernateLabel(settingsState.hibernateSecs),
-              {px0 + pw - 110.f, y, 108.f, 20.f}, 12.f, scaleAlpha(accCol, alpha), true, true);
-        RectF sr{px0 + 2.f, y + 24.f, pw - 4.f, 20.f};
-        settingsSliderRects[3] = sr;
-        addPaneHit(sr, ACT_SET_SLIDER, 3);
-        drawSlider(ctx, sr, float(secsToHibernateStep(settingsState.hibernateSecs)) / 6.f, accCol, alpha);
-        y += 50.f;
-        label(ctx, L"Off   ·   10s   ·   15s   ·   30s   ·   1m   ·   2m   ·   5m", {px0, y, pw, 16.f}, 10.5f,
-              scaleAlpha(dim, alpha), false, true);
-        y += 30.f;
+        drawSliderRow(3, L"Auto-hibernate timeout",
+                      settingsState.hibernateSecs == 0 ? L"Manual only"
+                                                       : hibernateLabel(settingsState.hibernateSecs),
+                      float(secsToHibernateStep(settingsState.hibernateSecs)) / 6.f);
+        label(ctx, L"Off   ·   10s   ·   15s   ·   30s   ·   1m   ·   2m   ·   5m", {px0, y - 4.f, pw, 16.f},
+              10.f, scaleAlpha(kDim, alpha), false, true);
+        y += 20.f;
 
-        wstring wvState = !owner          ? L"Idle (0 proc)"
-                          : paused        ? L"Sleeping"
+        drawHairline(20.f);
+
+        // Typographic 4-column stat strip (NO boxed cards!).
+        wstring wvState = !owner          ? L"Idle"
+                          : paused        ? L"Asleep"
                           : isViewSuspended ? L"Suspended"
                                             : L"Active";
-        struct Card {
+        struct Stat {
             const wchar_t *k;
             wstring v;
         };
-        Card cards[4] = {
-            {L"WebView2 State", wvState},
-            {L"Ads Blocked", std::to_wstring(blockedCount)},
-            {L"Favicon Cache", std::to_wstring(cachedFaviconCount()) + L" / 48"},
-            {L"Tabs / Closed", std::to_wstring(tabs.size()) + L" / " + std::to_wstring(closedCount)},
+        Stat stats[4] = {
+            {L"Renderer", wvState},
+            {L"Blocked", std::to_wstring(blockedCount)},
+            {L"Favicons", std::to_wstring(cachedFaviconCount())},
+            {L"Tabs", std::to_wstring(tabs.size())},
         };
-        float cg = 10.f, cw = (pw - cg) * 0.5f;
+        float colW = pw / 4.f;
         for (int i = 0; i < 4; i++) {
-            RectF cr{px0 + float(i % 2) * (cw + cg), y + float(i / 2) * 68.f, cw, 58.f};
-            box(ctx, cr, 10.f, scaleAlpha(0x12ffffff, alpha));
-            label(ctx, cards[i].k, {cr.X + 14.f, cr.Y + 8.f, cr.Width - 28.f, 16.f}, 11.f,
-                  scaleAlpha(muted, alpha));
-            label(ctx, cards[i].v, {cr.X + 14.f, cr.Y + 26.f, cr.Width - 28.f, 24.f}, 16.f,
-                  scaleAlpha(i == 0 ? accCol : white, alpha), true);
+            float sx = px0 + float(i) * colW;
+            if (i > 0)
+                line(ctx, sx, y + 4.f, sx, y + 44.f, scaleAlpha(kLine, alpha));
+            label(ctx, stats[i].v, {sx + (i > 0 ? 14.f : 0.f), y, colW - 16.f, 28.f}, 20.f,
+                  scaleAlpha(kText, alpha), true);
+            label(ctx, stats[i].k, {sx + (i > 0 ? 14.f : 0.f), y + 28.f, colW - 16.f, 16.f}, 10.5f,
+                  scaleAlpha(kDim, alpha));
         }
-        y += 148.f;
+        y += 58.f;
+        drawHairline(20.f);
 
-        RectF hBtn{px0, y, pw, 42.f};
+        RectF hBtn{px0, y, pw, 38.f};
         addPaneHit(hBtn, ACT_SET_HIBERNATE_NOW, 0);
-        box(ctx, hBtn, 10.f, scaleAlpha(lerpColor(0x1cffffff, accCol, 0.22f), alpha),
-            scaleAlpha(accCol, 0.48f * alpha));
-        label(ctx, paused ? L"Wake Active Tab" : L"Hibernate Active Tab Now   ·   Ctrl + H", hBtn, 13.f,
-              scaleAlpha(white, alpha), true, true);
+        box(ctx, hBtn, 9.f, scaleAlpha(hBtn.Contains(mx / dpi, my / dpi) ? 0x18ffffff : 0x0effffff, alpha));
+        label(ctx, paused ? L"Wake active tab" : L"Hibernate active tab   ·   Ctrl H", hBtn, 12.2f,
+              scaleAlpha(kText, alpha), true, true);
         y += 52.f;
-        label(ctx, L"Direct2D GPU chrome · Single WebView2 env · Extensions & autofill OFF · HW GPU ON.",
-              {px0, y, pw, 18.f}, 10.5f, scaleAlpha(dim, alpha), false, true);
+        label(ctx, L"Direct2D GPU chrome · Single shared WebView2 profile · Hardware rasterization ON",
+              {px0, y, pw, 18.f}, 10.5f, scaleAlpha(kDim, alpha), false, true);
         y += 24.f;
     } else if (settingsCat == 3) {
-        label(ctx, L"Default Search Engine", {px0 + 2.f, y, 220.f, 20.f}, 13.f, scaleAlpha(white, alpha),
-              true);
-        y += 26.f;
-        float eg = 8.f, ew = (pw - eg * 3.f) / 4.f;
-        for (int i = 0; i < 4; i++) {
-            RectF er{px0 + float(i) * (ew + eg), y, ew, 42.f};
-            addPaneHit(er, ACT_SET_ENGINE, i);
-            bool active = (settingsState.searchEngine == i);
-            box(ctx, er, 9.f,
-                scaleAlpha(active ? lerpColor(0x28ffffff, accCol, 0.25f) : 0x10ffffff, alpha),
-                scaleAlpha(active ? accCol : 0x1cffffff, alpha));
-            label(ctx, searchEngineName(i), er, 12.5f, scaleAlpha(active ? white : muted, alpha), active,
-                  true);
-        }
-        y += 62.f;
+        drawSectionLabel(L"SEARCH ENGINE");
+        static const wchar_t *engNames[4] = {L"Google", L"DuckDuckGo", L"Brave", L"Kagi"};
+        drawSegButtons(4, engNames, nullptr, settingsState.searchEngine, ACT_SET_ENGINE, 32.f);
 
-        label(ctx, L"Sync Bundle (Spaces, Favorites & History)", {px0 + 2.f, y, pw, 20.f}, 13.f,
-              scaleAlpha(white, alpha), true);
-        y += 28.f;
+        drawHairline(22.f);
+        drawSectionLabel(L"PORTABLE SYNC");
         float bgap = 10.f, bw = (pw - bgap) * 0.5f;
-        RectF expBtn{px0, y, bw, 42.f}, impBtn{px0 + bw + bgap, y, bw, 42.f};
+        RectF expBtn{px0, y, bw, 36.f}, impBtn{px0 + bw + bgap, y, bw, 36.f};
         addPaneHit(expBtn, ACT_SET_EXPORT, 0);
         addPaneHit(impBtn, ACT_SET_IMPORT, 0);
-        box(ctx, expBtn, 10.f, scaleAlpha(0x18ffffff, alpha));
-        box(ctx, impBtn, 10.f, scaleAlpha(0x18ffffff, alpha));
-        label(ctx, L"Export Sync JSON…", expBtn, 13.f, scaleAlpha(white, alpha), true, true);
-        label(ctx, L"Import Sync JSON…", impBtn, 13.f, scaleAlpha(white, alpha), true, true);
-        y += 62.f;
+        box(ctx, expBtn, 9.f, scaleAlpha(expBtn.Contains(mx / dpi, my / dpi) ? 0x18ffffff : 0x0effffff, alpha));
+        box(ctx, impBtn, 9.f, scaleAlpha(impBtn.Contains(mx / dpi, my / dpi) ? 0x18ffffff : 0x0effffff, alpha));
+        label(ctx, L"Export JSON…", expBtn, 12.f, scaleAlpha(kText, alpha), true, true);
+        label(ctx, L"Import JSON…", impBtn, 12.f, scaleAlpha(kText, alpha), true, true);
+        y += 50.f;
 
+        drawHairline(18.f);
         bool lanOn = lan::isRunning();
-        drawRowToggle(L"LAN Wi-Fi Sync Server",
-                      L"Optional local HTTP server for GL Mobile (0 threads when off)", lanOn,
-                      ACT_SET_LAN_TOGGLE);
+        drawRowToggle(L"LAN Wi-Fi Sync", L"Local server for GL Mobile (0 threads when off)", lanOn,
+                      ACT_SET_LAN_TOGGLE, false);
         if (lanOn) {
-            RectF urlBox{px0, y, pw - 96.f, 38.f};
-            box(ctx, urlBox, 9.f, scaleAlpha(0x20000000, alpha), scaleAlpha(accCol, 0.42f * alpha));
-            label(ctx, lan::url(), {urlBox.X + 12.f, urlBox.Y, urlBox.Width - 20.f, urlBox.Height}, 11.f,
-                  scaleAlpha(white, alpha), false, false, 3);
-            RectF copyBtn{px0 + pw - 86.f, y, 86.f, 38.f};
+            y += 6.f;
+            label(ctx, lan::url(), {px0, y, pw - 74.f, 26.f}, 11.f, scaleAlpha(kSub, alpha), false, false, 3);
+            RectF copyBtn{px0 + pw - 66.f, y, 66.f, 26.f};
             addPaneHit(copyBtn, ACT_SET_LAN_COPY, 0);
-            box(ctx, copyBtn, 9.f, scaleAlpha(0x24ffffff, alpha));
-            label(ctx, L"Copy URL", copyBtn, 12.f, scaleAlpha(white, alpha), true, true);
-            y += 44.f;
+            box(ctx, copyBtn, 7.f, scaleAlpha(0x16ffffff, alpha));
+            label(ctx, L"Copy", copyBtn, 11.f, scaleAlpha(kText, alpha), true, true);
+            y += 32.f;
         }
     } else if (settingsCat == 4) {
         struct ShortcutRow {
-            const wchar_t *keys;
             const wchar_t *desc;
+            const wchar_t *keys;
         };
         static const ShortcutRow sc[16] = {
-            {L"Ctrl + T", L"New tab / Command Bar"},
-            {L"Ctrl + L", L"Focus URL bar"},
-            {L"Ctrl + F", L"Find on page"},
-            {L"Ctrl + Y", L"Searchable History"},
-            {L"Ctrl + S", L"Toggle Full Compact"},
-            {L"Ctrl + = / - / 0", L"Per-domain Zoom"},
-            {L"Ctrl + Shift + T", L"Reopen closed tab"},
-            {L"Ctrl + H", L"Hibernate / wake tab"},
-            {L"Ctrl + D", L"Favorite current site"},
-            {L"Ctrl + 1..9", L"Switch Space"},
-            {L"Ctrl + ,", L"Open Settings"},
-            {L"Ctrl + Shift + P", L"Command Palette"},
-            {L"Shift + Click", L"Glance floating preview"},
-            {L"Drag Tab", L"Reorder / drop in folder"},
-            {L"R-Click Space", L"New / Rename / Delete Space"},
-            {L"Shift+R-Click", L"Tab menu (Split, Move)"},
+            {L"New tab / Command Bar", L"Ctrl T"},
+            {L"Focus URL bar", L"Ctrl L"},
+            {L"Find on page", L"Ctrl F"},
+            {L"History", L"Ctrl Y"},
+            {L"Toggle Full Compact", L"Ctrl S"},
+            {L"Page zoom", L"Ctrl +/-/0"},
+            {L"Reopen closed tab", L"Ctrl ⇧ T"},
+            {L"Hibernate / wake tab", L"Ctrl H"},
+            {L"Toggle favorite", L"Ctrl D"},
+            {L"Switch Space", L"Ctrl 1–9"},
+            {L"Settings", L"Ctrl ,"},
+            {L"Command Palette", L"Ctrl ⇧ P"},
+            {L"Glance preview", L"⇧ Click"},
+            {L"Reorder / folder tab", L"Drag"},
+            {L"Space menu", L"R-Click dot"},
+            {L"Tab menu", L"⇧ R-Click"},
         };
-        float cg = 14.f, cw = (pw - cg) * 0.5f;
+        float cg = 28.f, cw = (pw - cg) * 0.5f;
         for (int i = 0; i < 16; i++) {
             int col = i / 8, row = i % 8;
             float rx = px0 + float(col) * (cw + cg);
-            float ry = y + float(row) * 40.f;
-            RectF card{rx, ry, cw, 34.f};
-            box(ctx, card, 8.f, scaleAlpha(0x0fffffff, alpha));
-            RectF keycap{rx + 8.f, ry + 6.f, 112.f, 22.f};
-            box(ctx, keycap, 5.f, scaleAlpha(0x1cffffff, alpha));
-            label(ctx, sc[i].keys, keycap, 10.f, scaleAlpha(accCol, alpha), true, true);
-            label(ctx, sc[i].desc, {rx + 126.f, ry, cw - 132.f, 34.f}, 11.2f, scaleAlpha(white, alpha));
+            float ry = y + float(row) * 38.f;
+            label(ctx, sc[i].desc, {rx, ry, cw - 86.f, 32.f}, 11.8f, scaleAlpha(kText, alpha));
+            RectF kc{rx + cw - 78.f, ry + 6.f, 78.f, 20.f};
+            box(ctx, kc, 5.f, scaleAlpha(0x12ffffff, alpha));
+            label(ctx, sc[i].keys, kc, 10.f, scaleAlpha(kSub, alpha), false, true, 3);
+            if (row < 7)
+                line(ctx, rx, ry + 35.f, rx + cw, ry + 35.f, scaleAlpha(kLine, alpha));
         }
-        y += 326.f;
+        y += 312.f;
     }
 
-    settingsLimit = std::max(0.f, (y - yStart) - paneH + 8.f);
+    settingsLimit = std::max(0.f, (y - yStart) - paneH + 14.f);
     settingsOffset = std::clamp(settingsOffset, 0.f, settingsLimit);
     settingsScrollTarget = std::clamp(settingsScrollTarget, 0.f, settingsLimit);
     ctx->PopAxisAlignedClip();
-    drawOverlayScrollbar(ctx, m.GetRight() - 4.f, paneTop, paneBot, settingsOffset, settingsLimit,
-                         settingsScrollBarAlpha * alpha, 3.f, false);
+    drawOverlayScrollbar(ctx, m.GetRight() - 5.f, paneTop, paneBot, settingsOffset, settingsLimit,
+                         settingsScrollBarAlpha * alpha, 2.5f, false);
 }

@@ -8,6 +8,7 @@ pub const MAX_FOLDERS: u64 = 12
 pub const MAX_ALLOWLIST: u64 = 64
 pub const MAX_ZOOMS: u64 = 64
 pub const MAX_NIGHT_SHADE: u64 = 64
+pub const MAX_BG_COLORS: u64 = 4
 pub const MAX_ACCENTS: u64 = 9
 pub const MAX_ICONS: u64 = 9
 pub const MIN_ZOOM_PCT: u64 = 50
@@ -57,6 +58,19 @@ pub struct DomainZoom {
 @derive(std.Json)
 pub struct Settings {
     glass_opacity: u64 = 68
+    transparency: bool = true
+    bg_mode: u64 = 1
+    bg_colors: Vec<str> = []
+    bg_blend: u64 = 65
+    bg_grain: u64 = 12
+    bg_per_space: bool = true
+    glass_contrast: u64 = 50
+    rim_opacity: u64 = 12
+    card_padding: u64 = 0
+    overlay_blur: u64 = 18
+    active_tab_style: u64 = 0
+    tab_density: u64 = 1
+    fav_layout: u64 = 0
     sidebar_width: u64 = 236
     sidebar_auto_reveal: bool = true
     corner_radius: u64 = 11
@@ -360,14 +374,94 @@ pub fn set_split_ratio(mut s: Session, ratio: u64) {
     s.split_ratio = std.num.clamp(ratio, 25u64, 75u64)
 }
 
+priv fn is_hex_digit(ch: u8) -> bool {
+    (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+}
+
+pub fn normalize_hex_color(raw: str) -> str {
+    let t = raw.trim()
+    let start: u64 = if t.starts_with("#") { 1 } else { 0 }
+    if t.len() != start + 6 { return "" }
+    let b = std.bytes.Bytes.with_capacity(7)
+    b.push_byte(35)
+    for i in start..t.len() {
+        let ch = t.byte(i)
+        if !is_hex_digit(ch) { return "" }
+        b.push_byte(std.text.ascii_lower(ch))
+    }
+    b.to_str() ?? ""
+}
+
+pub fn clean_bg_colors(list: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for raw in list {
+        if out.len() >= MAX_BG_COLORS { break }
+        let hex = normalize_hex_color(raw)
+        if !hex.is_empty() {
+            out.push(move hex)
+        }
+    }
+    out
+}
+
+pub fn parse_bg_colors_csv(raw: str) -> Vec<str> {
+    let t = raw.trim()
+    if t.is_empty() { return Vec.new<str>() }
+    let parts = t.split(",")
+    let list = Vec.new<str>()
+    for p in parts {
+        if list.len() >= MAX_BG_COLORS { break }
+        let hex = normalize_hex_color(p)
+        if !hex.is_empty() {
+            list.push(move hex)
+        }
+    }
+    list
+}
+
+pub fn reset_appearance(mut st: Settings) {
+    st.glass_opacity = 68
+    st.transparency = true
+    st.bg_mode = 1
+    st.bg_colors = []
+    st.bg_blend = 65
+    st.bg_grain = 12
+    st.bg_per_space = true
+    st.glass_contrast = 50
+    st.rim_opacity = 12
+    st.card_padding = 0
+    st.overlay_blur = 18
+    st.active_tab_style = 0
+    st.tab_density = 1
+    st.fav_layout = 0
+    st.sidebar_width = 236
+    st.sidebar_auto_reveal = true
+    st.corner_radius = 11
+    st.compact_tabs = false
+    st.compact_float_url = false
+    st.tab_layout = 0
+    st.reduced_motion = false
+}
+
 pub fn clamp_settings(mut st: Settings) {
     st.glass_opacity = std.num.clamp(st.glass_opacity, 25u64, 95u64)
+    st.bg_mode = std.num.clamp(st.bg_mode, 0u64, 1u64)
+    st.bg_blend = std.num.clamp(st.bg_blend, 0u64, 100u64)
+    st.bg_grain = std.num.clamp(st.bg_grain, 0u64, 100u64)
+    st.glass_contrast = std.num.clamp(st.glass_contrast, 0u64, 100u64)
+    st.rim_opacity = std.num.clamp(st.rim_opacity, 0u64, 100u64)
+    st.card_padding = std.num.clamp(st.card_padding, 0u64, 16u64)
+    st.overlay_blur = std.num.clamp(st.overlay_blur, 0u64, 32u64)
+    st.active_tab_style = std.num.clamp(st.active_tab_style, 0u64, 2u64)
+    st.tab_density = std.num.clamp(st.tab_density, 0u64, 2u64)
+    st.fav_layout = std.num.clamp(st.fav_layout, 0u64, 2u64)
     st.sidebar_width = std.num.clamp(st.sidebar_width, 200u64, 320u64)
     st.corner_radius = std.num.clamp(st.corner_radius, 0u64, 20u64)
     st.hibernate_secs = std.num.clamp(st.hibernate_secs, 0u64, 300u64)
     st.adblock_level = std.num.clamp(st.adblock_level, 0u64, 2u64)
     st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
     st.tab_layout = std.num.clamp(st.tab_layout, 0u64, 2u64)
+    st.bg_colors = clean_bg_colors(st.bg_colors)
     while st.allowlist.len() > MAX_ALLOWLIST {
         let _ = st.allowlist.try_remove(st.allowlist.len() - 1)
     }
@@ -397,6 +491,62 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "glass_opacity" => {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.glass_opacity = std.num.clamp(n, 25u64, 95u64)
+        },
+        "transparency" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.transparency = b
+        },
+        "bg_mode" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.bg_mode = std.num.clamp(n, 0u64, 1u64)
+        },
+        "bg_colors" => {
+            s.settings.bg_colors = parse_bg_colors_csv(v)
+        },
+        "bg_blend" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.bg_blend = std.num.clamp(n, 0u64, 100u64)
+        },
+        "bg_grain" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.bg_grain = std.num.clamp(n, 0u64, 100u64)
+        },
+        "bg_per_space" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.bg_per_space = b
+        },
+        "glass_contrast" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.glass_contrast = std.num.clamp(n, 0u64, 100u64)
+        },
+        "rim_opacity" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.rim_opacity = std.num.clamp(n, 0u64, 100u64)
+        },
+        "card_padding" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.card_padding = std.num.clamp(n, 0u64, 16u64)
+        },
+        "overlay_blur" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.overlay_blur = std.num.clamp(n, 0u64, 32u64)
+        },
+        "active_tab_style" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.active_tab_style = std.num.clamp(n, 0u64, 2u64)
+        },
+        "tab_density" => {
+            let n = std.num.parse_u64(v) ?? return false
+            let d = std.num.clamp(n, 0u64, 2u64)
+            s.settings.tab_density = d
+            s.settings.compact_tabs = d == 2
+        },
+        "fav_layout" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.fav_layout = std.num.clamp(n, 0u64, 2u64)
+        },
+        "reset_appearance" => {
+            reset_appearance(mut s.settings)
         },
         "sidebar_width" => {
             let n = std.num.parse_u64(v) ?? return false
@@ -430,6 +580,7 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "compact_tabs" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.compact_tabs = b
+            s.settings.tab_density = if b { 2u64 } else { 1u64 }
         },
         "compact_float_url" => {
             let b = parse_bool_val(v) ?? return false
@@ -455,6 +606,19 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
 @derive(std.Json)
 priv struct SettingsPatch {
     glass_opacity: Option<u64> = .None
+    transparency: Option<bool> = .None
+    bg_mode: Option<u64> = .None
+    bg_colors: Option<Vec<str>> = .None
+    bg_blend: Option<u64> = .None
+    bg_grain: Option<u64> = .None
+    bg_per_space: Option<bool> = .None
+    glass_contrast: Option<u64> = .None
+    rim_opacity: Option<u64> = .None
+    card_padding: Option<u64> = .None
+    overlay_blur: Option<u64> = .None
+    active_tab_style: Option<u64> = .None
+    tab_density: Option<u64> = .None
+    fav_layout: Option<u64> = .None
     sidebar_width: Option<u64> = .None
     sidebar_auto_reveal: Option<bool> = .None
     corner_radius: Option<u64> = .None
@@ -508,6 +672,22 @@ pub fn clean_zooms(list: Vec<DomainZoom>) -> Vec<DomainZoom> {
 pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     let patch = std.json.decode<SettingsPatch>(text) ?? return false
     if patch.glass_opacity is .Some(v) { s.settings.glass_opacity = v }
+    if patch.transparency is .Some(v) { s.settings.transparency = v }
+    if patch.bg_mode is .Some(v) { s.settings.bg_mode = v }
+    if patch.bg_colors is .Some(list) { s.settings.bg_colors = clean_bg_colors(list) }
+    if patch.bg_blend is .Some(v) { s.settings.bg_blend = v }
+    if patch.bg_grain is .Some(v) { s.settings.bg_grain = v }
+    if patch.bg_per_space is .Some(v) { s.settings.bg_per_space = v }
+    if patch.glass_contrast is .Some(v) { s.settings.glass_contrast = v }
+    if patch.rim_opacity is .Some(v) { s.settings.rim_opacity = v }
+    if patch.card_padding is .Some(v) { s.settings.card_padding = v }
+    if patch.overlay_blur is .Some(v) { s.settings.overlay_blur = v }
+    if patch.active_tab_style is .Some(v) { s.settings.active_tab_style = v }
+    if patch.tab_density is .Some(v) {
+        s.settings.tab_density = v
+        s.settings.compact_tabs = std.num.clamp(v, 0u64, 2u64) == 2
+    }
+    if patch.fav_layout is .Some(v) { s.settings.fav_layout = v }
     if patch.sidebar_width is .Some(v) { s.settings.sidebar_width = v }
     if patch.sidebar_auto_reveal is .Some(v) { s.settings.sidebar_auto_reveal = v }
     if patch.corner_radius is .Some(v) { s.settings.corner_radius = v }

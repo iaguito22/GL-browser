@@ -247,6 +247,39 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     assert !s.settings.show_favorites_newtab
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { tab_layout: 3 } })
 
+    // Appearance Studio settings: transparency, bg_mode, 1-4 corner hex colors, blend, grain, padding, blur, styles, reset.
+    assert s.settings.transparency
+    assert s.settings.bg_mode == 1
+    assert s.settings.bg_colors.is_empty()
+    apply(mut s, 37, 0, "transparency=false")
+    assert !s.settings.transparency
+    apply(mut s, 37, 0, "bg_mode=0")
+    assert s.settings.bg_mode == 0
+    apply(mut s, 37, 0, "bg_colors=#3B1D2E,b45309,badhex,#0f172a,#112233,#445566")
+    assert s.settings.bg_colors.len() == 4
+    assert s.settings.bg_colors[0] == "#3b1d2e"
+    assert s.settings.bg_colors[1] == "#b45309"
+    assert s.settings.bg_colors[2] == "#0f172a"
+    assert s.settings.bg_colors[3] == "#112233"
+    apply(mut s, 37, 0, "{\"bg_mode\":1,\"bg_blend\":999,\"bg_grain\":28,\"card_padding\":4,\"rim_opacity\":55,\"overlay_blur\":24,\"active_tab_style\":2,\"tab_density\":0,\"fav_layout\":1,\"glass_contrast\":72,\"bg_per_space\":false}")
+    assert s.settings.bg_blend == 100
+    assert s.settings.bg_grain == 28
+    assert s.settings.card_padding == 4
+    assert s.settings.rim_opacity == 55
+    assert s.settings.overlay_blur == 24
+    assert s.settings.active_tab_style == 2
+    assert s.settings.tab_density == 0 && !s.settings.compact_tabs
+    assert s.settings.fav_layout == 1
+    assert s.settings.glass_contrast == 72
+    assert !s.settings.bg_per_space
+    assert valid(s)
+    assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { bg_colors: ["notacolor"] } })
+    assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { card_padding: 20 } })
+    apply(mut s, 37, 0, "reset_appearance=1")
+    assert s.settings.transparency && s.settings.bg_mode == 1 && s.settings.bg_colors.is_empty()
+    assert s.settings.card_padding == 0 && s.settings.overlay_blur == 18 && s.settings.tab_density == 1
+    assert valid(s)
+
     // Single-entry history removal (action 49); empty text does NOT clear all.
     remember(mut s, Page { url: "https://one.org", title: "One" })
     remember(mut s, Page { url: "https://two.org", title: "Two" })

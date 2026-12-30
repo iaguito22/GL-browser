@@ -216,6 +216,19 @@ struct DomainZoom {
 };
 struct SettingsState {
     int glassOpacity = 68;
+    bool transparency = true;
+    int bgMode = 1; // 0 = Full Transparent, 1 = Colors (1..4 corners)
+    vector<DWORD> bgColors; // 0x00RRGGBB, max 4
+    int bgBlend = 65; // 0..100 softness
+    int bgGrain = 12; // 0..100 subtle frosted film grain
+    bool bgPerSpace = true;
+    int glassContrast = 50; // 0..100 text/card scrim boost
+    int rimOpacity = 12; // 0..100 hairline rim sheen
+    int cardPadding = 0; // 0..16 px around WebView card (0 = seamless Zen edge-to-edge!)
+    int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
+    int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow
+    int tabDensity = 1; // 0 = Airy, 1 = Regular, 2 = Compact
+    int favLayout = 0; // 0 = Grid, 1 = Compact Strip, 2 = Hidden
     int sidebarWidth = 236;
     bool sidebarAutoReveal = true;
     int cornerRadius = 11;
@@ -299,10 +312,24 @@ static HFONT historyFont = nullptr;
 static int settingsCat = 0;
 static int activeSlider = -1;
 static RectF settingsRect{};
-static RectF settingsSliderRects[4] = {};
+static RectF settingsSliderRects[12] = {};
 static float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
 static float settingsScrollBarAlpha = 0.f;
 static double settingsScrollLastSec = 0.0;
+
+// Appearance Studio interactive Corner Color Picker state.
+static int selectedCornerIdx = -1;
+static bool draggingPickerSV = false;
+static bool draggingPickerHue = false;
+static RectF pickerSVRect{};
+static RectF pickerHueRect{};
+static float pickerH = 220.f, pickerS = 0.45f, pickerV = 0.35f;
+static wstring lastBgSignature;
+static vector<uint32_t> prevBgPixels;
+static vector<uint32_t> targetBgPixels;
+static vector<uint32_t> blendBgPixels;
+static float bgFade = 1.f;
+static bool bgMeshDirty = true;
 
 // Sidebar / top-bar auto-reveal overlay when collapsed.
 static bool autoRevealing = false;
@@ -347,6 +374,8 @@ static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
 static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
 static Spring hTabPillX{0.f, 0.f, 0.f, 480.f, 40.f, 0.25f};
 static Spring hTabPillW{120.f, 0.f, 120.f, 480.f, 40.f, 0.25f};
+static vector<Spring> hTabWidthSprings;
+static vector<float> hTabPrevCenters;
 static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
 static bool hTabPillValid = false;
@@ -382,6 +411,105 @@ static bool isSidebarLayout() { return settingsState.tabLayout != 2; }
 static float activeSidebarWidth() { return float(std::clamp(settingsState.sidebarWidth, 200, 320)); }
 static float sidebarOriginX() { return isRightSidebar() ? std::max(0.f, width - side) : 0.f; }
 static float activeCornerRadius() { return float(std::clamp(settingsState.cornerRadius, 0, 20)); }
+static float activeCardPadding() { return float(std::clamp(settingsState.cardPadding, 0, 16)); }
+static float activeRimAlpha() { return float(std::clamp(settingsState.rimOpacity, 0, 100)) / 100.f; }
+static float activeBlurSigma() { return float(std::clamp(settingsState.overlayBlur, 0, 32)); }
+static bool isTransparentEnabled() { return glass && settingsState.transparency; }
+static double hexCopiedUntilSec = 0.0;
+
+static bool parseHexRGB(const std::string &raw, DWORD &outRgb) {
+    size_t s = 0;
+    while (s < raw.size() && (raw[s] == ' ' || raw[s] == '\t'))
+        ++s;
+    size_t e = raw.size();
+    while (e > s && (raw[e - 1] == ' ' || raw[e - 1] == '\t'))
+        --e;
+    if (s < e && raw[s] == '#')
+        ++s;
+    if (e - s != 6)
+        return false;
+    DWORD v = 0;
+    for (size_t i = s; i < e; i++) {
+        char c = raw[i];
+        DWORD d = 0;
+        if (c >= '0' && c <= '9')
+            d = DWORD(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            d = DWORD(10 + c - 'a');
+        else if (c >= 'A' && c <= 'F')
+            d = DWORD(10 + c - 'A');
+        else
+            return false;
+        v = (v << 4) | d;
+    }
+    outRgb = v & 0x00ffffffu;
+    return true;
+}
+static wstring formatHexRGB(DWORD rgb) {
+    wchar_t buf[16] = {};
+    swprintf_s(buf, L"#%06x", rgb & 0x00ffffffu);
+    return buf;
+}
+static wstring bgColorsCsvW() {
+    wstring out;
+    for (size_t i = 0; i < settingsState.bgColors.size(); i++) {
+        if (i > 0)
+            out += L",";
+        out += formatHexRGB(settingsState.bgColors[i]);
+    }
+    return out;
+}
+static void rgbToHsv(DWORD rgb, float &h, float &s, float &v) {
+    float r = float((rgb >> 16) & 0xff) / 255.f;
+    float g = float((rgb >> 8) & 0xff) / 255.f;
+    float b = float(rgb & 0xff) / 255.f;
+    float mxv = std::max({r, g, b});
+    float mnv = std::min({r, g, b});
+    float d = mxv - mnv;
+    v = mxv;
+    s = mxv > 0.0001f ? (d / mxv) : 0.f;
+    if (d <= 0.0001f) {
+        h = 0.f;
+    } else if (mxv == r) {
+        h = 60.f * fmodf((g - b) / d + 6.f, 6.f);
+    } else if (mxv == g) {
+        h = 60.f * ((b - r) / d + 2.f);
+    } else {
+        h = 60.f * ((r - g) / d + 4.f);
+    }
+}
+static DWORD hsvToRgb(float h, float s, float v) {
+    h = fmodf(fmodf(h, 360.f) + 360.f, 360.f);
+    s = std::clamp(s, 0.f, 1.f);
+    v = std::clamp(v, 0.f, 1.f);
+    float c = v * s;
+    float x = c * (1.f - std::abs(fmodf(h / 60.f, 2.f) - 1.f));
+    float m = v - c;
+    float r = 0.f, g = 0.f, b = 0.f;
+    if (h < 60.f) {
+        r = c;
+        g = x;
+    } else if (h < 120.f) {
+        r = x;
+        g = c;
+    } else if (h < 180.f) {
+        g = c;
+        b = x;
+    } else if (h < 240.f) {
+        g = x;
+        b = c;
+    } else if (h < 300.f) {
+        r = x;
+        b = c;
+    } else {
+        r = c;
+        b = x;
+    }
+    DWORD ri = DWORD(std::clamp(int(std::round((r + m) * 255.f)), 0, 255));
+    DWORD gi = DWORD(std::clamp(int(std::round((g + m) * 255.f)), 0, 255));
+    DWORD bi = DWORD(std::clamp(int(std::round((b + m) * 255.f)), 0, 255));
+    return (ri << 16) | (gi << 8) | bi;
+}
 static const wchar_t *searchEngineName(int e) {
     switch (e) {
     case 1:
@@ -566,7 +694,55 @@ static void parseSettingsJson(const std::string &j) {
         bool bv = false;
         if (key == "glass_opacity" && readJsonInt(j, i, iv))
             settingsState.glassOpacity = std::clamp(iv, 25, 95);
-        else if (key == "sidebar_width" && readJsonInt(j, i, iv))
+        else if (key == "transparency" && readJsonBool(j, i, bv))
+            settingsState.transparency = bv;
+        else if (key == "bg_mode" && readJsonInt(j, i, iv))
+            settingsState.bgMode = std::clamp(iv, 0, 1);
+        else if (key == "bg_blend" && readJsonInt(j, i, iv))
+            settingsState.bgBlend = std::clamp(iv, 0, 100);
+        else if (key == "bg_grain" && readJsonInt(j, i, iv))
+            settingsState.bgGrain = std::clamp(iv, 0, 100);
+        else if (key == "bg_per_space" && readJsonBool(j, i, bv))
+            settingsState.bgPerSpace = bv;
+        else if (key == "glass_contrast" && readJsonInt(j, i, iv))
+            settingsState.glassContrast = std::clamp(iv, 0, 100);
+        else if (key == "rim_opacity" && readJsonInt(j, i, iv))
+            settingsState.rimOpacity = std::clamp(iv, 0, 100);
+        else if (key == "card_padding" && readJsonInt(j, i, iv))
+            settingsState.cardPadding = std::clamp(iv, 0, 16);
+        else if (key == "overlay_blur" && readJsonInt(j, i, iv))
+            settingsState.overlayBlur = std::clamp(iv, 0, 32);
+        else if (key == "active_tab_style" && readJsonInt(j, i, iv))
+            settingsState.activeTabStyle = std::clamp(iv, 0, 2);
+        else if (key == "tab_density" && readJsonInt(j, i, iv))
+            settingsState.tabDensity = std::clamp(iv, 0, 2);
+        else if (key == "fav_layout" && readJsonInt(j, i, iv))
+            settingsState.favLayout = std::clamp(iv, 0, 2);
+        else if (key == "bg_colors") {
+            skipWs(j, i);
+            if (i < j.size() && j[i] == '[') {
+                ++i;
+                settingsState.bgColors.clear();
+                while (i < j.size()) {
+                    skipWs(j, i);
+                    if (i >= j.size() || j[i] == ']') {
+                        if (i < j.size())
+                            ++i;
+                        break;
+                    }
+                    std::string item;
+                    DWORD rgb = 0;
+                    if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) &&
+                        settingsState.bgColors.size() < 4)
+                        settingsState.bgColors.push_back(rgb);
+                    skipWs(j, i);
+                    if (i < j.size() && j[i] == ',')
+                        ++i;
+                }
+            } else {
+                skipJsonVal(j, i);
+            }
+        } else if (key == "sidebar_width" && readJsonInt(j, i, iv))
             settingsState.sidebarWidth = std::clamp(iv, 200, 320);
         else if (key == "sidebar_auto_reveal" && readJsonBool(j, i, bv))
             settingsState.sidebarAutoReveal = bv;
@@ -675,6 +851,7 @@ static void parseSettingsJson(const std::string &j) {
     }
 }
 
+static void applyGlass(HWND window);
 static void layout();
 static void layoutPanelOnly();
 static void palette(int kind);
