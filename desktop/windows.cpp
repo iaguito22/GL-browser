@@ -1427,6 +1427,20 @@ static bool overChromeStrip() {
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_LBUTTONDBLCLK:
+        if (mode == MODE_SETTINGS) {
+            int at = atPoint(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            if (at >= 0 && hits[at].action == ACT_SET_SLIDER) {
+                int i = hits[at].index;
+                SettingsState defaults{};
+                int defVal = i == SLIDER_HIBERNATE ? secsToHibernateStep(defaults.*kSliders[i].field)
+                                                   : defaults.*kSliders[i].field;
+                setSliderValue(i, defVal);
+                sendSetting(kSliders[i].field);
+                return 0;
+            }
+        }
+        break;
     case WM_NCACTIVATE:
         // Update activation state without letting DefWindowProc paint the classic dark caption bar over acrylic.
         return DefWindowProcW(h, m, w, -1);
@@ -1917,6 +1931,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     auto instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = proc;
     wc.hInstance = instance;
     wc.lpszClassName = L"GLBrowser";
