@@ -1918,10 +1918,9 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     if (!win)
         return false;
     dpi = GetDpiForWindow(win) / 96.f;
-    DWORD dark = 1, round = 2, noBorder = 0xFFFFFFFEu;
+    DWORD dark = 1, round = 2;
     DwmSetWindowAttribute(win, 20, &dark, sizeof(dark));
     DwmSetWindowAttribute(win, 33, &round, sizeof(round));
-    DwmSetWindowAttribute(win, 34, &noBorder, sizeof(noBorder)); // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE
     applyGlass(win);
     if (!gpu.init(win, w, h, dpi))
         return false;
