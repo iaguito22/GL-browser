@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 pub fn bench_startup(mut b: std.perf.Bencher) -> u64 {
     let count: u64 = 0

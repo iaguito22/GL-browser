@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -20,15 +20,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Adaptive floating bottom bar faithfully matching Screenshots 1 & 3:
+ * Ultra-clean borderless adaptive floating bottom bar:
  * [ (StackedTabs 48dp) ]   [ [Favicon] domain.org   (...) ]   [ (+) 48dp ]
  *
- * Features:
- * - Auto dark <-> light frosted crossfade driven by page theme-color & luminance
- * - Scroll-reactive hide/show via damped harmonic spring (GPU translationY + alpha only!)
- * - Horizontal swipe on center pill scrubs/cycles tabs with live translation & haptic tick
- * - Swipe up on center pill launches the Tab Switcher Deck
- * - Hairline loading progress bar along the bottom edge of the pill
+ * Smoothly crossfades its surface tint to harmonize with the EXACT sampled webpage background RGB.
  */
 public final class FloatingBottomBar extends LinearLayout {
     public interface Listener {
@@ -59,8 +54,15 @@ public final class FloatingBottomBar extends LinearLayout {
 
     private Listener listener;
     private boolean isHidden;
-    private int touchSlop;
+    private final int touchSlop;
     private float lastProgress = 0f;
+
+    private int fromSurface = ThemePalette.DARK_PILL_BG;
+    private int toSurface = ThemePalette.DARK_PILL_BG;
+    private int curSurface = ThemePalette.DARK_PILL_BG;
+    private float fromLight = 0f;
+    private float toLight = 0f;
+    private float curLight = 0f;
 
     @SuppressLint("ClickableViewAccessibility")
     public FloatingBottomBar(Context ctx) {
@@ -79,7 +81,7 @@ public final class FloatingBottomBar extends LinearLayout {
         int circleSize = ThemePalette.dp(ctx, 48);
         int gap = ThemePalette.dp(ctx, 10);
 
-        // Left: stacked miniature tab cards circle
+        // Left: borderless stacked miniature tab cards circle
         tabsBtn = new StackedTabsButton(ctx);
         LayoutParams tabsLp = new LayoutParams(circleSize, circleSize);
         tabsLp.rightMargin = gap;
@@ -89,7 +91,7 @@ public final class FloatingBottomBar extends LinearLayout {
             if (listener != null) listener.onTabsClicked();
         });
 
-        // Center: adaptive frosted capsule pill
+        // Center: borderless adaptive capsule pill
         pillContainer = new FrameLayout(ctx);
         pillBg.setCornerRadius(ThemePalette.dpf(ctx, 24));
         pillContainer.setBackground(pillBg);
@@ -122,7 +124,7 @@ public final class FloatingBottomBar extends LinearLayout {
         domainText.setEllipsize(TextUtils.TruncateAt.END);
         domainText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         domainText.setLetterSpacing(-0.01f);
-        domainText.setText("blood-lang.org");
+        domainText.setText("New Tab");
         LinearLayout.LayoutParams domLp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         domLp.rightMargin = ThemePalette.dp(ctx, 4);
@@ -144,10 +146,9 @@ public final class FloatingBottomBar extends LinearLayout {
                 FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 2), Gravity.BOTTOM);
         pillContainer.addView(progressStrip, progLp);
 
-        // Pill gestures: tap -> Omnibox, horizontal swipe -> switch tabs, swipe up -> Tab Deck
         attachPillGestures();
 
-        // Right: frosted '+' circle
+        // Right: borderless '+' circle
         plusCircle = new FrameLayout(ctx);
         plusBg.setShape(GradientDrawable.OVAL);
         plusCircle.setBackground(plusBg);
@@ -172,26 +173,25 @@ public final class FloatingBottomBar extends LinearLayout {
             if (listener != null) listener.onNewTabClicked();
         });
 
-        // Springs
-        themeSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_GENTLE, SpringPhysics.DAMPING_GENTLE);
-        themeSpring.setUpdateListener(this::applyThemeProgress);
+        themeSpring = new SpringPhysics.SpringRunner(1f, SpringPhysics.STIFFNESS_GENTLE, SpringPhysics.DAMPING_GENTLE);
+        themeSpring.setUpdateListener(this::applyThemeBlend);
 
         hideSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, SpringPhysics.DAMPING_SNAPPY);
         hideSpring.setUpdateListener(v -> {
             float travel = ThemePalette.dpf(ctx, 96);
             setTranslationY(travel * v);
             setAlpha(Math.max(0f, Math.min(1f, 1f - v * 0.85f)));
-            setScaleX(1f - v * 0.05f);
-            setScaleY(1f - v * 0.05f);
+            setScaleX(1f - v * 0.04f);
+            setScaleY(1f - v * 0.04f);
         });
 
-        scrubSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 28f);
+        scrubSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 30f);
         scrubSpring.setUpdateListener(x -> {
             pillContent.setTranslationX(x);
             pillContainer.setTranslationX(x * 0.22f);
         });
 
-        applyThemeProgress(0f);
+        applyThemeBlend(1f);
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -201,7 +201,7 @@ public final class FloatingBottomBar extends LinearLayout {
         final boolean[] draggingH = {false};
         final boolean[] draggingV = {false};
         final boolean[] swiped = {false};
-        final SpringPhysics.SpringRunner pressScale = new SpringPhysics.SpringRunner(1f, 440f, 28f);
+        final SpringPhysics.SpringRunner pressScale = new SpringPhysics.SpringRunner(1f, 460f, 32f);
         pressScale.setUpdateListener(s -> {
             pillContainer.setScaleX(s);
             pillContainer.setScaleY(s);
@@ -279,38 +279,47 @@ public final class FloatingBottomBar extends LinearLayout {
         this.listener = listener;
     }
 
-    public void setLightMode(boolean light, boolean animate) {
-        float target = light ? 1f : 0f;
+    public void setPageBackground(int pageRgb, boolean isLight, boolean animate) {
+        int targetSurface = ThemePalette.pillSurfaceForPage(pageRgb, isLight);
+        float targetLight = isLight ? 1f : 0f;
+        if (targetSurface == toSurface && Math.abs(targetLight - toLight) < 0.01f) {
+            return;
+        }
+        fromSurface = curSurface;
+        toSurface = targetSurface;
+        fromLight = curLight;
+        toLight = targetLight;
         if (animate) {
-            themeSpring.animateTo(target);
+            themeSpring.setImmediate(0f);
+            themeSpring.animateTo(1f);
         } else {
-            themeSpring.setImmediate(target);
+            themeSpring.setImmediate(1f);
         }
     }
 
-    private void applyThemeProgress(float p) {
-        int bg = ThemePalette.lerpColor(ThemePalette.DARK_PILL_BG, ThemePalette.LIGHT_PILL_BG, p);
-        int border = ThemePalette.lerpColor(ThemePalette.DARK_PILL_BORDER, ThemePalette.LIGHT_PILL_BORDER, p);
-        int text = ThemePalette.lerpColor(ThemePalette.DARK_PILL_TEXT, ThemePalette.LIGHT_PILL_TEXT, p);
-        int icon = ThemePalette.lerpColor(ThemePalette.DARK_PILL_ICON, ThemePalette.LIGHT_PILL_ICON, p);
-        int plusColor = ThemePalette.lerpColor(ThemePalette.DARK_PLUS_ICON, ThemePalette.LIGHT_PLUS_ICON, p);
-        int strokePx = Math.max(1, ThemePalette.dp(getContext(), 1));
+    private void applyThemeBlend(float t) {
+        float c = Math.max(0f, Math.min(1f, t));
+        curSurface = ThemePalette.lerpColor(fromSurface, toSurface, c);
+        curLight = fromLight + (toLight - fromLight) * c;
 
-        pillBg.setColor(bg);
-        pillBg.setStroke(strokePx, border);
-        plusBg.setColor(bg);
-        plusBg.setStroke(strokePx, border);
+        int text = ThemePalette.lerpColor(ThemePalette.DARK_PILL_TEXT, ThemePalette.LIGHT_PILL_TEXT, curLight);
+        int icon = ThemePalette.lerpColor(ThemePalette.DARK_PILL_ICON, ThemePalette.LIGHT_PILL_ICON, curLight);
+        int plusColor = ThemePalette.lerpColor(ThemePalette.DARK_PLUS_ICON, ThemePalette.LIGHT_PLUS_ICON, curLight);
 
-        float elev = ThemePalette.dpf(getContext(), 2f + 7f * p);
+        // Borderless quiet soft elevation instead of boxy strokes
+        pillBg.setColor(curSurface);
+        plusBg.setColor(curSurface);
+
+        float elev = ThemePalette.dpf(getContext(), 5f + 5f * curLight);
         pillContainer.setElevation(elev);
         plusCircle.setElevation(elev);
 
         domainText.setTextColor(text);
         moreBtn.setColor(icon);
         plusIcon.setColor(plusColor);
-        faviconView.setLightProgress(p);
-        tabsBtn.setLightProgress(p);
-        progressStrip.setLightProgress(p);
+        faviconView.setLightProgress(curLight);
+        tabsBtn.setSurface(curSurface, curLight);
+        progressStrip.setLightProgress(curLight);
     }
 
     public void setHidden(boolean hidden) {
@@ -324,7 +333,7 @@ public final class FloatingBottomBar extends LinearLayout {
     }
 
     public void setPage(String url, Bitmap favicon) {
-        String host = BloodCore.displayHost(url);
+        String host = GLCore.displayHost(url);
         domainText.setText(host);
         faviconView.bind(host, favicon);
     }
@@ -348,7 +357,6 @@ public final class FloatingBottomBar extends LinearLayout {
     private static final class ProgressStripView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float progress;
-        private float lightProgress;
 
         ProgressStripView(Context ctx) {
             super(ctx);
@@ -362,7 +370,6 @@ public final class FloatingBottomBar extends LinearLayout {
         }
 
         void setLightProgress(float p) {
-            this.lightProgress = p;
             paint.setColor(ThemePalette.lerpColor(ThemePalette.ACCENT_BLOOD, 0xFF1C1C1E, p * 0.2f));
             invalidate();
         }

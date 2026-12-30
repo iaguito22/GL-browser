@@ -1,11 +1,11 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.app.Application;
 
-public final class LumenApp extends Application {
+public final class GLApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        BloodCore.ensureLoaded();
+        GLCore.ensureLoaded();
     }
 }

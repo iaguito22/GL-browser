@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
@@ -16,8 +16,8 @@ import android.widget.TextView;
 import java.util.List;
 
 /**
- * Clean dark modal sheet used for History (w/ Clear), Bookmarks (w/ Star toggle),
- * Downloads, and Site Settings (JavaScript toggle, Clear Cache/Cookies, Hibernate, Blood core info).
+ * Ultra-clean borderless dark modal sheet used for History, Bookmarks, Downloads,
+ * and Site Settings (including New Tab Page customization toggles).
  */
 public final class ModalListSheetView extends FrameLayout {
     public interface OnUrlClick {
@@ -26,6 +26,8 @@ public final class ModalListSheetView extends FrameLayout {
 
     public interface SiteSettingsCallback {
         void onToggleJavaScript(boolean enabled);
+        void onToggleShowHistoryOnNewTab(boolean enabled);
+        void onToggleShowFavoritesOnNewTab(boolean enabled);
         void onClearData();
         void onHibernateInactive();
         void onExportSync();
@@ -47,7 +49,7 @@ public final class ModalListSheetView extends FrameLayout {
         setVisibility(GONE);
 
         scrim = new View(ctx);
-        scrim.setBackgroundColor(0x9E000000);
+        scrim.setBackgroundColor(0x98000000);
         scrim.setAlpha(0f);
         scrim.setOnClickListener(v -> hide());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -58,14 +60,13 @@ public final class ModalListSheetView extends FrameLayout {
         bg.setColor(ThemePalette.SHEET_BG);
         float r = ThemePalette.dpf(ctx, 28);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
-        bg.setStroke(Math.max(1, ThemePalette.dp(ctx, 0.7f)), 0x1AFFFFFF);
         panel.setBackground(bg);
+        panel.setElevation(ThemePalette.dpf(ctx, 18));
         panel.setClickable(true);
         LayoutParams pLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         pLp.topMargin = ThemePalette.dp(ctx, 110);
         addView(panel, pLp);
 
-        // Header bar
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -181,7 +182,7 @@ public final class ModalListSheetView extends FrameLayout {
             LinearLayout card = makeCard();
             for (int i = 0; i < items.size(); i++) {
                 BrowserState.DownloadItem d = items.get(i);
-                addPageRow(card, d.filename, d.status + " · " + BloodCore.displayHost(d.url), () -> {
+                addPageRow(card, d.filename, d.status + " · " + GLCore.displayHost(d.url), () -> {
                     hide();
                     onOpen.onOpen(d.url);
                 });
@@ -198,8 +199,23 @@ public final class ModalListSheetView extends FrameLayout {
         listContainer.removeAllViews();
 
         Context ctx = getContext();
-        LinearLayout card = makeCard();
 
+        // New Tab Page customization card (History-first by default!)
+        addSectionHeader("NEW TAB PAGE");
+        LinearLayout ntpCard = makeCard();
+        ToggleSwitchView histToggle = new ToggleSwitchView(ctx);
+        histToggle.setChecked(state.showHistoryOnNewTab, false);
+        histToggle.setOnToggleListener(cb::onToggleShowHistoryOnNewTab);
+        addSwitchRow(ntpCard, "Show History on New Tab", histToggle);
+        addDivider(ntpCard);
+
+        ToggleSwitchView favToggle = new ToggleSwitchView(ctx);
+        favToggle.setChecked(state.showFavoritesOnNewTab, false);
+        favToggle.setOnToggleListener(cb::onToggleShowFavoritesOnNewTab);
+        addSwitchRow(ntpCard, "Show Favorites on New Tab", favToggle);
+
+        addSectionHeader("PRIVACY & RUNTIME");
+        LinearLayout card = makeCard();
         ToggleSwitchView jsToggle = new ToggleSwitchView(ctx);
         jsToggle.setChecked(state.javascriptEnabled, false);
         jsToggle.setOnToggleListener(cb::onToggleJavaScript);
@@ -218,7 +234,7 @@ public final class ModalListSheetView extends FrameLayout {
         });
 
         LinearLayout infoCard = makeCard();
-        addInfoRow(infoCard, "Core Engine", BloodCore.backendLabel());
+        addInfoRow(infoCard, "Core Engine", GLCore.backendLabel());
         addDivider(infoCard);
         addInfoRow(infoCard, "WebView Pool", "Single live instance (15s sleep)");
         addDivider(infoCard);
@@ -226,9 +242,10 @@ public final class ModalListSheetView extends FrameLayout {
         addDivider(infoCard);
         addInfoRow(infoCard, "Blocked Trackers", String.valueOf(state.blockedTotal));
 
-        // Desktop <-> Mobile SyncBundle JSON v2 (accepts v1/v2) card
+        // Desktop <-> Mobile SyncBundle JSON v2
+        addSectionHeader("SYNC");
         LinearLayout syncCard = makeCard();
-        addActionRow(syncCard, "Export Sync JSON", "Desktop v4", () -> {
+        addActionRow(syncCard, "Export Sync JSON", "gl-sync.json", () -> {
             cb.onExportSync();
             hide();
         });
@@ -302,6 +319,7 @@ public final class ModalListSheetView extends FrameLayout {
         open = true;
         setVisibility(VISIBLE);
         bringToFront();
+        spring.setParams(SpringPhysics.STIFFNESS_SHEET, SpringPhysics.DAMPING_SHEET);
         if (panel.getHeight() == 0) {
             spring.setImmediate(1f);
             post(() -> { if (open) spring.animateTo(0f); });
@@ -313,7 +331,18 @@ public final class ModalListSheetView extends FrameLayout {
     public void hide() {
         if (!open) return;
         open = false;
+        spring.setParams(SpringPhysics.STIFFNESS_DISMISS, SpringPhysics.DAMPING_DISMISS);
         spring.animateTo(1f);
+    }
+
+    private void addSectionHeader(String label) {
+        TextView tv = new TextView(getContext());
+        tv.setText(label);
+        tv.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setLetterSpacing(0.08f);
+        tv.setPadding(ThemePalette.dp(getContext(), 8), ThemePalette.dp(getContext(), 4), 0, ThemePalette.dp(getContext(), 8));
+        listContainer.addView(tv);
     }
 
     private LinearLayout makeCard() {
@@ -351,7 +380,7 @@ public final class ModalListSheetView extends FrameLayout {
         row.setOnClickListener(v -> action.run());
 
         FaviconBadgeView badge = new FaviconBadgeView(ctx);
-        badge.bind(BloodCore.displayHost(subtitle), null);
+        badge.bind(GLCore.displayHost(subtitle), null);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 28), ThemePalette.dp(ctx, 28));
         bLp.rightMargin = ThemePalette.dp(ctx, 12);
         row.addView(badge, bLp);
@@ -359,7 +388,7 @@ public final class ModalListSheetView extends FrameLayout {
         LinearLayout texts = new LinearLayout(ctx);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(ctx);
-        t.setText(title == null || title.isEmpty() ? BloodCore.displayHost(subtitle) : title);
+        t.setText(title == null || title.isEmpty() ? GLCore.displayHost(subtitle) : title);
         t.setTextColor(ThemePalette.SHEET_TEXT);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         t.setSingleLine(true);
@@ -383,10 +412,12 @@ public final class ModalListSheetView extends FrameLayout {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ThemePalette.dp(ctx, 18), 0, ThemePalette.dp(ctx, 14), 0);
+        row.setClickable(true);
+        row.setOnClickListener(v -> sw.performClick());
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextColor(ThemePalette.SHEET_TEXT);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(sw);
         card.addView(row, new LinearLayout.LayoutParams(
@@ -405,7 +436,7 @@ public final class ModalListSheetView extends FrameLayout {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextColor(ThemePalette.SHEET_TEXT);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView bv = new TextView(ctx);
@@ -426,13 +457,13 @@ public final class ModalListSheetView extends FrameLayout {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextColor(ThemePalette.SHEET_TEXT);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView vv = new TextView(ctx);
         vv.setText(val);
         vv.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
-        vv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        vv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         vv.setSingleLine(true);
         vv.setEllipsize(TextUtils.TruncateAt.END);
         row.addView(vv);

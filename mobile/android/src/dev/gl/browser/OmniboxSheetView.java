@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
@@ -20,8 +20,8 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * Arc/Lumen floating Omnibox & Command Palette sheet.
- * Live suggestions: open tabs, favorites, bookmarks, history, smart URL/Google search, quick actions.
+ * Ultra-clean borderless floating Omnibox & Command Palette sheet.
+ * Live suggestions: open tabs, bookmarks, history, smart URL/Google search, quick actions.
  */
 public final class OmniboxSheetView extends FrameLayout {
     public interface Listener {
@@ -47,7 +47,7 @@ public final class OmniboxSheetView extends FrameLayout {
         setVisibility(GONE);
 
         scrim = new View(ctx);
-        scrim.setBackgroundColor(0xEE08080A);
+        scrim.setBackgroundColor(0xF208080A);
         scrim.setAlpha(0f);
         scrim.setOnClickListener(v -> hide());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -58,19 +58,18 @@ public final class OmniboxSheetView extends FrameLayout {
         panel.setPadding(side, ThemePalette.dp(ctx, 52), side, ThemePalette.dp(ctx, 16));
         addView(panel, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // Search input capsule
+        // Borderless search input capsule
         LinearLayout searchBar = new LinearLayout(ctx);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(0xFF1A1A1E);
+        barBg.setColor(0xFF17171C);
         barBg.setCornerRadius(ThemePalette.dpf(ctx, 26));
-        barBg.setStroke(Math.max(1, ThemePalette.dp(ctx, 1)), 0x26FFFFFF);
         searchBar.setBackground(barBg);
         searchBar.setPadding(ThemePalette.dp(ctx, 16), 0, ThemePalette.dp(ctx, 8), 0);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 52));
-        sLp.bottomMargin = ThemePalette.dp(ctx, 14);
+        sLp.bottomMargin = ThemePalette.dp(ctx, 12);
         panel.addView(searchBar, sLp);
 
         Icons.IconView searchIcon = new Icons.IconView(ctx, Icons.Kind.SEARCH, ThemePalette.SHEET_TEXT_MUTED, 1.9f);
@@ -79,7 +78,7 @@ public final class OmniboxSheetView extends FrameLayout {
         searchBar.addView(searchIcon, icLp);
 
         input = new EditText(ctx);
-        input.setHint("Search or enter website");
+        input.setHint("Search or enter URL");
         input.setHintTextColor(ThemePalette.SHEET_TEXT_MUTED);
         input.setTextColor(ThemePalette.SHEET_TEXT);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
@@ -120,11 +119,11 @@ public final class OmniboxSheetView extends FrameLayout {
         suggestionsBox.setPadding(0, 0, 0, ThemePalette.dp(ctx, 32));
         scroll.addView(suggestionsBox);
 
-        spring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 32f);
+        spring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 34f);
         spring.setUpdateListener(p -> {
             scrim.setAlpha(p);
             panel.setAlpha(p);
-            panel.setTranslationY((1f - p) * ThemePalette.dpf(ctx, 26));
+            panel.setTranslationY((1f - p) * ThemePalette.dpf(ctx, 22));
         });
         spring.setEndListener(() -> {
             if (!open) setVisibility(GONE);
@@ -156,7 +155,7 @@ public final class OmniboxSheetView extends FrameLayout {
 
         String prefill = newTabMode || BrowserState.START_URL.equals(initialUrl) ? "" : initialUrl;
         input.setText(prefill);
-        input.setHint(newTabMode ? "New tab — search or URL" : "Search or enter website");
+        input.setHint(newTabMode ? "New tab — search or URL" : "Search or enter URL");
         input.selectAll();
         rebuildSuggestions(prefill);
 
@@ -193,17 +192,11 @@ public final class OmniboxSheetView extends FrameLayout {
         int rows = 0;
 
         if (!q.isEmpty()) {
-            String resolved = BloodCore.resolveUrl(queryRaw);
+            String resolved = GLCore.resolveUrl(queryRaw);
             boolean looksUrl = !queryRaw.contains(" ") && (queryRaw.contains(".") || q.startsWith("localhost") || q.startsWith("127."));
-            addRow(card, looksUrl ? "Go to " + BloodCore.displayHost(resolved) : "Search Google for \"" + queryRaw.trim() + "\"",
+            addRow(card, looksUrl ? "Go to " + GLCore.displayHost(resolved) : "Search Google for \"" + queryRaw.trim() + "\"",
                     resolved, "GO", () -> submit(queryRaw), rows > 0);
             rows++;
-        } else {
-            // Quick Favorites strip
-            addSectionTitle("FAVORITES");
-            suggestionsBox.removeView(card);
-            addFavoritesGrid();
-            card = makeCard();
         }
 
         // Open Tabs matches
@@ -215,7 +208,7 @@ public final class OmniboxSheetView extends FrameLayout {
                 String hay = (t.title + " " + t.url).toLowerCase(Locale.ROOT);
                 if (!q.isEmpty() && hay.contains(q)) {
                     final int fsi = si, fti = ti;
-                    addRow(card, t.title.isEmpty() ? BloodCore.displayHost(t.url) : t.title,
+                    addRow(card, t.title.isEmpty() ? GLCore.displayHost(t.url) : t.title,
                             sp.name + (t.hibernated ? " · Sleeping" : " · Active"),
                             "TAB", () -> {
                                 hide();
@@ -226,23 +219,25 @@ public final class OmniboxSheetView extends FrameLayout {
             }
         }
 
-        // Bookmarks & history
-        for (BrowserState.Page p : state.bookmarks) {
-            if (rows >= 10) break;
-            if (q.isEmpty() || p.title.toLowerCase(Locale.ROOT).contains(q) || p.url.toLowerCase(Locale.ROOT).contains(q)) {
-                addRow(card, p.title, BloodCore.displayHost(p.url), "BOOKMARK", () -> submit(p.url), rows > 0);
-                rows++;
-            }
-        }
+        // History first when empty or matching
         for (BrowserState.Page p : state.recent) {
             if (rows >= 12) break;
             if (q.isEmpty() || p.title.toLowerCase(Locale.ROOT).contains(q) || p.url.toLowerCase(Locale.ROOT).contains(q)) {
-                addRow(card, p.title, BloodCore.displayHost(p.url), "HISTORY", () -> submit(p.url), rows > 0);
+                addRow(card, p.title, GLCore.displayHost(p.url), "HISTORY", () -> submit(p.url), rows > 0);
                 rows++;
             }
         }
+        // Bookmarks
+        for (BrowserState.Page p : state.bookmarks) {
+            if (rows >= 12) break;
+            if (!q.isEmpty() && (p.title.toLowerCase(Locale.ROOT).contains(q) || p.url.toLowerCase(Locale.ROOT).contains(q))) {
+                addRow(card, p.title, GLCore.displayHost(p.url), "BOOKMARK", () -> submit(p.url), rows > 0);
+                rows++;
+            }
+        }
+        if (rows == 0) suggestionsBox.removeView(card);
 
-        // Quick Actions (Command Palette feel) — only render header if at least one action matches
+        // Quick Actions
         String[][] actions = {
                 {"hibernate", "Hibernate inactive tabs", state.sleepingCount + " sleeping"},
                 {"night_shade", "Toggle Night Shade", "Dark CSS filter"},
@@ -266,55 +261,6 @@ public final class OmniboxSheetView extends FrameLayout {
                     idx++;
                 }
             }
-        }
-        if (rows == 0) suggestionsBox.removeView(card);
-    }
-
-    private void addFavoritesGrid() {
-        Context ctx = getContext();
-        int cols = 4;
-        LinearLayout row = null;
-        for (int i = 0; i < Math.min(8, state.favorites.size()); i++) {
-            if (i % cols == 0) {
-                row = new LinearLayout(ctx);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                rLp.bottomMargin = ThemePalette.dp(ctx, 10);
-                suggestionsBox.addView(row, rLp);
-            }
-            BrowserState.Page fav = state.favorites.get(i);
-            LinearLayout tile = new LinearLayout(ctx);
-            tile.setOrientation(LinearLayout.VERTICAL);
-            tile.setGravity(Gravity.CENTER_HORIZONTAL);
-            tile.setPadding(ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 10));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(ThemePalette.SHEET_CARD);
-            bg.setCornerRadius(ThemePalette.dpf(ctx, 16));
-            tile.setBackground(bg);
-            tile.setClickable(true);
-            SpringPhysics.attachPressScale(tile, 0.93f);
-            tile.setOnClickListener(v -> submit(fav.url));
-
-            FaviconBadgeView badge = new FaviconBadgeView(ctx);
-            badge.bind(BloodCore.displayHost(fav.url), null);
-            tile.addView(badge, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32)));
-
-            TextView label = new TextView(ctx);
-            label.setText(fav.title);
-            label.setTextColor(ThemePalette.SHEET_TEXT);
-            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            lLp.topMargin = ThemePalette.dp(ctx, 6);
-            tile.addView(label, lLp);
-
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if ((i % cols) < cols - 1) tLp.rightMargin = ThemePalette.dp(ctx, 8);
-            row.addView(tile, tLp);
         }
     }
 
@@ -362,7 +308,7 @@ public final class OmniboxSheetView extends FrameLayout {
         row.setOnClickListener(v -> action.run());
 
         FaviconBadgeView badge = new FaviconBadgeView(ctx);
-        badge.bind(BloodCore.displayHost(subtitle.startsWith("http") ? subtitle : title), null);
+        badge.bind(GLCore.displayHost(subtitle.startsWith("http") ? subtitle : title), null);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 26), ThemePalette.dp(ctx, 26));
         bLp.rightMargin = ThemePalette.dp(ctx, 12);
         row.addView(badge, bLp);
@@ -392,7 +338,7 @@ public final class OmniboxSheetView extends FrameLayout {
         pill.setLetterSpacing(0.06f);
         pill.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3));
         GradientDrawable pBg = new GradientDrawable();
-        pBg.setColor(0xFF242429);
+        pBg.setColor(0xFF222228);
         pBg.setCornerRadius(ThemePalette.dpf(ctx, 8));
         pill.setBackground(pBg);
         row.addView(pill);

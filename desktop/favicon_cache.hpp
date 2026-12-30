@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-// 32x32 max WIC + Direct2D LRU RAM cache (max 48 icons, ~200 KB) + disk cache under <LUMEN_HOME>\favicons\.
+// 32x32 max WIC + Direct2D LRU RAM cache (max 48 icons, ~200 KB) + disk cache under <GL_HOME>\favicons\.
 // CPU PBGRA pixel buffer survives D2DERR_RECREATE_TARGET device resets automatically!
 struct FaviconEntry {
     wstring host;

@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 test "stale web callbacks never replace another tab" (seed: u64, mut t: std.Tape) {
     let s = fresh()
@@ -227,12 +227,25 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     }
     assert s.settings.night_shade_hosts.len() == MAX_NIGHT_SHADE
 
-    // Compact floating URL pill setting (kv + JSON patch).
-    assert s.settings.compact_float_url
-    apply(mut s, 37, 0, "compact_float_url=false")
+    // Compact floating URL pill setting (default false for Full Compact Mode; kv + JSON patch).
     assert !s.settings.compact_float_url
-    apply(mut s, 37, 0, "{\"compact_float_url\":true}")
+    apply(mut s, 37, 0, "compact_float_url=true")
     assert s.settings.compact_float_url
+    apply(mut s, 37, 0, "{\"compact_float_url\":false}")
+    assert !s.settings.compact_float_url
+
+    // Tab layout setting (0 = Left, 1 = Right, 2 = Single-Row; clamped 0..2) and show_favorites_newtab.
+    assert s.settings.tab_layout == 0
+    apply(mut s, 37, 0, "tab_layout=2")
+    assert s.settings.tab_layout == 2
+    apply(mut s, 37, 0, "tab_layout=99")
+    assert s.settings.tab_layout == 2
+    apply(mut s, 37, 0, "{\"tab_layout\":1,\"show_favorites_newtab\":true}")
+    assert s.settings.tab_layout == 1
+    assert s.settings.show_favorites_newtab
+    apply(mut s, 37, 0, "show_favorites_newtab=0")
+    assert !s.settings.show_favorites_newtab
+    assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { tab_layout: 3 } })
 
     // Single-entry history removal (action 49); empty text does NOT clear all.
     remember(mut s, Page { url: "https://one.org", title: "One" })
@@ -242,6 +255,62 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     apply(mut s, 49, 0, "https://one.org")
     assert s.recent.len() == 1
     assert s.recent[0].url == "https://two.org"
+    assert valid(s)
+}
+
+test "delete space action 50 handles active, non-active, split, and last space safely" {
+    let s = fresh()
+    assert s.spaces.len() == 3
+    // Keep Work (index 1) active with a split view.
+    apply(mut s, 3, 1, "")
+    apply(mut s, 10, 0, "a.example")
+    apply(mut s, 10, 0, "b.example")
+    let b_id = active(s)
+    apply(mut s, 35, 0, "")
+    let a_id = s.split_tab
+    assert a_id != 0
+
+    // Delete space BEFORE current (index 0): current shifts 1 -> 0, split preserved.
+    apply(mut s, 50, 0, "")
+    assert s.spaces.len() == 2
+    assert s.current == 0
+    assert s.spaces[0].name == "Work"
+    assert active(s) == b_id
+    assert s.split_tab == a_id
+    assert valid(s)
+
+    // Out-of-range delete is a safe no-op.
+    apply(mut s, 50, 99, "")
+    assert s.spaces.len() == 2
+    assert active(s) == b_id
+
+    // Add a space at end (index 2), switch to it, open tabs + split, then delete it:
+    // split clears and current clamps back to index 1 (Studio).
+    apply(mut s, 7, 0, "")
+    assert s.spaces.len() == 3 && s.current == 2
+    apply(mut s, 10, 0, "c.example")
+    apply(mut s, 10, 0, "d.example")
+    apply(mut s, 35, 0, "")
+    assert s.split_tab != 0
+    apply(mut s, 50, 2, "")
+    assert s.spaces.len() == 2
+    assert s.current == 1
+    assert s.spaces[1].name == "Studio"
+    assert s.split_tab == 0
+    assert valid(s)
+
+    // Delete remaining space 0 (while current=1): shifts current -> 0.
+    apply(mut s, 50, 0, "")
+    assert s.spaces.len() == 1
+    assert s.current == 0
+    assert s.spaces[0].name == "Studio"
+    assert valid(s)
+
+    // Never drops below 1 space!
+    apply(mut s, 50, 0, "")
+    assert s.spaces.len() == 1
+    assert s.current == 0
+    assert s.spaces[0].name == "Studio"
     assert valid(s)
 }
 

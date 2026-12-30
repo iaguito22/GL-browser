@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end Android emulator QA runner for Lumen Mobile.
+"""End-to-end Android emulator QA runner for GL MOBILE.
 
 Features:
 - Checks adb devices; starts AVD `oto10wh` if not running and waits for boot completion
 - Starts qa/test_server.py on 127.0.0.1:18080 if not already listening
 - Sets up `adb reverse tcp:18080 tcp:18080`
-- Installs lumen-mobile/dist/lumen-mobile.apk
+- Installs gl-mobile/dist/GL.apk
 - Measures cold start (`am start -W`) and RAM (`dumpsys meminfo` + WebView processes)
 - Drives real UI interactions via uiautomator dump + adb input
 - Captures milestone PNG screenshots directly into the verifier artifact directory
@@ -28,17 +28,17 @@ from pathlib import Path
 from typing import Any
 
 WORKSPACE_ROOT = Path(r"C:\Users\iago\.t3\scratch\2026-12-30-goal-swarm-ves-el-hilo-4c334c2b")
-PROJECT_DIR = WORKSPACE_ROOT / "lumen-mobile"
+PROJECT_DIR = WORKSPACE_ROOT / "gl-mobile"
 QA_DIR = PROJECT_DIR / "qa"
-DEFAULT_APK = PROJECT_DIR / "dist" / "lumen-mobile.apk"
+DEFAULT_APK = PROJECT_DIR / "dist" / "GL.apk"
 DEFAULT_SDK = Path(r"C:\Users\iago\Documents\Codex\2026-11-02\files-pasted-by-the-user-encargo\work\tools\android-sdk")
 DEFAULT_OUT_DIR = Path(
     r"C:\Users\iago\.t3\userdata\providers\antigravity"
     r"\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32"
     r"\antigravity-acp\brain\2e0bb000-933f-44e0-80ad-44f9597f8333"
 )
-PACKAGE = "dev.lumen.mobile"
-MAIN_ACTIVITY = "dev.lumen.mobile/.MainActivity"
+PACKAGE = "dev.gl.browser"
+MAIN_ACTIVITY = "dev.gl.browser/.MainActivity"
 TEST_PORT = 18080
 BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
 
@@ -102,8 +102,8 @@ class Device:
         return path
 
     def dump_ui(self) -> list[dict[str, Any]]:
-        self.shell("uiautomator", "dump", "/sdcard/lumen_ui.xml", check=False, timeout=30)
-        xml_text = self.shell("cat", "/sdcard/lumen_ui.xml", check=False, timeout=20)
+        self.shell("uiautomator", "dump", "/sdcard/gl_ui.xml", check=False, timeout=30)
+        xml_text = self.shell("cat", "/sdcard/gl_ui.xml", check=False, timeout=20)
         nodes: list[dict[str, Any]] = []
         if "<hierarchy" not in xml_text:
             return nodes
@@ -448,18 +448,18 @@ def run_qa(args: argparse.Namespace) -> int:
         time.sleep(2.0)
 
         # 1. Start / Initial Home screen
-        p1 = dev.screencap(out_dir / "01_lumen_home.png")
+        p1 = dev.screencap(out_dir / "01_gl_home.png")
         screenshots.append((p1, "Initial launch Start Page with Favorites grid"))
 
         # 2. Dark page (Blood-themed fixture + 27 tracker requests)
         navigate_via_omnibox(dev, f"{BASE_URL}/dark")
         time.sleep(1.5)
-        p2 = dev.screencap(out_dir / "02_lumen_dark_page.png")
+        p2 = dev.screencap(out_dir / "02_gl_dark_page.png")
         screenshots.append((p2, "Dark page with dark floating bottom pill"))
 
         # 3. Grouped Dark Menu Sheet + live ad-block counter
         menu_nodes = open_menu_sheet(dev)
-        p3 = dev.screencap(out_dir / "03_lumen_dark_menu.png")
+        p3 = dev.screencap(out_dir / "03_gl_dark_menu.png")
         screenshots.append((p3, "Dark grouped menu sheet with ad-block count"))
 
         menu_texts = [n["text"] for n in menu_nodes if n["text"]]
@@ -498,7 +498,7 @@ def run_qa(args: argparse.Namespace) -> int:
         # 4. Light page (Wikipedia fixture -> adaptive frosted light bottom bar)
         navigate_via_omnibox(dev, f"{BASE_URL}/light")
         time.sleep(1.5)
-        p4 = dev.screencap(out_dir / "04_lumen_light_page.png")
+        p4 = dev.screencap(out_dir / "04_gl_light_page.png")
         screenshots.append((p4, "Light Wikipedia page with adaptive frosted bar"))
 
         # 5. Scroll page (floating bar hide/show check)
@@ -506,7 +506,7 @@ def run_qa(args: argparse.Namespace) -> int:
         time.sleep(1.0)
         dev.swipe(dev.width // 2, int(dev.height * 0.72), dev.width // 2, int(dev.height * 0.20), 400)
         time.sleep(0.8)
-        p5 = dev.screencap(out_dir / "05_lumen_scroll_hidden.png")
+        p5 = dev.screencap(out_dir / "05_gl_scroll_hidden.png")
         screenshots.append((p5, "Scrolled page verifying floating bar auto-hide"))
         # Scroll up slightly to bring floating bar back
         dev.swipe(dev.width // 2, int(dev.height * 0.30), dev.width // 2, int(dev.height * 0.70), 350)
@@ -514,7 +514,7 @@ def run_qa(args: argparse.Namespace) -> int:
 
         # 6. Tab Switcher Deck + Spaces + Hibernation badge
         deck_nodes = open_tab_switcher(dev)
-        p6 = dev.screencap(out_dir / "06_lumen_tab_switcher.png")
+        p6 = dev.screencap(out_dir / "06_gl_tab_switcher.png")
         screenshots.append((p6, "Tab Switcher Deck with Spaces and hibernation"))
         deck_texts = [n["text"] for n in deck_nodes if n["text"]]
         report["checks"]["tab_switcher_texts"] = deck_texts[:30]
@@ -530,7 +530,7 @@ def run_qa(args: argparse.Namespace) -> int:
         pill_y = dev.height - int(dev.height * 0.048)
         dev.tap(dev.width // 2, pill_y)
         time.sleep(0.7)
-        p7 = dev.screencap(out_dir / "07_lumen_omnibox.png")
+        p7 = dev.screencap(out_dir / "07_gl_omnibox.png")
         screenshots.append((p7, "Omnibox command sheet with live suggestions"))
         dev.key("KEYCODE_BACK")
         time.sleep(0.4)
@@ -576,7 +576,7 @@ def run_qa(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify Lumen Mobile APK on Android emulator")
+    parser = argparse.ArgumentParser(description="Verify GL MOBILE APK on Android emulator")
     parser.add_argument("--apk", default=str(DEFAULT_APK))
     parser.add_argument("--avd", default="oto10wh")
     parser.add_argument("--gpu", default="swiftshader_indirect")

@@ -100,6 +100,19 @@ static void drawFrostedSurface(ID2D1DeviceContext *ctx, RectF r, float rad, int 
     box(ctx, r, rad, 0, edgeCol);
     topSheen(ctx, r, rad, sheenCol);
 }
+static void drawOverlayScrollbar(ID2D1DeviceContext *ctx, float xRight, float top, float bottom,
+                                 float off, float lim, float alpha, float thumbW = 2.5f,
+                                 bool hovered = false) {
+    if (lim <= 0.f || alpha <= 0.01f || bottom <= top + 16.f)
+        return;
+    float track = bottom - top;
+    float len = std::max(24.f, track * track / (lim + track));
+    float y = top + (track - len) * std::clamp(off / lim, 0.f, 1.f);
+    float w = std::clamp(thumbW, 2.f, 6.f);
+    DWORD col = scaleAlpha(hovered ? 0x9cffffff : 0x5cffffff, alpha);
+    box(ctx, {xRight - w - 3.f, y, w, len}, w * 0.5f, col);
+}
+
 static void dot(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color) {
     if (!(color & 0xff000000) || !gpu.solid)
         return;
@@ -303,15 +316,14 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
         box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
         label(ctx, L"W", {-11.f, -11.f, 22.f, 23.f}, 15.f, 0xff1e1d24, false, true, 2);
     } else {
-        // Minimal monochrome vector globe fallback (zero orange box / IP digit clutter!).
+        // Ultra-clean borderless thin line-art globe fallback (zero square box, zero border!).
         bool isLocalOrIp = h.empty() || h == L"localhost" || std::iswdigit(h[0]);
-        DWORD strokeCol = isLocalOrIp ? 0xffcfcdd8 : 0xffdfdde8;
-        box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 6.f, 0x16ffffff, 0x22ffffff);
-        ring(ctx, 0.f, 0.f, 7.2f, strokeCol, 1.25f);
+        DWORD strokeCol = isLocalOrIp ? 0xc8cfcdd8 : 0xd8dfdde8;
+        ring(ctx, 0.f, 0.f, 7.6f, strokeCol, 1.15f);
         gpu.solid->SetColor(colorFromARGB(strokeCol));
-        ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 0.f), 3.1f, 7.2f), gpu.solid.Get(), 1.05f);
-        line(ctx, -6.9f, -2.f, 6.9f, -2.f, scaleAlpha(strokeCol, 0.85f), 0.95f);
-        line(ctx, -6.9f, 2.f, 6.9f, 2.f, scaleAlpha(strokeCol, 0.85f), 0.95f);
+        ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 0.f), 3.1f, 7.6f), gpu.solid.Get(), 0.95f);
+        line(ctx, -7.2f, -2.2f, 7.2f, -2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
+        line(ctx, -7.2f, 2.2f, 7.2f, 2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
     }
     ctx->SetTransform(saved);
 }

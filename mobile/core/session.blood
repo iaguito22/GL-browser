@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 pub const MAX_SPACES: u64 = 9
 pub const MAX_FAVORITES: u64 = 8

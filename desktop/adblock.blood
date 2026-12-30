@@ -6,7 +6,7 @@
 //   - Tiered Standard (199 domains) + Aggressive (+182 domains & 19 path tokens)
 //     = 381 curated real ad/tracker/analytics/telemetry/replay/fingerprinting domains.
 //   - Zero heap allocations and zero buffer copies on hot checks.
-namespace lumen
+namespace gl
 
 pub const ADBLOCK_LEVEL_OFF: u64 = 0
 pub const ADBLOCK_LEVEL_STANDARD: u64 = 1

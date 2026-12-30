@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 pub const ERR_INVALID_HANDLE: i32 = -1
 pub const ERR_BAD_INPUT: i32 = -2
@@ -47,13 +47,13 @@ priv fn pool_status_json(expired: bool, owner: u64, hibernated_count: u64) -> st
     w.finish()
 }
 
-@export("lm_create")
-pub fn lm_create() -> u64 {
+@export("gl_create")
+pub fn gl_create() -> u64 {
     box_state(CoreState { session: fresh() })
 }
 
-@export("lm_load_json")
-pub fn lm_load_json(json: [u8]) -> u64 {
+@export("gl_load_json")
+pub fn gl_load_json(json: [u8]) -> u64 {
     let text = decode_utf8(json) ?? ""
     let s = if text.is_empty() { fresh() } else { deserialize(text) }
     let owner = active(s)
@@ -61,14 +61,14 @@ pub fn lm_load_json(json: [u8]) -> u64 {
     box_state(CoreState { session: move s, lease: lease })
 }
 
-@export("lm_destroy")
-pub fn lm_destroy(handle: u64) -> i32 {
+@export("gl_destroy")
+pub fn gl_destroy(handle: u64) -> i32 {
     if handle == 0 { return ERR_INVALID_HANDLE }
     if std.hot.try_box_drop<CoreState>(handle) { 0 } else { ERR_INVALID_HANDLE }
 }
 
-@export("lm_save_json")
-pub fn lm_save_json(handle: u64, mut out: [u8]) -> i32 {
+@export("gl_save_json")
+pub fn gl_save_json(handle: u64, mut out: [u8]) -> i32 {
     if handle == 0 { return ERR_INVALID_HANDLE }
     let .Some(json) = std.hot.try_with_box<CoreState, str>(handle, |st| serialize(st.session)) else {
         return ERR_INVALID_HANDLE
@@ -76,22 +76,22 @@ pub fn lm_save_json(handle: u64, mut out: [u8]) -> i32 {
     write_bytes(json, mut out)
 }
 
-@export("lm_resolve_url")
-pub fn lm_resolve_url(input: [u8], mut out: [u8]) -> i32 {
+@export("gl_resolve_url")
+pub fn gl_resolve_url(input: [u8], mut out: [u8]) -> i32 {
     let text = decode_utf8(input) ?? return ERR_BAD_INPUT
     let resolved = resolve(text)
     write_bytes(resolved, mut out)
 }
 
-@export("lm_display_host")
-pub fn lm_display_host(url: [u8], mut out: [u8]) -> i32 {
+@export("gl_display_host")
+pub fn gl_display_host(url: [u8], mut out: [u8]) -> i32 {
     let text = decode_utf8(url) ?? return ERR_BAD_INPUT
     let host = display_host(text)
     write_bytes(host, mut out)
 }
 
-@export("lm_favicon_badge")
-pub fn lm_favicon_badge(url: [u8], mut out_argb: u32, mut out_ch: u32) -> i32 {
+@export("gl_favicon_badge")
+pub fn gl_favicon_badge(url: [u8], mut out_argb: u32, mut out_ch: u32) -> i32 {
     let text = decode_utf8(url) ?? return ERR_BAD_INPUT
     let b = favicon_badge(text)
     out_argb = b.argb
@@ -99,8 +99,8 @@ pub fn lm_favicon_badge(url: [u8], mut out_argb: u32, mut out_ch: u32) -> i32 {
     0
 }
 
-@export("lm_should_block")
-pub fn lm_should_block(handle: u64, url: [u8], main_frame: i32) -> i32 {
+@export("gl_should_block")
+pub fn gl_should_block(handle: u64, url: [u8], main_frame: i32) -> i32 {
     let text = decode_utf8(url) ?? return 0
     if main_frame != 0 { return 0 }
     if handle == 0 {
@@ -114,8 +114,8 @@ pub fn lm_should_block(handle: u64, url: [u8], main_frame: i32) -> i32 {
     if blocked { 1 } else { 0 }
 }
 
-@export("lm_blocked_count")
-pub fn lm_blocked_count(handle: u64) -> i32 {
+@export("gl_blocked_count")
+pub fn gl_blocked_count(handle: u64) -> i32 {
     if handle == 0 { return ERR_INVALID_HANDLE }
     let .Some(count) = std.hot.try_with_box<CoreState, u64>(handle, |st| st.session.blocked_total) else {
         return ERR_INVALID_HANDLE
@@ -123,13 +123,13 @@ pub fn lm_blocked_count(handle: u64) -> i32 {
     std.num.min(count, std.i32.MAX.to_u64()).to_i32()
 }
 
-@export("lm_cosmetic_css")
-pub fn lm_cosmetic_css(mut out: [u8]) -> i32 {
+@export("gl_cosmetic_css")
+pub fn gl_cosmetic_css(mut out: [u8]) -> i32 {
     write_bytes(cosmetic_css(), mut out)
 }
 
-@export("lm_dispatch")
-pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]) -> i32 {
+@export("gl_dispatch")
+pub fn gl_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]) -> i32 {
     if handle == 0 { return ERR_INVALID_HANDLE }
     let text = decode_utf8(arg) ?? return ERR_BAD_INPUT
     let .Some(result) = std.hot.try_with_box_mut<CoreState, str>(handle, |mut st| {
@@ -173,8 +173,8 @@ pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]
     write_bytes(result, mut out)
 }
 
-@export("lm_spring_step")
-pub fn lm_spring_step(
+@export("gl_spring_step")
+pub fn gl_spring_step(
     pos: f64,
     target: f64,
     vel: f64,

@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -6,7 +6,6 @@ import android.app.DownloadManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.Environment;
 import android.print.PrintAttributes;
@@ -29,9 +28,9 @@ import java.io.ByteArrayInputStream;
 /**
  * Single-WebView Pool Engine for extreme minimal RAM usage:
  * - Always reuses EXACTLY 1 live WebView instance across all tabs & Spaces
- * - Real ad & tracker interception backed by BloodCore.shouldBlock(...)
- * - Automatic theme-color & body luminance detection for dark/light frosted floating bar
- * - Night Shade CSS filter (preserves images/videos!), Reader Mode extractor, Desktop UA, zoom
+ * - Real ad & tracker interception backed by GLCore.shouldBlock(...)
+ * - True seamless status bar RGB sampling (meta theme-color -> elementFromPoint top-edge walk -> body -> html)
+ * - Night Shade CSS filter (preserves images/videos), Reader Mode extractor, Desktop UA, zoom
  * - Scroll tracking & exact scrollY restoration across tab switch & hibernation
  * - Low-RAM RGB_565 (~240x420) thumbnail capture for Tab Switcher & stacked mini cards
  */
@@ -39,7 +38,7 @@ public final class WebEngine {
     public interface Callbacks {
         void onPageChanged(String url, String title);
         void onProgressChanged(int progress);
-        void onThemeDetected(boolean isLight);
+        void onThemeDetected(int bgColorRgb, boolean isLight);
         void onScrollDelta(int scrollY, int dy);
         void onBlockedRequest(int totalBlocked);
         void onFavicon(String host, Bitmap icon);
@@ -75,7 +74,7 @@ public final class WebEngine {
         this.callbacks = callbacks;
 
         webView = new WebView(activity);
-        webView.setBackgroundColor(0xFF09090B);
+        webView.setBackgroundColor(ThemePalette.DARK_BG);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
@@ -113,8 +112,8 @@ public final class WebEngine {
         });
 
         webView.setDownloadListener(this::handleDownload);
-        webView.setWebViewClient(new LumenClient());
-        webView.setWebChromeClient(new LumenChrome());
+        webView.setWebViewClient(new GLClient());
+        webView.setWebChromeClient(new GLChrome());
     }
 
     public WebView getView() {
@@ -173,7 +172,7 @@ public final class WebEngine {
     }
 
     public void loadUrl(String url) {
-        String resolved = BloodCore.resolveUrl(url);
+        String resolved = GLCore.resolveUrl(url);
         BrowserState.Tab tab = state.activeTab();
         tab.url = resolved;
         tab.hibernated = false;
@@ -196,12 +195,22 @@ public final class WebEngine {
     public void loadStartPage() {
         currentUrl = BrowserState.START_URL;
         currentTitle = "New Tab";
-        webView.setBackgroundColor(0xFF09090B);
+        BrowserState.Tab tab = state.activeTab();
+        tab.pageBgColor = ThemePalette.DARK_BG;
+        tab.pageIsLight = false;
+        webView.setBackgroundColor(ThemePalette.DARK_BG);
         String html = StartPageHtml.render(state);
         webView.loadDataWithBaseURL(BrowserState.START_URL, html, "text/html", "UTF-8", BrowserState.START_URL);
         if (callbacks != null) {
-            callbacks.onThemeDetected(false);
+            callbacks.onThemeDetected(ThemePalette.DARK_BG, false);
             callbacks.onPageChanged(currentUrl, currentTitle);
+        }
+    }
+
+    public void refreshStartPageIfVisible() {
+        if (BrowserState.START_URL.equals(currentUrl)) {
+            String html = StartPageHtml.render(state);
+            webView.loadDataWithBaseURL(BrowserState.START_URL, html, "text/html", "UTF-8", BrowserState.START_URL);
         }
     }
 
@@ -265,7 +274,9 @@ public final class WebEngine {
                 + "window.scrollTo(0,0);"
                 + "})();";
         webView.evaluateJavascript(js, null);
-        if (callbacks != null) callbacks.onThemeDetected(false);
+        state.activeTab().pageBgColor = 0xFF111114;
+        state.activeTab().pageIsLight = false;
+        if (callbacks != null) callbacks.onThemeDetected(0xFF111114, false);
     }
 
     public void translateCurrentPage() {
@@ -293,7 +304,7 @@ public final class WebEngine {
     public void printPage() {
         PrintManager pm = (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
         if (pm == null) return;
-        String jobName = "Lumen - " + (currentTitle.isEmpty() ? BloodCore.displayHost(currentUrl) : currentTitle);
+        String jobName = "GL - " + (currentTitle.isEmpty() ? GLCore.displayHost(currentUrl) : currentTitle);
         PrintDocumentAdapter adapter = webView.createPrintDocumentAdapter(jobName);
         pm.print(jobName, adapter, new PrintAttributes.Builder().build());
     }
@@ -305,10 +316,6 @@ public final class WebEngine {
         CookieManager.getInstance().flush();
     }
 
-    /**
-     * Captures a compact RGB_565 thumbnail (~240x420) for the active tab.
-     * Uses minimal memory (~200 KB per thumbnail vs ~10 MB ARGB_8888 full screen!).
-     */
     public Bitmap captureThumbnail() {
         int vw = webView.getWidth();
         int vh = webView.getHeight();
@@ -373,7 +380,7 @@ public final class WebEngine {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mimeType);
             req.setTitle(filename);
-            req.setDescription("Downloading with Lumen");
+            req.setDescription("Downloading with GL");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
             DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
@@ -386,55 +393,91 @@ public final class WebEngine {
         }
     }
 
+    /**
+     * Samples the true top-edge background RGB of the webpage:
+     *   1. <meta name="theme-color"> if present & valid
+     *   2. document.elementFromPoint(innerWidth / 2, 2) walking up parentElement until opaque (alpha > 0.85)
+     *   3. getComputedStyle(document.body).backgroundColor
+     *   4. getComputedStyle(document.documentElement).backgroundColor
+     */
     private void probePageTheme() {
         if (BrowserState.START_URL.equals(currentUrl)) {
-            if (callbacks != null) callbacks.onThemeDetected(false);
+            state.activeTab().pageBgColor = ThemePalette.DARK_BG;
+            state.activeTab().pageIsLight = false;
+            if (callbacks != null) callbacks.onThemeDetected(ThemePalette.DARK_BG, false);
             return;
         }
         String js = "(function(){"
+                + "function isOpaque(c){"
+                + "if(!c||c==='transparent'||c==='rgba(0, 0, 0, 0)')return false;"
+                + "var m=c.match(/rgba?\\(([^)]+)\\)/);"
+                + "if(!m)return true;"
+                + "var p=m[1].split(/[\\s,\\/]+/).filter(Boolean);"
+                + "if(p.length>=4){var a=parseFloat(p[3]);if(p[3].indexOf('%')>=0)a/=100;return a>0.85;}"
+                + "return true;"
+                + "}"
                 + "var m=document.querySelector('meta[name=\"theme-color\"]');"
-                + "var tc=m?m.getAttribute('content'):'';"
-                + "var bg=getComputedStyle(document.body).backgroundColor||'';"
-                + "var hbg=getComputedStyle(document.documentElement).backgroundColor||'';"
-                + "return tc+'|'+bg+'|'+hbg;"
+                + "var tc=m?(m.getAttribute('content')||'').trim():'';"
+                + "var sampled='';"
+                + "try{"
+                + "var el=document.elementFromPoint(Math.max(1,Math.floor(window.innerWidth/2)),2);"
+                + "while(el){var bg=getComputedStyle(el).backgroundColor;if(isOpaque(bg)){sampled=bg;break;}el=el.parentElement;}"
+                + "}catch(e){}"
+                + "var bbg=document.body?getComputedStyle(document.body).backgroundColor||'':'';"
+                + "var hbg=document.documentElement?getComputedStyle(document.documentElement).backgroundColor||'':'';"
+                + "return tc+'|'+sampled+'|'+bbg+'|'+hbg;"
                 + "})();";
         webView.evaluateJavascript(js, value -> {
             if (value == null || value.equals("null")) return;
-            String clean = value.replace("\"", "");
+            String clean = value;
+            if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
+                clean = clean.substring(1, clean.length() - 1);
+            }
+            clean = clean.replace("\\\"", "\"");
             String[] parts = clean.split("\\|", -1);
-            int fallback = 0xFFFFFFFF;
-            int chosen = fallback;
-            // Prefer body/html background if opaque, else theme-color
-            if (parts.length >= 2) {
-                int bodyCol = ThemePalette.parseCssColor(parts[1], -1);
-                if (bodyCol != -1) chosen = bodyCol;
-                else if (parts.length >= 3) {
-                    int htmlCol = ThemePalette.parseCssColor(parts[2], -1);
-                    if (htmlCol != -1) chosen = htmlCol;
-                }
-            }
+
+            int chosen = -1;
+            // 1. Check <meta name="theme-color"> if present & valid
             if (parts.length >= 1 && !parts[0].isEmpty()) {
-                int tc = ThemePalette.parseCssColor(parts[0], -1);
-                if (tc != -1) chosen = tc;
+                chosen = ThemePalette.parseOpaqueColor(parts[0], 0.85f, -1);
             }
-            boolean isLight = ThemePalette.luminance(chosen) > 0.45;
-            if (state.activeTab().nightShade || state.nightShadeGlobal) isLight = false;
+            // 2. Otherwise sampled top-edge elementFromPoint parent walk (alpha > 0.85)
+            if (chosen == -1 && parts.length >= 2 && !parts[1].isEmpty()) {
+                chosen = ThemePalette.parseOpaqueColor(parts[1], 0.85f, -1);
+            }
+            // 3. Fallback to document.body backgroundColor
+            if (chosen == -1 && parts.length >= 3 && !parts[2].isEmpty()) {
+                chosen = ThemePalette.parseOpaqueColor(parts[2], 0.85f, -1);
+            }
+            // 4. Fallback to document.documentElement backgroundColor
+            if (chosen == -1 && parts.length >= 4 && !parts[3].isEmpty()) {
+                chosen = ThemePalette.parseOpaqueColor(parts[3], 0.85f, -1);
+            }
+            // Default to crisp white for web pages without explicit background
+            if (chosen == -1) {
+                chosen = 0xFFFFFFFF;
+            }
+            if (state.activeTab().nightShade || state.nightShadeGlobal) {
+                chosen = 0xFF0D0D10;
+            }
+            boolean isLight = ThemePalette.isLightColor(chosen);
+            state.activeTab().pageBgColor = chosen;
             state.activeTab().pageIsLight = isLight;
-            webView.setBackgroundColor(isLight ? Color.WHITE : 0xFF09090B);
-            if (callbacks != null) callbacks.onThemeDetected(isLight);
+            webView.setBackgroundColor(chosen);
+            if (callbacks != null) callbacks.onThemeDetected(chosen, isLight);
         });
     }
 
     private void injectCosmeticIfAllowed() {
         if (!state.blocking || state.adblockLevel <= 0 || BrowserState.START_URL.equals(currentUrl)) return;
-        String css = BloodCore.cosmeticCss();
+        String css = GLCore.cosmeticCss();
         int brace = css.indexOf('{');
         if (brace <= 0) return;
         String selectors = css.substring(0, brace).replace("\\", "\\\\").replace("'", "\\'");
         String escaped = css.replace("\\", "\\\\").replace("'", "\\'");
-        String js = "(function(){if(document.getElementById('__lumen_cosmetic'))return;"
+        String js = "(function(){if(document.getElementById('__gl_cosmetic'))return;"
                 + "if(!document.querySelector('" + selectors + "'))return;"
-                + "var s=document.createElement('style');s.id='__lumen_cosmetic';"
+                + "var s=document.createElement('style');s.id='__gl_cosmetic';"
                 + "s.textContent='" + escaped + "';document.head.appendChild(s);})();";
         webView.evaluateJavascript(js, null);
     }
@@ -442,25 +485,25 @@ public final class WebEngine {
     private void injectNightShade(boolean enable) {
         if (BrowserState.START_URL.equals(currentUrl)) return;
         String js = enable
-                ? "(function(){var s=document.getElementById('__lumen_night');"
-                  + "if(!s){s=document.createElement('style');s.id='__lumen_night';"
+                ? "(function(){var s=document.getElementById('__gl_night');"
+                  + "if(!s){s=document.createElement('style');s.id='__gl_night';"
                   + "s.textContent='html{filter:invert(0.92) hue-rotate(180deg)!important;background:#0d0d10!important;}"
                   + "img,video,picture,canvas,svg{filter:invert(1) hue-rotate(180deg)!important;}';"
                   + "document.head.appendChild(s);}})();"
-                : "(function(){var s=document.getElementById('__lumen_night');if(s)s.remove();})();";
+                : "(function(){var s=document.getElementById('__gl_night');if(s)s.remove();})();";
         webView.evaluateJavascript(js, null);
         probePageTheme();
     }
 
-    private final class LumenClient extends WebViewClient {
+    private final class GLClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             String url = request.getUrl().toString();
-            if ("lumen://omnibox".equals(url)) {
+            if ("gl://omnibox".equals(url)) {
                 if (callbacks != null) callbacks.onOpenOmnibox();
                 return true;
             }
-            if ("lumen://home".equals(url)) {
+            if ("gl://home".equals(url)) {
                 loadStartPage();
                 return true;
             }
@@ -474,13 +517,13 @@ public final class WebEngine {
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             if (!state.blocking) return null;
             String url = request.getUrl().toString();
-            if (url.startsWith("data:") || url.startsWith("about:") || url.startsWith("lumen://")) {
+            if (url.startsWith("data:") || url.startsWith("about:") || url.startsWith("gl://")) {
                 return null;
             }
             boolean isMain = request.isForMainFrame();
-            if (BloodCore.shouldBlock(url, isMain)) {
+            if (GLCore.shouldBlock(url, isMain)) {
                 state.blockedTotal++;
-                int total = Math.max(state.blockedTotal, BloodCore.nativeBlockedCountOr(state.blockedTotal));
+                int total = Math.max(state.blockedTotal, GLCore.nativeBlockedCountOr(state.blockedTotal));
                 state.blockedTotal = total;
                 activity.runOnUiThread(() -> {
                     if (callbacks != null) callbacks.onBlockedRequest(total);
@@ -550,7 +593,7 @@ public final class WebEngine {
         }
     }
 
-    private final class LumenChrome extends WebChromeClient {
+    private final class GLChrome extends WebChromeClient {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             if (callbacks != null) callbacks.onProgressChanged(newProgress);
@@ -568,7 +611,7 @@ public final class WebEngine {
         @Override
         public void onReceivedIcon(WebView view, Bitmap icon) {
             if (icon == null) return;
-            String host = BloodCore.displayHost(currentUrl);
+            String host = GLCore.displayHost(currentUrl);
             state.putCachedFavicon(host, icon);
             state.activeTab().favicon = icon;
             if (callbacks != null) callbacks.onFavicon(host, icon);

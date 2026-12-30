@@ -1,6 +1,6 @@
 /* Generated from mobile/core/adblock.blood — exact parity with Desktop v0.0.4 (381 domains + 19 path tokens). */
-#ifndef LUMEN_ADBLOCK_TABLES_H
-#define LUMEN_ADBLOCK_TABLES_H
+#ifndef GL_ADBLOCK_TABLES_H
+#define GL_ADBLOCK_TABLES_H
 
 #include <stdint.h>
 
@@ -417,4 +417,4 @@ static const char *const ADBLOCK_PATH_TOKENS[19] = {
     "/prebid", "/popunder", "/syndication.js",
 };
 
-#endif /* LUMEN_ADBLOCK_TABLES_H */
+#endif /* GL_ADBLOCK_TABLES_H */

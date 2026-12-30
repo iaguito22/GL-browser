@@ -743,7 +743,7 @@ def main():
 //   - Tiered Standard ({len(std_domains)} domains) + Aggressive (+{len(agg_domains)} domains & {len(PATH_TOKENS)} path tokens)
 //     = {len(all_domains)} curated real ad/tracker/analytics/telemetry/replay/fingerprinting domains.
 //   - Zero heap allocations and zero buffer copies on hot checks.
-namespace lumen
+namespace gl
 
 pub const ADBLOCK_LEVEL_OFF: u64 = 0
 pub const ADBLOCK_LEVEL_STANDARD: u64 = 1

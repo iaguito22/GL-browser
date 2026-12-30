@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -24,12 +24,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Full-screen dark frosted Tab Switcher Deck with Arc/Lumen features:
- * - Minimal RAM status chip (`1 active · 3 sleeping · 27 blocked`) + `Hibernate` button
- * - Horizontal Spaces pills (`Personal`, `Work`, `Studio`, `+`) with smooth switch
+ * Full-screen borderless dark Tab Switcher Deck:
+ * - Minimal RAM status chip + Hibernate pill
+ * - Space pills with crisp Desktop-aligned vector icons (NO colored dots, NO heavy double borders!)
  * - Compact Pinned Tabs strip
- * - 2-column Today Tabs grid with low-RAM RGB_565 thumbnails, hibernated moon badge,
- *   active highlight ring, and swipe-to-close with spring physics
+ * - 2-column Today Tabs grid with low-RAM RGB_565 thumbnails, sleep badge, and spring swipe-to-close
  * - Floating bottom bar with `Done` pill and `+` new tab circle
  */
 public final class TabSwitcherView extends FrameLayout {
@@ -65,14 +64,14 @@ public final class TabSwitcherView extends FrameLayout {
         setVisibility(GONE);
 
         scrim = new View(ctx);
-        scrim.setBackgroundColor(0xF208080B);
+        scrim.setBackgroundColor(0xF508080B);
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         contentRoot = new LinearLayout(ctx);
         contentRoot.setOrientation(LinearLayout.VERTICAL);
         addView(contentRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // Top RAM status chip + Hibernate pill
+        // Top RAM status chip + Hibernate pill (borderless soft surfaces)
         LinearLayout topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -81,7 +80,7 @@ public final class TabSwitcherView extends FrameLayout {
         LinearLayout chip = new LinearLayout(ctx);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setBackground(makeRounded(ctx, 0xFF17171B, 18, 0x1AFFFFFF));
+        chip.setBackground(makeRounded(ctx, 0xFF151519, 18));
         chip.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7));
 
         View dot = new View(ctx);
@@ -89,7 +88,7 @@ public final class TabSwitcherView extends FrameLayout {
         dotBg.setShape(GradientDrawable.OVAL);
         dotBg.setColor(ThemePalette.SHEET_TOGGLE_GREEN);
         dot.setBackground(dotBg);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 7));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 6.5f), ThemePalette.dp(ctx, 6.5f));
         dLp.rightMargin = ThemePalette.dp(ctx, 8);
         chip.addView(dot, dLp);
 
@@ -105,7 +104,7 @@ public final class TabSwitcherView extends FrameLayout {
         hibernateBtn.setText("Hibernate");
         hibernateBtn.setTextColor(ThemePalette.SHEET_TEXT);
         hibernateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        hibernateBtn.setBackground(makeRounded(ctx, 0xFF232329, 18, 0x1EFFFFFF));
+        hibernateBtn.setBackground(makeRounded(ctx, 0xFF1F1F25, 18));
         hibernateBtn.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 7));
         hibernateBtn.setClickable(true);
         SpringPhysics.attachPressScale(hibernateBtn, 0.92f);
@@ -119,16 +118,16 @@ public final class TabSwitcherView extends FrameLayout {
         topBar.addView(hibernateBtn, hLp);
         contentRoot.addView(topBar);
 
-        // Spaces horizontal pills
+        // Spaces horizontal pills (vector icons, borderless)
         HorizontalScrollView spacesScroll = new HorizontalScrollView(ctx);
         spacesScroll.setHorizontalScrollBarEnabled(false);
         spacesRow = new LinearLayout(ctx);
         spacesRow.setOrientation(LinearLayout.HORIZONTAL);
-        spacesRow.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 10));
+        spacesRow.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12));
         spacesScroll.addView(spacesRow);
         contentRoot.addView(spacesScroll);
 
-        // Scrollable deck body (Pinned strip + 2-column Today grid)
+        // Scrollable deck body
         ScrollView bodyScroll = new ScrollView(ctx);
         bodyScroll.setVerticalScrollBarEnabled(false);
         bodyScroll.setOverScrollMode(OVER_SCROLL_NEVER);
@@ -143,8 +142,7 @@ public final class TabSwitcherView extends FrameLayout {
         // Pinned tabs compact strip
         pinnedStripWrap = new LinearLayout(ctx);
         pinnedStripWrap.setOrientation(LinearLayout.VERTICAL);
-        TextView pinnedLbl = makeLabel(ctx, "PINNED");
-        pinnedStripWrap.addView(pinnedLbl);
+        pinnedStripWrap.addView(makeLabel(ctx, "PINNED"));
         HorizontalScrollView pinnedScroll = new HorizontalScrollView(ctx);
         pinnedScroll.setHorizontalScrollBarEnabled(false);
         pinnedStrip = new LinearLayout(ctx);
@@ -160,16 +158,14 @@ public final class TabSwitcherView extends FrameLayout {
         cardsGrid.setOrientation(LinearLayout.VERTICAL);
         body.addView(cardsGrid);
 
-        // Floating bottom bar: [48dp balance spacer]   [Done]   [+]
+        // Floating bottom bar
         bottomBar = new LinearLayout(ctx);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 14));
 
-        View leftBalance = new View(ctx);
-        bottomBar.addView(leftBalance, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 48), 1));
-        View spacer = new View(ctx);
-        bottomBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        bottomBar.addView(new View(ctx), new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 48), 1));
+        bottomBar.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
 
         TextView donePill = new TextView(ctx);
         donePill.setText("Done");
@@ -177,7 +173,7 @@ public final class TabSwitcherView extends FrameLayout {
         donePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         donePill.setTypeface(null, android.graphics.Typeface.BOLD);
         donePill.setGravity(Gravity.CENTER);
-        donePill.setBackground(makeRounded(ctx, 0xFFF2F2F7, 24, 0x00000000));
+        donePill.setBackground(makeRounded(ctx, 0xFFF2F2F7, 24));
         donePill.setPadding(ThemePalette.dp(ctx, 28), 0, ThemePalette.dp(ctx, 28), 0);
         donePill.setClickable(true);
         SpringPhysics.attachPressScale(donePill, 0.92f);
@@ -188,14 +184,12 @@ public final class TabSwitcherView extends FrameLayout {
         bottomBar.addView(donePill, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, ThemePalette.dp(ctx, 48)));
 
-        View spacer2 = new View(ctx);
-        bottomBar.addView(spacer2, new LinearLayout.LayoutParams(0, 1, 1f));
+        bottomBar.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
 
         FrameLayout plusCircle = new FrameLayout(ctx);
         GradientDrawable pBg = new GradientDrawable();
         pBg.setShape(GradientDrawable.OVAL);
-        pBg.setColor(0xFF1F1F24);
-        pBg.setStroke(Math.max(1, ThemePalette.dp(ctx, 1)), 0x22FFFFFF);
+        pBg.setColor(0xFF1F1F25);
         plusCircle.setBackground(pBg);
         plusCircle.setClickable(true);
         Icons.IconView plusIcon = new Icons.IconView(ctx, Icons.Kind.PLUS, 0xFFF2F2F7, 1.7f);
@@ -210,14 +204,14 @@ public final class TabSwitcherView extends FrameLayout {
         addView(bottomBar, bLp);
         bottomBar.addView(plusCircle, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 48), ThemePalette.dp(ctx, 48)));
 
-        deckSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 31f);
+        deckSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 34f);
         deckSpring.setUpdateListener(p -> {
             scrim.setAlpha(Math.max(0f, Math.min(1f, p)));
             contentRoot.setAlpha(Math.max(0f, Math.min(1f, p * 1.15f)));
-            float sc = 0.90f + 0.10f * p;
+            float sc = 0.93f + 0.07f * p;
             contentRoot.setScaleX(sc);
             contentRoot.setScaleY(sc);
-            bottomBar.setTranslationY((1f - p) * ThemePalette.dpf(ctx, 42));
+            bottomBar.setTranslationY((1f - p) * ThemePalette.dpf(ctx, 36));
             bottomBar.setAlpha(Math.max(0f, Math.min(1f, p)));
         });
         deckSpring.setEndListener(() -> {
@@ -267,7 +261,7 @@ public final class TabSwitcherView extends FrameLayout {
         state.recomputeSleeping();
         statusChipText.setText("1 active · " + state.sleepingCount + " sleeping · " + state.blockedTotal + " blocked");
 
-        // Spaces pills
+        // Spaces pills with crisp vector icons (NO colored circles, NO double borders)
         spacesRow.removeAllViews();
         for (int i = 0; i < state.spaces.size(); i++) {
             BrowserState.Space sp = state.spaces.get(i);
@@ -276,8 +270,8 @@ public final class TabSwitcherView extends FrameLayout {
             LinearLayout pill = new LinearLayout(ctx);
             pill.setOrientation(LinearLayout.HORIZONTAL);
             pill.setGravity(Gravity.CENTER_VERTICAL);
-            pill.setBackground(makeRounded(ctx, active ? 0xFFF2F2F7 : 0xFF1A1A1F, 18, active ? 0 : 0x1AFFFFFF));
-            pill.setPadding(ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 7));
+            pill.setBackground(makeRounded(ctx, active ? 0xFFF2F2F7 : 0xFF17171C, 18));
+            pill.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 7));
             pill.setClickable(true);
             SpringPhysics.attachPressScale(pill, 0.93f);
             pill.setOnClickListener(v -> {
@@ -285,21 +279,28 @@ public final class TabSwitcherView extends FrameLayout {
                 rebuild();
             });
 
-            View dot = new View(ctx);
-            GradientDrawable dbg = new GradientDrawable();
-            dbg.setShape(GradientDrawable.OVAL);
-            dbg.setColor(sp.accent);
-            dot.setBackground(dbg);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 8));
-            dLp.rightMargin = ThemePalette.dp(ctx, 7);
-            pill.addView(dot, dLp);
+            int iconColor = active ? 0xFF0E0E12 : 0xFFB0B0BA;
+            Icons.IconView spaceIcon = new Icons.IconView(ctx, Icons.spaceIconKind(sp.icon), iconColor, 1.55f);
+            int iconSz = ThemePalette.dp(ctx, 15);
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(iconSz, iconSz);
+            iLp.rightMargin = ThemePalette.dp(ctx, 6);
+            pill.addView(spaceIcon, iLp);
 
             TextView name = new TextView(ctx);
-            name.setText(sp.name + "  " + sp.tabs.size());
+            name.setText(sp.name);
             name.setTextColor(active ? 0xFF0A0A0D : ThemePalette.SHEET_TEXT);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             name.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
             pill.addView(name);
+
+            TextView count = new TextView(ctx);
+            count.setText(String.valueOf(sp.tabs.size()));
+            count.setTextColor(active ? 0x800A0A0D : 0x7AFFFFFF);
+            count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            cLp.leftMargin = ThemePalette.dp(ctx, 6);
+            pill.addView(count, cLp);
 
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -308,13 +309,12 @@ public final class TabSwitcherView extends FrameLayout {
         }
 
         if (state.spaces.size() < 9) {
-            TextView addSpace = new TextView(ctx);
-            addSpace.setText("+");
-            addSpace.setTextColor(ThemePalette.SHEET_TEXT);
-            addSpace.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-            addSpace.setGravity(Gravity.CENTER);
-            addSpace.setBackground(makeRounded(ctx, 0xFF1A1A1F, 18, 0x1AFFFFFF));
+            FrameLayout addSpace = new FrameLayout(ctx);
+            addSpace.setBackground(makeRounded(ctx, 0xFF17171C, 18));
             addSpace.setClickable(true);
+            Icons.IconView plus = new Icons.IconView(ctx, Icons.Kind.PLUS, ThemePalette.SHEET_TEXT, 1.6f);
+            int psz = ThemePalette.dp(ctx, 15);
+            addSpace.addView(plus, new LayoutParams(psz, psz, Gravity.CENTER));
             SpringPhysics.attachPressScale(addSpace, 0.90f);
             addSpace.setOnClickListener(v -> {
                 if (listener != null) listener.onAddSpace();
@@ -323,7 +323,7 @@ public final class TabSwitcherView extends FrameLayout {
             spacesRow.addView(addSpace, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 34)));
         }
 
-        // Pinned strip
+        // Pinned strip (borderless soft chips)
         BrowserState.Space activeSpace = state.activeSpace();
         pinnedStrip.removeAllViews();
         int pinnedCount = 0;
@@ -337,7 +337,7 @@ public final class TabSwitcherView extends FrameLayout {
             chip.setOrientation(LinearLayout.HORIZONTAL);
             chip.setGravity(Gravity.CENTER_VERTICAL);
             boolean isSel = (i == activeSpace.selected);
-            chip.setBackground(makeRounded(ctx, 0xFF1B1B20, 14, isSel ? ThemePalette.ACCENT_BLOOD : 0x18FFFFFF));
+            chip.setBackground(makeRounded(ctx, isSel ? 0xFF282830 : 0xFF16161B, 14));
             chip.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
             chip.setClickable(true);
             SpringPhysics.attachPressScale(chip, 0.93f);
@@ -347,13 +347,13 @@ public final class TabSwitcherView extends FrameLayout {
             });
 
             FaviconBadgeView fav = new FaviconBadgeView(ctx);
-            fav.bind(BloodCore.displayHost(t.url), t.favicon);
+            fav.bind(GLCore.displayHost(t.url), t.favicon);
             LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
             fLp.rightMargin = ThemePalette.dp(ctx, 8);
             chip.addView(fav, fLp);
 
             TextView tv = new TextView(ctx);
-            tv.setText(t.title.isEmpty() ? BloodCore.displayHost(t.url) : t.title);
+            tv.setText(t.title.isEmpty() ? GLCore.displayHost(t.url) : t.title);
             tv.setTextColor(ThemePalette.SHEET_TEXT);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             tv.setMaxLines(1);
@@ -389,10 +389,9 @@ public final class TabSwitcherView extends FrameLayout {
             col++;
         }
         if (col % 2 == 1 && row != null) {
-            View filler = new View(ctx);
             LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(0, 1, 1f);
             fLp.leftMargin = ThemePalette.dp(ctx, 6);
-            row.addView(filler, fLp);
+            row.addView(new View(ctx), fLp);
         }
     }
 
@@ -403,10 +402,12 @@ public final class TabSwitcherView extends FrameLayout {
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(tab.pageIsLight ? 0xFFF4F4F6 : 0xFF141418);
         cardBg.setCornerRadius(r);
-        cardBg.setStroke(
-                ThemePalette.dp(ctx, isActive ? 2f : 0.8f),
-                isActive ? spaceAccent : 0x22FFFFFF);
+        if (isActive) {
+            // Subtle single accent highlight for active tab only; inactive cards stay cleanly borderless
+            cardBg.setStroke(ThemePalette.dp(ctx, 1.5f), 0xCCF2F2F7);
+        }
         card.setBackground(cardBg);
+        card.setElevation(ThemePalette.dpf(ctx, isActive ? 6f : 2f));
         card.setClipToOutline(true);
         card.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -415,14 +416,13 @@ public final class TabSwitcherView extends FrameLayout {
             }
         });
 
-        // Thumbnail preview or stylized mini-card
         if (tab.thumbnail != null && !tab.thumbnail.isRecycled()) {
             ImageView iv = new ImageView(ctx);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             iv.setImageBitmap(tab.thumbnail);
             card.addView(iv, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         } else {
-            card.addView(new PlaceholderPreview(ctx, tab.url, tab.pageIsLight, spaceAccent),
+            card.addView(new PlaceholderPreview(ctx, tab.url, tab.pageIsLight),
                     new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         }
 
@@ -432,12 +432,12 @@ public final class TabSwitcherView extends FrameLayout {
         metaBar.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable grad = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0xCC0A0A0D, 0xEB0A0A0D});
+                new int[]{0x00000000, 0xCC0A0A0D, 0xEE0A0A0D});
         metaBar.setBackground(grad);
         metaBar.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 26), ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 10));
 
         FaviconBadgeView fav = new FaviconBadgeView(ctx);
-        fav.bind(BloodCore.displayHost(tab.url), tab.favicon);
+        fav.bind(GLCore.displayHost(tab.url), tab.favicon);
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
         fLp.rightMargin = ThemePalette.dp(ctx, 7);
         metaBar.addView(fav, fLp);
@@ -445,13 +445,13 @@ public final class TabSwitcherView extends FrameLayout {
         LinearLayout texts = new LinearLayout(ctx);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(ctx);
-        title.setText(tab.title == null || tab.title.isEmpty() ? BloodCore.displayHost(tab.url) : tab.title);
+        title.setText(tab.title == null || tab.title.isEmpty() ? GLCore.displayHost(tab.url) : tab.title);
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
         TextView dom = new TextView(ctx);
-        dom.setText(BloodCore.displayHost(tab.url));
+        dom.setText(GLCore.displayHost(tab.url));
         dom.setTextColor(0xB8FFFFFF);
         dom.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         dom.setSingleLine(true);
@@ -461,12 +461,12 @@ public final class TabSwitcherView extends FrameLayout {
         metaBar.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(metaBar, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
-        // Top-left hibernated moon badge (shows RAM discipline!)
+        // Top-left hibernated moon badge (borderless soft pill)
         if (tab.hibernated && !isActive) {
             LinearLayout sleepPill = new LinearLayout(ctx);
             sleepPill.setOrientation(LinearLayout.HORIZONTAL);
             sleepPill.setGravity(Gravity.CENTER_VERTICAL);
-            sleepPill.setBackground(makeRounded(ctx, 0xCC121216, 12, 0x24FFFFFF));
+            sleepPill.setBackground(makeRounded(ctx, 0xCC121216, 12));
             sleepPill.setPadding(ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 3), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3));
             Icons.IconView moon = new Icons.IconView(ctx, Icons.Kind.MOON, 0xFFB8C4FF, 1.5f);
             LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 11), ThemePalette.dp(ctx, 11));
@@ -506,7 +506,7 @@ public final class TabSwitcherView extends FrameLayout {
         final float[] downX = {0f};
         final float[] downY = {0f};
         final boolean[] swiping = {false};
-        final SpringPhysics.SpringRunner swipeSpring = new SpringPhysics.SpringRunner(0f, 380f, 28f);
+        final SpringPhysics.SpringRunner swipeSpring = new SpringPhysics.SpringRunner(0f, 420f, 32f);
         swipeSpring.setUpdateListener(tx -> {
             card.setTranslationX(tx);
             float w = Math.max(1f, card.getWidth());
@@ -538,7 +538,7 @@ public final class TabSwitcherView extends FrameLayout {
                 case MotionEvent.ACTION_CANCEL: {
                     float dx = e.getRawX() - downX[0];
                     float dy = e.getRawY() - downY[0];
-                    if (swiping[0] && e.getActionMasked() == MotionEvent.ACTION_UP && Math.abs(dx) > card.getWidth() * 0.45f) {
+                    if (swiping[0] && e.getActionMasked() == MotionEvent.ACTION_UP && Math.abs(dx) > card.getWidth() * 0.42f) {
                         float dir = dx > 0 ? 1f : -1f;
                         swipeSpring.setEndListener(() -> {
                             if (listener != null) listener.onCloseTab(spaceIdx, tabIdx);
@@ -571,27 +571,22 @@ public final class TabSwitcherView extends FrameLayout {
         return tv;
     }
 
-    private static GradientDrawable makeRounded(Context ctx, int bg, float radiusDp, int strokeColor) {
+    private static GradientDrawable makeRounded(Context ctx, int bg, float radiusDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(bg);
         d.setCornerRadius(ThemePalette.dpf(ctx, radiusDp));
-        if (strokeColor != 0) {
-            d.setStroke(Math.max(1, ThemePalette.dp(ctx, 0.8f)), strokeColor);
-        }
         return d;
     }
 
     private static final class PlaceholderPreview extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final boolean light;
-        private final int accent;
         private final String host;
 
-        PlaceholderPreview(Context ctx, String url, boolean light, int accent) {
+        PlaceholderPreview(Context ctx, String url, boolean light) {
             super(ctx);
             this.light = light;
-            this.accent = accent;
-            this.host = BloodCore.displayHost(url);
+            this.host = GLCore.displayHost(url);
         }
 
         @Override
@@ -602,40 +597,32 @@ public final class TabSwitcherView extends FrameLayout {
 
             boolean isHome = "New Tab".equals(host);
             if (isHome) {
-                // Clean minimalist dark Start Page wireframe with subtle crimson drop glow
-                paint.setColor(0x28E8253E);
-                c.drawCircle(w * 0.5f, h * 0.31f, Math.min(w, h) * 0.16f, paint);
-                paint.setColor(0xFFE8253E);
-                android.graphics.Path drop = new android.graphics.Path();
-                float cx = w * 0.5f, cy = h * 0.31f, ds = Math.min(w, h) * 0.085f;
-                drop.moveTo(cx, cy - ds * 1.15f);
-                drop.cubicTo(cx + ds * 0.9f, cy - ds * 0.1f, cx + ds * 0.85f, cy + ds * 0.95f, cx, cy + ds * 0.95f);
-                drop.cubicTo(cx - ds * 0.85f, cy + ds * 0.95f, cx - ds * 0.9f, cy - ds * 0.1f, cx, cy - ds * 1.15f);
-                c.drawPath(drop, paint);
-                paint.setColor(0x1CFFFFFF);
+                // Minimal GL Start Page wireframe (wordmark + search pill + history lines)
+                paint.setColor(0xD8F2F2F7);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTextSize(Math.min(w, h) * 0.14f);
+                paint.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
+                c.drawText("GL", w * 0.5f, h * 0.30f, paint);
+
+                paint.setColor(0x18FFFFFF);
                 float pr = ThemePalette.dpf(getContext(), 7);
-                c.drawRoundRect(new RectF(w * 0.16f, h * 0.45f, w * 0.84f, h * 0.525f), pr, pr, paint);
-                // 4x2 mini favorite tiles
-                float gx = w * 0.16f, gw = w * 0.68f;
-                float tile = (gw - w * 0.09f) / 4f;
-                float tr = ThemePalette.dpf(getContext(), 4);
-                paint.setColor(0x14FFFFFF);
-                for (int r = 0; r < 2; r++) {
-                    for (int col = 0; col < 4; col++) {
-                        float x = gx + col * (tile + w * 0.03f);
-                        float y = h * 0.57f + r * (tile + w * 0.035f);
-                        c.drawRoundRect(new RectF(x, y, x + tile, y + tile), tr, tr, paint);
-                    }
+                c.drawRoundRect(new RectF(w * 0.15f, h * 0.38f, w * 0.85f, h * 0.455f), pr, pr, paint);
+
+                float pad = w * 0.15f;
+                float r = ThemePalette.dpf(getContext(), 3);
+                paint.setColor(0x12FFFFFF);
+                for (int i = 0; i < 3; i++) {
+                    float y = h * (0.53f + i * 0.085f);
+                    c.drawRoundRect(new RectF(pad, y, w - pad * 1.2f, y + h * 0.036f), r, r, paint);
                 }
                 return;
             }
 
-            paint.setColor(light ? 0x16000000 : 0x18FFFFFF);
+            paint.setColor(light ? 0x14000000 : 0x16FFFFFF);
             float pad = w * 0.12f;
             float r = ThemePalette.dpf(getContext(), 4);
-            // Mini article wireframe matching Wikipedia / web cards
             c.drawRoundRect(new RectF(pad, h * 0.24f, w * 0.68f, h * 0.30f), r, r, paint);
-            paint.setColor(light ? 0x12000000 : 0x14FFFFFF);
+            paint.setColor(light ? 0x10000000 : 0x12FFFFFF);
             c.drawRoundRect(new RectF(pad, h * 0.35f, w - pad, h * 0.39f), r, r, paint);
             c.drawRoundRect(new RectF(pad, h * 0.42f, w - pad * 1.4f, h * 0.46f), r, r, paint);
             c.drawRoundRect(new RectF(pad, h * 0.52f, w - pad, h * 0.64f), r * 1.5f, r * 1.5f, paint);

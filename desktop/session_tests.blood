@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 test "random tab and space transitions preserve selection and single lease" (seed: u64, mut t: std.Tape) {
     let s = fresh()

@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 priv fn populated() -> Session {
     let s = fresh()

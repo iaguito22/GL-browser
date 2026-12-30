@@ -1,5 +1,5 @@
 {
-  "apk_path": "C:\\Users\\iago\\.t3\\scratch\\2026-12-30-goal-swarm-ves-el-hilo-4c334c2b\\lumen-mobile\\dist\\lumen-mobile.apk",
+  "apk_path": "C:\\Users\\iago\\.t3\\scratch\\2026-12-30-goal-swarm-ves-el-hilo-4c334c2b\\gl-mobile\\dist\\GL.apk",
   "apk_bytes": 521071,
   "apk_mb": 0.5,
   "checks": {
@@ -22,12 +22,12 @@
       "Tracker embeds blocked on load",
       "TYPED EFFECTS",
       "effect Shield {\n  op should_block(host: &str) -> bool\n}\n\nfn reconcile(target: u64) -> i32 {\n  perform Shield.should_block(\"doubleclick.net\")\n}",
-      "WHY LUMEN MOBILE",
+      "WHY GL MOBILE",
       "Adaptive floating chrome slides cleanly out of your way while reading, switches effortlessly between dark glass and light frosted pills, and hibernates inactive tabs to stay lean on mobile RAM.",
       "Ad/tracker QA probe: ",
       "26 / 27 tracker requests blocked or unreachable",
       "End of Blood QA fixture page",
-      "lumen-mobile \u00b7 dark fixture \u00b7 theme-color #0C0C0C",
+      "gl-mobile \u00b7 dark fixture \u00b7 theme-color #0C0C0C",
       "127.0.0.1"
     ],
     "adblock_counter_in_menu": 42,
@@ -68,31 +68,31 @@
   },
   "screenshots": [
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\01_lumen_home.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\01_gl_home.png",
       "note": "Initial launch Start Page with Favorites grid"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\02_lumen_dark_page.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\02_gl_dark_page.png",
       "note": "Dark page with dark floating bottom pill"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\03_lumen_dark_menu.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\03_gl_dark_menu.png",
       "note": "Dark grouped menu sheet with ad-block count"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\04_lumen_light_page.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\04_gl_light_page.png",
       "note": "Light Wikipedia page with adaptive frosted bar"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\05_lumen_scroll_hidden.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\05_gl_scroll_hidden.png",
       "note": "Scrolled page verifying floating bar auto-hide"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\06_lumen_tab_switcher.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\06_gl_tab_switcher.png",
       "note": "Tab Switcher Deck with Spaces and hibernation"
     },
     {
-      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\07_lumen_omnibox.png",
+      "path": "C:\\Users\\iago\\.t3\\userdata\\providers\\antigravity\\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\\antigravity-acp\\brain\\2e0bb000-933f-44e0-80ad-44f9597f8333\\07_gl_omnibox.png",
       "note": "Omnibox command sheet with live suggestions"
     }
   ],

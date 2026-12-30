@@ -1,9 +1,9 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 . .\env.ps1
-& $env:BLOOD_CC --target=x86_64-pc-windows-msvc -std=c++17 -fms-runtime-lib=dll -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -c windows.cpp -o lumenhost.obj
+& $env:BLOOD_CC --target=x86_64-pc-windows-msvc -std=c++17 -fms-runtime-lib=dll -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -c windows.cpp -o glhost.obj
 if ($LASTEXITCODE) {throw "Windows adapter compilation failed"}
-llvm-lib /out:lumenhost.lib lumenhost.obj
+llvm-lib /out:glhost.lib glhost.obj
 if ($LASTEXITCODE) {throw "Library creation failed"}
 blood check
 if ($LASTEXITCODE) {throw 'Check failed'}
@@ -13,5 +13,5 @@ blood test --release --seeds 128
 if ($LASTEXITCODE) {throw 'Seeded release tests failed'}
 blood lint --dead
 if ($LASTEXITCODE) {throw 'Lint failed'}
-blood build --release --opt s -o Lumen.exe
+blood build --release --opt s -o GL.exe
 if ($LASTEXITCODE) {throw 'Build failed'}

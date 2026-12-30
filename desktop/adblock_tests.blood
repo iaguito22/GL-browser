@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 test "adblock tiers, exact match, dot boundaries, and full table coverage" {
     assert ADBLOCK_STD_COUNT > 150

@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -11,12 +11,11 @@ import android.view.View;
 import android.view.ViewOutlineProvider;
 
 /**
- * 48dp adaptive frosted glass circle drawing two tilted overlapping miniature stacked tab cards
- * (exact match to Screenshots 1 & 3!) with live thumbnail previews and crisp count pill if > 2.
+ * 48dp borderless adaptive frosted circle drawing two tilted overlapping miniature stacked tab cards
+ * with live thumbnail previews and soft elevation.
  */
 public final class StackedTabsButton extends View {
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cardStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -26,6 +25,7 @@ public final class StackedTabsButton extends View {
     private final Path clipPath = new Path();
 
     private float lightProgress = 0f;
+    private int circleColor = ThemePalette.DARK_PILL_BG;
     private Bitmap frontThumb;
     private Bitmap backThumb;
     private boolean frontLight;
@@ -36,10 +36,8 @@ public final class StackedTabsButton extends View {
 
     public StackedTabsButton(Context ctx) {
         super(ctx);
-        borderPaint.setStyle(Paint.Style.STROKE);
-        borderPaint.setStrokeWidth(ThemePalette.dpf(ctx, 1f));
         cardStrokePaint.setStyle(Paint.Style.STROKE);
-        cardStrokePaint.setStrokeWidth(ThemePalette.dpf(ctx, 0.85f));
+        cardStrokePaint.setStrokeWidth(ThemePalette.dpf(ctx, 0.7f));
         linePaint.setStrokeCap(Paint.Cap.ROUND);
         setClickable(true);
         setFocusable(true);
@@ -53,15 +51,16 @@ public final class StackedTabsButton extends View {
         setContentDescription("Open tabs");
     }
 
-    public void setLightProgress(float progress) {
-        this.lightProgress = progress;
-        setElevation(ThemePalette.dpf(getContext(), 2f + 6f * progress));
+    public void setSurface(int bgColor, float lightProgress) {
+        this.circleColor = bgColor;
+        this.lightProgress = lightProgress;
+        setElevation(ThemePalette.dpf(getContext(), 4f + 5f * lightProgress));
         invalidate();
     }
 
     public void updateCards(Bitmap frontThumb, boolean frontLight, int frontAccent,
-                          Bitmap backThumb, boolean backLight, int backAccent,
-                          int tabCount) {
+                            Bitmap backThumb, boolean backLight, int backAccent,
+                            int tabCount) {
         this.frontThumb = (frontThumb != null && !frontThumb.isRecycled()) ? frontThumb : null;
         this.backThumb = (backThumb != null && !backThumb.isRecycled()) ? backThumb : null;
         this.frontLight = frontLight;
@@ -80,18 +79,14 @@ public final class StackedTabsButton extends View {
         float cy = h * 0.5f;
         float radius = Math.min(w, h) * 0.5f;
 
-        // Adaptive frosted circle background
-        bgPaint.setColor(ThemePalette.lerpColor(ThemePalette.DARK_PILL_BG, ThemePalette.LIGHT_PILL_BG, lightProgress));
+        // Clean borderless adaptive surface circle
+        bgPaint.setColor(circleColor);
         c.drawCircle(cx, cy, radius, bgPaint);
-
-        borderPaint.setColor(ThemePalette.lerpColor(ThemePalette.DARK_PILL_BORDER, ThemePalette.LIGHT_PILL_BORDER, lightProgress));
-        c.drawCircle(cx, cy, radius - borderPaint.getStrokeWidth() * 0.5f, borderPaint);
 
         float cw = w * 0.34f;
         float ch = h * 0.45f;
         float cr = ThemePalette.dpf(getContext(), 3.2f);
 
-        // Back tilted card (tilted left)
         if (tabCount >= 2) {
             c.save();
             c.translate(cx - w * 0.085f, cy + h * 0.01f);
@@ -100,7 +95,6 @@ public final class StackedTabsButton extends View {
             c.restore();
         }
 
-        // Front tilted card (tilted slightly right, crisp on top)
         c.save();
         c.translate(cx + (tabCount >= 2 ? w * 0.075f : 0f), cy + h * 0.015f);
         c.rotate(tabCount >= 2 ? 9f : 0f);
@@ -118,7 +112,6 @@ public final class StackedTabsButton extends View {
         c.clipPath(clipPath);
 
         if (thumb != null && !thumb.isRecycled()) {
-            // Center-crop draw live miniature preview!
             float scale = Math.max(cw / thumb.getWidth(), ch / thumb.getHeight());
             float dw = thumb.getWidth() * scale;
             float dh = thumb.getHeight() * scale;
@@ -129,17 +122,14 @@ public final class StackedTabsButton extends View {
                 c.drawRect(cardRect, cardPaint);
             }
         } else {
-            // Clean stylized miniature page card before first thumbnail is captured
-            cardPaint.setColor(isLight ? 0xFFFAFAFC : 0xFF121215);
+            cardPaint.setColor(isLight ? 0xFFFAFAFC : 0xFF141418);
             c.drawRect(cardRect, cardPaint);
 
-            // Top miniature hero strip
             accentPaint.setColor(isBack ? (isLight ? 0xFFDADAE0 : 0xFF28282D) : accent);
             c.drawRoundRect(-cw * 0.34f, -ch * 0.34f, cw * 0.34f, -ch * 0.14f, cr * 0.35f, cr * 0.35f, accentPaint);
 
-            // Tiny content lines
             linePaint.setStrokeWidth(ThemePalette.dpf(getContext(), 1.4f));
-            linePaint.setColor(isLight ? 0x66000000 : 0x55FFFFFF);
+            linePaint.setColor(isLight ? 0x55000000 : 0x48FFFFFF);
             c.drawLine(-cw * 0.32f, 0f, cw * 0.28f, 0f, linePaint);
             c.drawLine(-cw * 0.32f, ch * 0.13f, cw * 0.16f, ch * 0.13f, linePaint);
             c.drawLine(-cw * 0.32f, ch * 0.26f, cw * 0.24f, ch * 0.26f, linePaint);
@@ -147,8 +137,8 @@ public final class StackedTabsButton extends View {
         c.restore();
 
         cardStrokePaint.setColor(ThemePalette.lerpColor(
-                isBack ? 0x30FFFFFF : 0x55FFFFFF,
-                isBack ? 0x22000000 : 0x33000000,
+                isBack ? 0x20FFFFFF : 0x3AFFFFFF,
+                isBack ? 0x16000000 : 0x24000000,
                 lightProgress));
         c.drawRoundRect(cardRect, cr, cr, cardStrokePaint);
     }

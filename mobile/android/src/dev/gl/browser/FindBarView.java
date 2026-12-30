@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
@@ -14,7 +14,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Floating dark capsule Find-on-Page bar with match count, prev/next buttons, and close.
+ * Borderless floating dark capsule Find-on-Page bar with match count, prev/next buttons, and close.
  */
 public final class FindBarView extends LinearLayout {
     public interface Listener {
@@ -33,12 +33,11 @@ public final class FindBarView extends LinearLayout {
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF21B1B1F);
+        bg.setColor(0xF018181C);
         bg.setCornerRadius(ThemePalette.dpf(ctx, 24));
-        bg.setStroke(Math.max(1, ThemePalette.dp(ctx, 1)), 0x24FFFFFF);
         setBackground(bg);
         setElevation(ThemePalette.dpf(ctx, 10));
-        setPadding(ThemePalette.dp(ctx, 14), 0, ThemePalette.dp(ctx, 8), 0);
+        setPadding(ThemePalette.dp(ctx, 16), 0, ThemePalette.dp(ctx, 8), 0);
         setVisibility(GONE);
 
         input = new EditText(ctx);

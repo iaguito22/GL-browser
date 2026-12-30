@@ -12,7 +12,7 @@ static bool adoptNextRender = false;
 static wstring adoptHost;
 static UINT64 lastZoomHostHash = 0;
 
-extern "C" void lumen_block_rule(Bytes dom, size_t n) {
+extern "C" void gl_block_rule(Bytes dom, size_t n) {
     patterns.push_back(L"*://*" + wide(dom, n) + L"/*");
 }
 
@@ -36,15 +36,15 @@ static const wstring &getCosmeticScript() {
     if (!cosmeticScriptLoaded) {
         cosmeticScriptLoaded = true;
         unsigned char buf[1024] = {};
-        U n = lumen_cosmetic_css(buf, sizeof(buf));
+        U n = gl_cosmetic_css(buf, sizeof(buf));
         if (n > 0 && n <= sizeof(buf)) {
             wstring css = wide(buf, size_t(n));
             size_t brace = css.find(L'{');
             if (brace != wstring::npos && brace > 0) {
                 cachedCosmeticScript =
-                    L"(()=>{if(document.getElementById('lumen-cosmetic')||!document.querySelector('" +
+                    L"(()=>{if(document.getElementById('gl-cosmetic')||!document.querySelector('" +
                     jsEscape(css.substr(0, brace)) +
-                    L"'))return;const s=document.createElement('style');s.id='lumen-cosmetic';s.textContent='" +
+                    L"'))return;const s=document.createElement('style');s.id='gl-cosmetic';s.textContent='" +
                     jsEscape(css) + L"';(document.head||document.documentElement).appendChild(s);})()";
             }
         }
@@ -70,12 +70,12 @@ static const wstring &getNightShadeScript() {
     if (!nightShadeScriptLoaded) {
         nightShadeScriptLoaded = true;
         unsigned char buf[2048] = {};
-        U n = lumen_night_shade_css(buf, sizeof(buf));
+        U n = gl_night_shade_css(buf, sizeof(buf));
         if (n > 0 && n <= sizeof(buf)) {
             wstring css = wide(buf, size_t(n));
             cachedNightShadeScript =
-                L"(()=>{let s=document.getElementById('lumen-night-shade');"
-                L"if(!s){s=document.createElement('style');s.id='lumen-night-shade';"
+                L"(()=>{let s=document.getElementById('gl-night-shade');"
+                L"if(!s){s=document.createElement('style');s.id='gl-night-shade';"
                 L"s.textContent='" +
                 jsEscape(css) +
                 L"';(document.head||document.documentElement).appendChild(s);}})()";
@@ -93,7 +93,7 @@ static void applyNightShade(ICoreWebView2 *v, const wstring &url) {
         if (!sc.empty())
             v->ExecuteScript(sc.c_str(), nullptr);
     } else {
-        v->ExecuteScript(L"(()=>{const s=document.getElementById('lumen-night-shade');if(s)s.remove();})()",
+        v->ExecuteScript(L"(()=>{const s=document.getElementById('gl-night-shade');if(s)s.remove();})()",
                          nullptr);
     }
 }
@@ -290,8 +290,8 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
             if (hasAllow && isAllowlisted(clean(wuri)))
                 return S_OK;
             auto u8 = utf8(wuri);
-            if (lumen_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
-                                  U(std::clamp(settingsState.adblockLevel, 0, 2)), false)) {
+            if (gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
+                               U(std::clamp(settingsState.adblockLevel, 0, 2)), false)) {
                 ComPtr<ICoreWebView2WebResourceResponse> empty;
                 if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &empty))) {
                     a->put_Response(empty.Get());
@@ -772,7 +772,8 @@ static void runFind(bool forward, bool reset) {
 static void updateView() {
     if (pendingBlur && mode && !IsIconic(win))
         return;
-    bool hideForOverlay = mode != 0 || modalClosing || failed || !owner || paused || IsIconic(win);
+    bool hideForOverlay = mode != 0 || modalClosing || failed || !owner || paused || IsIconic(win) ||
+                          historyOpen || (isHorizontal() && (shieldOpen || downloadsOpen || contextOpen));
     bool show = controller && !hideForOverlay;
     if (show) {
         wallData.reset();
@@ -883,7 +884,7 @@ static void targetView() {
     }
 }
 
-extern "C" void lumen_render(U id, Bytes u, size_t n, U y) {
+extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     address = wide(u, n);
     auto syncSplit = []() {
         if (splitActive())
@@ -950,7 +951,9 @@ static void blurPage() {
     web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, capture.Get(),
                         Callback<ICoreWebView2CapturePreviewCompletedHandler>([capture, id = ++blurToken](
                                                                                   HRESULT hr) -> HRESULT {
-                            if (FAILED(hr) || !mode || id != blurToken)
+                            if (FAILED(hr) ||
+                                (!mode && !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen))) ||
+                                id != blurToken)
                                 return S_OK;
                             int w = 0, h = 0;
                             vector<uint32_t> px;

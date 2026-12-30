@@ -1,18 +1,17 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.net.Uri;
 import android.util.Log;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Bridge to the native Blood 0.0.26 engine (liblumen_jni.so -> liblumen_core.so on arm64-v8a,
- * or ABI-identical lumen_core_x86_shim on x86_64 emulator if Blood cannot emit x86_64-android).
- * Falls back cleanly to matching pure-Java logic only if native loading fails in a dev stub build.
+ * Bridge to the native Blood 0.0.26 engine (libgl_jni.so -> libgl_core.so on arm64-v8a,
+ * or ABI-identical gl_core_x86_shim on x86_64 emulator).
+ * Falls back cleanly to matching pure-Java logic only if native loading fails.
  */
-public final class BloodCore {
-    private static final String TAG = "BloodCore";
+public final class GLCore {
+    private static final String TAG = "GLCore";
     private static boolean loaded = false;
     private static String backendName = "fallback-java";
     private static long handle = 0L;
@@ -21,7 +20,6 @@ public final class BloodCore {
     public static final int CMD_EXPORT_SYNC = 80;
     public static final int CMD_IMPORT_SYNC = 81;
 
-    // Minimal fallback suffixes used ONLY if native liblumen_jni.so fails to load.
     private static final String[] BLOCKED_SUFFIXES = {
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
             "google-analytics.com", "googletagmanager.com", "googletagservices.com",
@@ -34,7 +32,7 @@ public final class BloodCore {
     public static synchronized void ensureLoaded() {
         if (loaded) return;
         try {
-            System.loadLibrary("lumen_jni");
+            System.loadLibrary("gl_jni");
             loaded = true;
             handle = nativeCreate();
             String b = nativeBackend();
@@ -59,7 +57,7 @@ public final class BloodCore {
     public static String resolveUrl(String input) {
         if (input == null) return BrowserState.START_URL;
         String trimmed = input.trim();
-        if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("lumen://home")) {
+        if (trimmed.isEmpty() || trimmed.equalsIgnoreCase("gl://home")) {
             return BrowserState.START_URL;
         }
         if (isNativeActive()) {
@@ -68,9 +66,8 @@ public final class BloodCore {
                 if (res != null && !res.isEmpty()) return res;
             } catch (Throwable ignored) {}
         }
-        // Smart URL vs search fallback
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("lumen://")) {
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("gl://")) {
             return trimmed;
         }
         if (lower.startsWith("localhost") || lower.startsWith("127.0.0.1") || lower.startsWith("[::1]")) {
@@ -187,7 +184,6 @@ public final class BloodCore {
         }
     }
 
-    // Badge helper matching core/navigation.blood deterministic brand styling
     public static int badgeColor(String host) {
         if (host == null || host.isEmpty() || host.equals("New Tab")) return 0xFFE8253E;
         String h = host.toLowerCase(Locale.ROOT);
@@ -209,7 +205,7 @@ public final class BloodCore {
     }
 
     public static String badgeGlyph(String host) {
-        if (host == null || host.isEmpty() || host.equals("New Tab")) return "L";
+        if (host == null || host.isEmpty() || host.equals("New Tab")) return "G";
         String h = host.toLowerCase(Locale.ROOT);
         if (h.contains("wikipedia")) return "W";
         if (h.contains("spotify")) return "S";
@@ -222,7 +218,7 @@ public final class BloodCore {
                 return String.valueOf(Character.toUpperCase(ch));
             }
         }
-        return "L";
+        return "G";
     }
 
     public static boolean badgeUsesSerif(String host) {
@@ -245,5 +241,5 @@ public final class BloodCore {
     private static native int nativeDispatch(long handle, int cmd, long argI64, String arg, byte[] out);
     private static native int nativeSpringStep(double pos, double target, double vel, double stiffness, double damping, double dt, double[] out);
 
-    private BloodCore() {}
+    private GLCore() {}
 }

@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -9,8 +9,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 
 /**
- * Spring-animated iOS/Lumen capsule toggle switch matching Screenshot 2:
- * Off = #3A3A3E track + crisp white thumb; On = vibrant #34C759 green (or custom activeColor).
+ * Spring-animated capsule toggle switch with quiet borderless finish.
  */
 public final class ToggleSwitchView extends View {
     public interface OnToggleListener {
@@ -30,10 +29,10 @@ public final class ToggleSwitchView extends View {
 
     public ToggleSwitchView(Context ctx) {
         super(ctx);
-        spring = new SpringPhysics.SpringRunner(0f, 520f, 34f);
+        spring = new SpringPhysics.SpringRunner(0f, 520f, 36f);
         spring.setUpdateListener(v -> invalidate());
         thumbPaint.setColor(Color.WHITE);
-        shadowPaint.setColor(0x38000000);
+        shadowPaint.setColor(0x30000000);
         setClickable(true);
         setFocusable(true);
         setOnClickListener(v -> {

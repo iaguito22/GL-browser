@@ -195,7 +195,7 @@ static size_t parseContentLength(const std::string &req, size_t headerEnd) {
 static DWORD WINAPI serverProc(LPVOID) {
     const std::string token = utf8(authToken);
     const std::string queryAuth = "/sync?token=" + token;
-    const std::string headerAuth = "X-Lumen-Token: " + token;
+    const std::string headerAuth = "X-GL-Token: " + token;
     while (running.load()) {
         SocketT ls = listenSock.load();
         if (ls == INVALID_SOCK)
@@ -240,7 +240,7 @@ static DWORD WINAPI serverProc(LPVOID) {
             const char *body = req.data() + headerEnd + 4;
             size_t bodyLen = req.size() - (headerEnd + 4);
             if (bodyLen > 2 && body[0] == '{' && writeFileBytes(importPath, body, bodyLen)) {
-                PostMessageW(win, WM_LUMEN_LAN_IMPORT, 0, 0);
+                PostMessageW(win, WM_GL_LAN_IMPORT, 0, 0);
                 static constexpr char kOk[] = "{\"ok\":true}";
                 sendJson(c, "200 OK", kOk, sizeof(kOk) - 1);
             } else {

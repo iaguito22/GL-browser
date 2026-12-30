@@ -14,14 +14,14 @@ $ScriptsDir = Join-Path $Root 'scripts'
 $BuildDir = Join-Path $Root 'build'
 $DistDir = Join-Path $Root 'dist'
 
-# Source toolchain environment created by @toolchain
+# Source toolchain environment
 $EnvScript = Join-Path $ScriptsDir 'android-env.ps1'
 if (-not (Test-Path $EnvScript)) {
     throw "Missing $EnvScript"
 }
 . $EnvScript
 
-$Keystore = if ($KeystorePath) { $KeystorePath } elseif ($env:DEBUG_KEYSTORE -and (Test-Path $env:DEBUG_KEYSTORE)) { $env:DEBUG_KEYSTORE } else { Join-Path $Root '..\..\lumen-mobile\scripts\debug.keystore' }
+$Keystore = if ($KeystorePath) { $KeystorePath } elseif ($env:DEBUG_KEYSTORE -and (Test-Path $env:DEBUG_KEYSTORE)) { $env:DEBUG_KEYSTORE } else { Join-Path $ScriptsDir 'debug.keystore' }
 $AndroidJar = $env:ANDROID_JAR
 $Aapt2 = $env:AAPT2
 $D8 = $env:D8
@@ -33,7 +33,7 @@ $BloodExe = $env:BLOOD
 $ClangArm64 = $env:CLANG_ARM64
 $ClangX86 = $env:CLANG_X86_64
 
-Write-Host "=== Lumen Mobile APK Build ===" -ForegroundColor Cyan
+Write-Host "=== GL Mobile v0.0.5 APK Build ===" -ForegroundColor Cyan
 Write-Host "Build-Tools: $env:BUILD_TOOLS_DIR"
 Write-Host "Platform:    $AndroidJar"
 Write-Host "NDK:         $env:ANDROID_NDK_HOME"
@@ -54,7 +54,7 @@ $ResZip = Join-Path $BuildDir 'res.zip'
 & $Aapt2 compile --dir (Join-Path $AndroidDir 'res') -o $ResZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
-$UnalignedApk = Join-Path $BuildDir 'lumen-unaligned.apk'
+$UnalignedApk = Join-Path $BuildDir 'gl-unaligned.apk'
 & $Aapt2 link -o $UnalignedApk `
     -I $AndroidJar `
     --manifest (Join-Path $AndroidDir 'AndroidManifest.xml') `
@@ -84,8 +84,8 @@ if ($LASTEXITCODE -ne 0) { throw "jar packaging failed" }
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 # 4. Build native libraries:
-#    - arm64-v8a: real Blood 0.0.26 `liblumen_core.so` + `liblumen_jni.so` linked against it
-#    - x86_64:    ABI-identical `lumen_core_x86_shim.c` + `lumen_jni.c` -> `liblumen_jni.so` (emulator `oto10wh`)
+#    - arm64-v8a: real Blood 0.0.26 `libgl_core.so` + `libgl_jni.so` linked against it
+#    - x86_64:    ABI-identical `gl_core_x86_shim.c` + `gl_jni.c` -> `libgl_jni.so` (emulator)
 Write-Host "[4/6] Building native libraries..." -ForegroundColor Yellow
 $ArmOut = Join-Path $BuildDir 'lib\arm64-v8a'
 $X86Out = Join-Path $BuildDir 'lib\x86_64'
@@ -93,15 +93,11 @@ $BuiltArm64Real = $false
 $BuiltArm64 = $false
 $BuiltX86 = $false
 
-$BloodArmSo = Join-Path $ArmOut 'liblumen_core.so'
-$PrebuiltBloodArmSo = Join-Path $CoreDir 'target\arm64-v8a\liblumen_core.so'
-if (-not $SkipArm64Blood -and (Test-Path $PrebuiltBloodArmSo)) {
-    Copy-Item -Force $PrebuiltBloodArmSo $BloodArmSo
-    $BuiltArm64Real = $true
-    Write-Host "  -> Using prebuilt Blood arm64 liblumen_core.so: $((Get-Item $BloodArmSo).Length) bytes" -ForegroundColor Green
-} elseif (-not $SkipArm64Blood -and (Test-Path $BloodExe) -and (Test-Path (Join-Path $CoreDir 'package.blood'))) {
+$BloodArmSo = Join-Path $ArmOut 'libgl_core.so'
+$PrebuiltBloodArmSo = Join-Path $CoreDir 'target\arm64-v8a\libgl_core.so'
+if (-not $SkipArm64Blood -and (Test-Path $BloodExe) -and (Test-Path (Join-Path $CoreDir 'package.blood'))) {
     Write-Host "  -> Cross-compiling Blood 0.0.26 core for android-arm64 (cdylib, --release)..."
-    # IMPORTANT (from @toolchain): do NOT set BLOOD_CC to .cmd wrappers; Blood auto-discovers ANDROID_NDK_HOME.
+    # Do NOT set BLOOD_CC to .cmd wrappers; Blood auto-discovers ANDROID_NDK_HOME.
     $SavedBloodCc = $env:BLOOD_CC
     Remove-Item Env:BLOOD_CC -ErrorAction SilentlyContinue
     Push-Location $CoreDir
@@ -111,7 +107,7 @@ if (-not $SkipArm64Blood -and (Test-Path $PrebuiltBloodArmSo)) {
             $BuiltArm64Real = $true
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PrebuiltBloodArmSo) | Out-Null
             Copy-Item -Force $BloodArmSo $PrebuiltBloodArmSo
-            Write-Host "     Real Blood arm64 liblumen_core.so: $((Get-Item $BloodArmSo).Length) bytes" -ForegroundColor Green
+            Write-Host "     Real Blood arm64 libgl_core.so: $((Get-Item $BloodArmSo).Length) bytes" -ForegroundColor Green
         } else {
             Write-Warning "Blood android-arm64 cdylib build failed (exit $LASTEXITCODE)"
         }
@@ -119,38 +115,42 @@ if (-not $SkipArm64Blood -and (Test-Path $PrebuiltBloodArmSo)) {
         Pop-Location
         if ($null -ne $SavedBloodCc) { $env:BLOOD_CC = $SavedBloodCc }
     }
+} elseif (-not $SkipArm64Blood -and (Test-Path $PrebuiltBloodArmSo)) {
+    Copy-Item -Force $PrebuiltBloodArmSo $BloodArmSo
+    $BuiltArm64Real = $true
+    Write-Host "  -> Using prebuilt Blood arm64 libgl_core.so: $((Get-Item $BloodArmSo).Length) bytes" -ForegroundColor Green
 }
 
 if ($BuiltArm64Real) {
-    Write-Host "  -> Compiling arm64-v8a liblumen_jni.so linked to real Blood liblumen_core.so..."
-    & $ClangArm64 -O2 -shared -fPIC -DLUMEN_REAL_BLOOD `
+    Write-Host "  -> Compiling arm64-v8a libgl_jni.so linked to real Blood libgl_core.so..."
+    & $ClangArm64 -O2 -shared -fPIC -DGL_REAL_BLOOD `
         -I $CoreDir `
-        (Join-Path $JniDir 'lumen_jni.c') `
-        -L $ArmOut -llumen_core -llog "-Wl,-rpath,`$ORIGIN" "-Wl,-z,max-page-size=16384" `
-        -o (Join-Path $ArmOut 'liblumen_jni.so')
+        (Join-Path $JniDir 'gl_jni.c') `
+        -L $ArmOut -lgl_core -llog "-Wl,-rpath,`$ORIGIN" "-Wl,-z,max-page-size=16384" `
+        -o (Join-Path $ArmOut 'libgl_jni.so')
     if ($LASTEXITCODE -ne 0) { throw "arm64-v8a JNI link failed" }
     $BuiltArm64 = $true
 } else {
-    Write-Host "  -> Compiling arm64-v8a liblumen_jni.so (ABI shim fallback)..."
+    Write-Host "  -> Compiling arm64-v8a libgl_jni.so (ABI shim fallback)..."
     Remove-Item -Force -ErrorAction SilentlyContinue $BloodArmSo
     & $ClangArm64 -O2 -shared -fPIC `
         -I $CoreDir `
-        (Join-Path $JniDir 'lumen_jni.c') `
-        (Join-Path $JniDir 'lumen_core_x86_shim.c') `
+        (Join-Path $JniDir 'gl_jni.c') `
+        (Join-Path $JniDir 'gl_core_x86_shim.c') `
         -lm -llog "-Wl,-z,max-page-size=16384" `
-        -o (Join-Path $ArmOut 'liblumen_jni.so')
+        -o (Join-Path $ArmOut 'libgl_jni.so')
     if ($LASTEXITCODE -ne 0) { throw "arm64-v8a shim compile failed" }
     $BuiltArm64 = $true
 }
 
 if (-not $SkipX86Shim) {
-    Write-Host "  -> Compiling x86_64 liblumen_jni.so (ABI shim for emulator oto10wh)..."
+    Write-Host "  -> Compiling x86_64 libgl_jni.so (ABI shim for emulator)..."
     & $ClangX86 -O2 -shared -fPIC `
         -I $CoreDir `
-        (Join-Path $JniDir 'lumen_jni.c') `
-        (Join-Path $JniDir 'lumen_core_x86_shim.c') `
+        (Join-Path $JniDir 'gl_jni.c') `
+        (Join-Path $JniDir 'gl_core_x86_shim.c') `
         -lm -llog "-Wl,-z,max-page-size=16384" `
-        -o (Join-Path $X86Out 'liblumen_jni.so')
+        -o (Join-Path $X86Out 'libgl_jni.so')
     if ($LASTEXITCODE -ne 0) { throw "x86_64 JNI compile failed" }
     $BuiltX86 = $true
 }
@@ -183,8 +183,8 @@ if ($LASTEXITCODE -ne 0) { throw "APK packaging failed" }
 
 # 6. Align (4-byte + page-align uncompressed .so) and sign with debug keystore
 Write-Host "[6/6] Running zipalign and apksigner..." -ForegroundColor Yellow
-$AlignedApk = Join-Path $BuildDir 'lumen-aligned.apk'
-$FinalApk = Join-Path $DistDir 'lumen-mobile.apk'
+$AlignedApk = Join-Path $BuildDir 'gl-aligned.apk'
+$FinalApk = Join-Path $DistDir 'GL.apk'
 & $Zipalign -f -p 4 $UnalignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 

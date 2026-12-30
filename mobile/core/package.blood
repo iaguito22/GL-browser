@@ -1,7 +1,7 @@
 Package {
-    name: "lumen_mobile"
-    version: "0.1.0"
+    name: "gl_mobile"
+    version: "0.0.5"
     ffi: .Some { value: Ffi {
-        symbols: ["lm_*"]
+        symbols: ["gl_*"]
     } }
 }

@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -17,15 +17,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Exact grouped dark bottom sheet faithfully reproducing user Screenshot 2:
- * - Rounded top capsule sheet (#070709) with smooth scrim fade & spring drag-to-dismiss
- * - Top navigation pill (#1B1B1E): <, >, centered title/query (tappable), ↻
- * - Quick action row (3 equal #1B1B1E pills): Reader Mode, Copy Link, Share
- * - Group 1 (#17171A): Find on Page, Print
- * - Group 2 (#17171A): History, Bookmarks, Downloads
- * - Group 3 (#17171A): Night Shade (toggle), Page Zoom (- 100% +), Desktop Site (toggle),
- *                      Translate, Block Ads and Trackers (live count + green toggle), Site Settings
- * - Group 4 (#17171A): Open in Default Browser
+ * Ultra-clean borderless grouped dark bottom sheet with rock-solid drag-to-dismiss:
+ * - Custom onInterceptTouchEvent/onTouchEvent tracks startX, startY, and VelocityTracker
+ * - Steals downward drag immediately when dy > touchSlop && |dy| > |dx| * 1.15f
+ *   and (touch began in header OR scrollView.getScrollY() <= 0)
+ * - Drives translationY 1:1 with the finger and fades scrim smoothly
+ * - Dismisses fast if dy > sheetHeight * 0.16f OR downward fling velocityY > 650dp/s
  */
 public final class MenuSheetView extends FrameLayout {
     public interface Listener {
@@ -52,8 +49,9 @@ public final class MenuSheetView extends FrameLayout {
     }
 
     private final View scrim;
-    private final LinearLayout sheetPanel;
+    private final DismissibleSheetLayout sheetPanel;
     private final ScrollView scrollView;
+    private final FrameLayout handleWrap;
     private final Icons.IconView backIcon;
     private final Icons.IconView fwdIcon;
     private final TextView titleText;
@@ -66,50 +64,49 @@ public final class MenuSheetView extends FrameLayout {
 
     private final SpringPhysics.SpringRunner sheetSpring;
     private final int touchSlop;
+    private final float flingDismissVelocityPx;
     private Listener listener;
     private boolean open;
-    private int bottomInsetPx;
-    private int topInsetPx;
 
     public MenuSheetView(Context ctx) {
         super(ctx);
         touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        flingDismissVelocityPx = ThemePalette.dpf(ctx, 650f);
         setVisibility(GONE);
 
-        // Dim scrim over peeking webpage header (matches Screenshot 2)
         scrim = new View(ctx);
-        scrim.setBackgroundColor(0x99000000);
+        scrim.setBackgroundColor(0x94000000);
         scrim.setAlpha(0f);
         scrim.setOnClickListener(v -> hide());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // Rounded sheet panel
-        sheetPanel = new LinearLayout(ctx);
+        // Borderless rounded sheet panel with reliable drag-to-dismiss interception
+        sheetPanel = new DismissibleSheetLayout(ctx);
         sheetPanel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable panelBg = new GradientDrawable();
         panelBg.setColor(ThemePalette.SHEET_BG);
         float topR = ThemePalette.dpf(ctx, 28);
         panelBg.setCornerRadii(new float[]{topR, topR, topR, topR, 0, 0, 0, 0});
-        panelBg.setStroke(Math.max(1, ThemePalette.dp(ctx, 0.7f)), 0x18FFFFFF);
         sheetPanel.setBackground(panelBg);
+        sheetPanel.setElevation(ThemePalette.dpf(ctx, 18));
         sheetPanel.setClickable(true);
 
         LayoutParams panelLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         panelLp.topMargin = ThemePalette.dp(ctx, 74);
         addView(sheetPanel, panelLp);
 
-        // Subtle drag handle inside top edge
-        FrameLayout handleWrap = new FrameLayout(ctx);
+        // Clean drag handle pill with generous invisible 44dp touch zone
+        handleWrap = new FrameLayout(ctx);
         View handle = new View(ctx);
         GradientDrawable hBg = new GradientDrawable();
-        hBg.setColor(0x38FFFFFF);
-        hBg.setCornerRadius(ThemePalette.dpf(ctx, 2));
+        hBg.setColor(0x36FFFFFF);
+        hBg.setCornerRadius(ThemePalette.dpf(ctx, 2.2f));
         handle.setBackground(hBg);
         FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 4), Gravity.CENTER);
+                ThemePalette.dp(ctx, 38), ThemePalette.dp(ctx, 4.2f), Gravity.CENTER);
         handleWrap.addView(handle, hLp);
         sheetPanel.addView(handleWrap, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 18)));
+                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 44)));
 
         scrollView = new ScrollView(ctx);
         scrollView.setVerticalScrollBarEnabled(false);
@@ -120,7 +117,7 @@ public final class MenuSheetView extends FrameLayout {
         LinearLayout content = new LinearLayout(ctx);
         content.setOrientation(LinearLayout.VERTICAL);
         int side = ThemePalette.dp(ctx, 14);
-        content.setPadding(side, ThemePalette.dp(ctx, 2), side, ThemePalette.dp(ctx, 24));
+        content.setPadding(side, 0, side, ThemePalette.dp(ctx, 24));
         scrollView.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
@@ -159,7 +156,7 @@ public final class MenuSheetView extends FrameLayout {
             if (listener != null) listener.onReloadOrStop();
         });
 
-        // 2) Quick action row (3 equal rounded pills): Reader, Copy Link, Share
+        // 2) Quick action row (3 equal borderless pills): Reader, Copy Link, Share
         LinearLayout quickRow = new LinearLayout(ctx);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams qRowLp = new LinearLayout.LayoutParams(
@@ -182,7 +179,7 @@ public final class MenuSheetView extends FrameLayout {
         });
 
         // 3) Group 1: Find on Page, Print
-        LinearLayout g1 = makeGroupCard(ctx, content, 14);
+        LinearLayout g1 = makeGroupCard(ctx, content, 12);
         addTextRow(ctx, g1, "Find on Page", () -> {
             hide();
             if (listener != null) listener.onFindOnPage();
@@ -194,7 +191,7 @@ public final class MenuSheetView extends FrameLayout {
         });
 
         // 4) Group 2: History, Bookmarks, Downloads
-        LinearLayout g2 = makeGroupCard(ctx, content, 14);
+        LinearLayout g2 = makeGroupCard(ctx, content, 12);
         addTextRow(ctx, g2, "History", () -> {
             hide();
             if (listener != null) listener.onHistory();
@@ -211,7 +208,7 @@ public final class MenuSheetView extends FrameLayout {
         });
 
         // 5) Group 3: Night Shade, Page Zoom, Desktop Site, Translate, Block Ads, Site Settings
-        LinearLayout g3 = makeGroupCard(ctx, content, 14);
+        LinearLayout g3 = makeGroupCard(ctx, content, 12);
 
         nightSwitch = new ToggleSwitchView(ctx);
         nightSwitch.setOnToggleListener(on -> {
@@ -220,7 +217,6 @@ public final class MenuSheetView extends FrameLayout {
         addRowWithAccessory(ctx, g3, "Night Shade", nightSwitch, () -> nightSwitch.performClick());
         addDivider(ctx, g3);
 
-        // Page Zoom inline stepper:  −   100%   +
         LinearLayout stepper = new LinearLayout(ctx);
         stepper.setOrientation(LinearLayout.HORIZONTAL);
         stepper.setGravity(Gravity.CENTER_VERTICAL);
@@ -317,7 +313,6 @@ public final class MenuSheetView extends FrameLayout {
             if (listener != null) listener.onOpenExternal();
         });
 
-        // Drag-to-dismiss spring
         sheetSpring = new SpringPhysics.SpringRunner(1f, SpringPhysics.STIFFNESS_SHEET, SpringPhysics.DAMPING_SHEET);
         sheetSpring.setUpdateListener(this::applySheetProgress);
         sheetSpring.setEndListener(() -> {
@@ -326,63 +321,137 @@ public final class MenuSheetView extends FrameLayout {
                 if (listener != null) listener.onDismissed();
             }
         });
-
-        attachDragToDismiss(handleWrap);
-        attachDragToDismiss(navPill);
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private void attachDragToDismiss(View dragView) {
-        final float[] downY = {0f};
-        final boolean[] dragging = {false};
-        final VelocityTracker[] vt = {null};
-        dragView.setOnTouchListener((v, e) -> {
-            float panelH = Math.max(1f, sheetPanel.getHeight());
-            switch (e.getActionMasked()) {
+    /**
+     * Owns drag-to-dismiss cleanly across the entire sheet so downward swipes never fight ScrollView.
+     */
+    private final class DismissibleSheetLayout extends LinearLayout {
+        private float startX;
+        private float startY;
+        private boolean startInHeader;
+        private boolean dragging;
+        private VelocityTracker vt;
+
+        DismissibleSheetLayout(Context ctx) {
+            super(ctx);
+        }
+
+        private float headerBottomPx() {
+            return Math.max(handleWrap.getBottom(), ThemePalette.dp(getContext(), 44));
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (!open) return false;
+            switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downY[0] = e.getRawY();
-                    dragging[0] = false;
-                    sheetSpring.cancel();
-                    if (vt[0] != null) vt[0].recycle();
-                    vt[0] = VelocityTracker.obtain();
-                    vt[0].addMovement(e);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (vt[0] != null) vt[0].addMovement(e);
-                    float dy = e.getRawY() - downY[0];
-                    if (!dragging[0] && dy > touchSlop) {
-                        dragging[0] = true;
+                    startX = ev.getRawX();
+                    startY = ev.getRawY();
+                    startInHeader = ev.getY() <= headerBottomPx();
+                    dragging = false;
+                    recycleVt();
+                    vt = VelocityTracker.obtain();
+                    vt.addMovement(ev);
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    if (vt != null) vt.addMovement(ev);
+                    float dx = ev.getRawX() - startX;
+                    float dy = ev.getRawY() - startY;
+                    boolean canDismissHere = startInHeader || scrollView.getScrollY() <= 0;
+                    if (canDismissHere && dy > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                        dragging = true;
+                        sheetSpring.cancel();
+                        // Re-anchor slightly so translation starts smoothly with zero jump
+                        startY = ev.getRawY() - Math.max(0f, sheetPanel.getTranslationY());
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        return true;
                     }
-                    if (dragging[0]) {
-                        float p = Math.max(0f, Math.min(1f, dy / panelH));
-                        applySheetProgress(p);
-                    }
-                    return true;
+                    break;
+                }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (vt[0] != null) {
-                        vt[0].addMovement(e);
-                        vt[0].computeCurrentVelocity(1000);
-                    }
-                    float vy = vt[0] != null ? vt[0].getYVelocity() : 0f;
-                    float dyEnd = e.getRawY() - downY[0];
-                    if (vt[0] != null) {
-                        vt[0].recycle();
-                        vt[0] = null;
-                    }
-                    if (dragging[0] && (dyEnd > panelH * 0.24f || vy > 1200f)) {
-                        open = false;
-                        sheetSpring.animateTo(1f, Math.max(0f, vy / panelH));
-                    } else if (dragging[0]) {
-                        open = true;
-                        sheetSpring.animateTo(0f, vy / panelH);
-                    } else if (e.getActionMasked() == MotionEvent.ACTION_UP && dragView != titleText) {
-                        // Let inner children receive clicks normally when not dragging
-                    }
-                    return dragging[0];
+                    dragging = false;
+                    recycleVt();
+                    break;
             }
             return false;
-        });
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!open) return false;
+            float panelH = Math.max(1f, getHeight());
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = ev.getRawX();
+                    startY = ev.getRawY();
+                    startInHeader = ev.getY() <= headerBottomPx();
+                    dragging = false;
+                    sheetSpring.cancel();
+                    recycleVt();
+                    vt = VelocityTracker.obtain();
+                    vt.addMovement(ev);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    if (vt != null) vt.addMovement(ev);
+                    float dx = ev.getRawX() - startX;
+                    float dy = ev.getRawY() - startY;
+                    if (!dragging && (startInHeader || scrollView.getScrollY() <= 0)
+                            && dy > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                        dragging = true;
+                        startY = ev.getRawY() - Math.max(0f, getTranslationY());
+                        dy = ev.getRawY() - startY;
+                    }
+                    if (dragging) {
+                        float ty = Math.max(0f, dy);
+                        setTranslationY(ty);
+                        float p = Math.max(0f, Math.min(1f, ty / panelH));
+                        scrim.setAlpha(1f - p);
+                        return true;
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float velocityY = 0f;
+                    if (vt != null) {
+                        vt.addMovement(ev);
+                        vt.computeCurrentVelocity(1000);
+                        velocityY = vt.getYVelocity();
+                        recycleVt();
+                    }
+                    float currentTy = Math.max(0f, getTranslationY());
+                    if (dragging) {
+                        dragging = false;
+                        float startProgress = Math.max(0f, Math.min(1f, currentTy / panelH));
+                        sheetSpring.setImmediate(startProgress);
+                        if (currentTy > panelH * 0.16f || velocityY > flingDismissVelocityPx) {
+                            open = false;
+                            sheetSpring.setParams(SpringPhysics.STIFFNESS_DISMISS, SpringPhysics.DAMPING_DISMISS);
+                            sheetSpring.animateTo(1f, Math.max(0f, velocityY / panelH));
+                        } else {
+                            open = true;
+                            sheetSpring.setParams(SpringPhysics.STIFFNESS_SHEET, SpringPhysics.DAMPING_SHEET);
+                            sheetSpring.animateTo(0f, velocityY / panelH);
+                        }
+                        return true;
+                    }
+                    return true;
+                }
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        private void recycleVt() {
+            if (vt != null) {
+                vt.recycle();
+                vt = null;
+            }
+        }
     }
 
     private void applySheetProgress(float p) {
@@ -399,14 +468,12 @@ public final class MenuSheetView extends FrameLayout {
     }
 
     public void applyInsets(int topPx, int bottomPx) {
-        this.topInsetPx = topPx;
-        this.bottomInsetPx = bottomPx;
         LayoutParams lp = (LayoutParams) sheetPanel.getLayoutParams();
         lp.topMargin = topPx + ThemePalette.dp(getContext(), 42);
         sheetPanel.setLayoutParams(lp);
         scrollView.getChildAt(0).setPadding(
                 ThemePalette.dp(getContext(), 14),
-                ThemePalette.dp(getContext(), 2),
+                0,
                 ThemePalette.dp(getContext(), 14),
                 ThemePalette.dp(getContext(), 20) + bottomPx);
     }
@@ -431,6 +498,7 @@ public final class MenuSheetView extends FrameLayout {
         open = true;
         setVisibility(VISIBLE);
         bringToFront();
+        sheetSpring.setParams(SpringPhysics.STIFFNESS_SHEET, SpringPhysics.DAMPING_SHEET);
         if (sheetPanel.getHeight() == 0) {
             sheetSpring.setImmediate(1f);
             post(() -> {
@@ -458,6 +526,7 @@ public final class MenuSheetView extends FrameLayout {
     public void hide() {
         if (!open) return;
         open = false;
+        sheetSpring.setParams(SpringPhysics.STIFFNESS_DISMISS, SpringPhysics.DAMPING_DISMISS);
         sheetSpring.animateTo(1f);
     }
 

@@ -57,7 +57,7 @@ def compare(prefix):
 
 
 if __name__ == "__main__":
-    assert not u.FindWindowW("LumenBrowser", None)
+    assert not u.FindWindowW("GLBrowser", None)
     u.SetThreadDpiAwarenessContext(c.c_void_p(-4))
     background = tk.Tk()
     background.overrideredirect(True)
@@ -67,9 +67,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        proc = subprocess.Popen([exe], env=dict(os.environ, LUMEN_HOME=home))
+        proc = subprocess.Popen([exe], env=dict(os.environ, GL_HOME=home))
         settle(1.6)
-        hwnd = u.FindWindowW("LumenBrowser", None)
+        hwnd = u.FindWindowW("GLBrowser", None)
         try:
             pid = c.c_ulong()
             u.GetWindowThreadProcessId(hwnd, c.byref(pid))
@@ -78,10 +78,15 @@ if __name__ == "__main__":
             editor = u.FindWindowExW(hwnd, None, "Edit", None)
             u.SendMessageW(editor, 12, 0, f"http://127.0.0.1:{server.server_port}/second")
             u.PostMessageW(editor, 256, 13, 0)
-            settle(1.8)
             heading = c.create_unicode_buffer(256)
-            u.GetWindowTextW(hwnd, heading, 256)
-            assert heading.value.startswith("second")
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                settle(.25)
+                u.GetWindowTextW(hwnd, heading, 256)
+                if heading.value.startswith("second"):
+                    break
+            assert heading.value.startswith("second"), f"unexpected title: {heading.value!r}"
+            settle(.8)
             compare("web-")
             print("PASS")
         finally:

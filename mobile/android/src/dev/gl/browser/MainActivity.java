@@ -1,12 +1,14 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,17 +31,20 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Lumen Mobile — Minimal-RAM, silky 60/120fps native Android browser powered by Blood 0.0.26 core.
- * Single-WebView architecture with full-bleed edge-to-edge viewport, adaptive dark/light floating
- * bottom bar (Screenshots 1 & 3), exact grouped dark menu sheet (Screenshot 2), Spaces & Tab
- * Switcher Deck with RGB_565 thumbnails & hibernation, and instant Omnibox command palette.
+ * GL Mobile v0.0.5 — Minimal-RAM, silky 60/120fps native Android browser powered by Blood 0.0.26 core.
+ * Single-WebView architecture with true seamless status-bar RGB continuity, History-only New Tab page,
+ * borderless floating pill bar, Space vector icons, and rock-solid drag-to-dismiss sheets.
  */
 public final class MainActivity extends Activity {
     private static final long BACKGROUND_HIBERNATE_MS = 15_000L;
     private static final int REQ_EXPORT_SYNC = 1001;
     private static final int REQ_IMPORT_SYNC = 1002;
+    private static final String PREFS_NAME = "gl_prefs";
+    private static final String KEY_NTP_HISTORY = "ntp_show_history";
+    private static final String KEY_NTP_FAVORITES = "ntp_show_favorites";
 
     private FrameLayout root;
+    private View statusBarFill;
     private View bottomScrim;
     private BrowserState state;
     private WebEngine engine;
@@ -50,22 +55,29 @@ public final class MainActivity extends Activity {
     private ModalListSheetView modalSheet;
     private FindBarView findBar;
 
-    private int topInsetPx;
-    private int bottomInsetPx;
     private int scrollAccum;
     private long backgroundedAtMs;
-    private boolean currentThemeIsLight;
+
+    // Smooth status-bar & nav-bar RGB crossfade state
+    private SpringPhysics.SpringRunner chromeColorSpring;
+    private int fromChromeRgb = ThemePalette.DARK_BG;
+    private int toChromeRgb = ThemePalette.DARK_BG;
+    private int curChromeRgb = ThemePalette.DARK_BG;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        BloodCore.ensureLoaded();
+        GLCore.ensureLoaded();
         state = BrowserState.fresh();
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        state.showHistoryOnNewTab = prefs.getBoolean(KEY_NTP_HISTORY, true);
+        state.showFavoritesOnNewTab = prefs.getBoolean(KEY_NTP_FAVORITES, false);
 
         setupEdgeToEdge();
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF09090B);
+        root.setBackgroundColor(ThemePalette.DARK_BG);
         setContentView(root);
 
         // 1. Full-bleed single WebView
@@ -73,16 +85,24 @@ public final class MainActivity extends Activity {
         root.addView(engine.getView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 1b. Subtle adaptive bottom edge scrim so scrolled text blends softly beneath floating pills
+        // 1a. Dedicated top inset backing view for exact seamless webpage RGB continuity
+        statusBarFill = new View(this);
+        statusBarFill.setBackgroundColor(ThemePalette.DARK_BG);
+        statusBarFill.setClickable(false);
+        statusBarFill.setFocusable(false);
+        root.addView(statusBarFill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+
+        // 1b. Subtle adaptive bottom edge scrim harmonized to exact webpage RGB
         bottomScrim = new View(this);
         bottomScrim.setClickable(false);
         bottomScrim.setFocusable(false);
         FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 108), Gravity.BOTTOM);
         root.addView(bottomScrim, scrimLp);
-        updateBottomScrim(false);
+        updateBottomScrim(ThemePalette.DARK_BG);
 
-        // 2. Adaptive floating bottom bar (Screenshots 1 & 3)
+        // 2. Borderless adaptive floating bottom bar
         bottomBar = new FloatingBottomBar(this);
         bottomBar.setListener(new BarListener());
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
@@ -106,13 +126,13 @@ public final class MainActivity extends Activity {
         findLp.bottomMargin = ThemePalette.dp(this, 82);
         root.addView(findBar, findLp);
 
-        // 4. Exact dark grouped Menu Sheet (Screenshot 2)
+        // 4. Borderless grouped dark Menu Sheet (drag-to-dismiss fixed)
         menuSheet = new MenuSheetView(this);
         menuSheet.setListener(new MenuListener());
         root.addView(menuSheet, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 5. Full-screen Tab Switcher Deck + Spaces + Hibernation
+        // 5. Full-screen Tab Switcher Deck + Space vector icons + Hibernation
         tabSwitcher = new TabSwitcherView(this);
         tabSwitcher.setListener(new SwitcherListener());
         root.addView(tabSwitcher, new FrameLayout.LayoutParams(
@@ -129,7 +149,13 @@ public final class MainActivity extends Activity {
         root.addView(modalSheet, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Apply live system bar insets so content bleeds edge-to-edge while pills float cleanly above nav handle
+        // Smooth crossfade spring driving status bar + statusBarFill + root + bottom scrim
+        chromeColorSpring = new SpringPhysics.SpringRunner(1f, SpringPhysics.STIFFNESS_GENTLE, SpringPhysics.DAMPING_GENTLE);
+        chromeColorSpring.setUpdateListener(t -> {
+            curChromeRgb = ThemePalette.lerpColor(fromChromeRgb, toChromeRgb, Math.max(0f, Math.min(1f, t)));
+            applyChromeRgbImmediate(curChromeRgb);
+        });
+
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top;
             int bottom;
@@ -141,17 +167,22 @@ public final class MainActivity extends Activity {
                 top = getDeprecatedTopInset(insets);
                 bottom = getDeprecatedBottomInset(insets);
             }
-            topInsetPx = top;
-            bottomInsetPx = bottom;
 
-            // Keep WebView cleanly below the status bar (matching Screenshots 1 & 3)
+            // Size top inset backing view cleanly behind status bar icons
+            FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) statusBarFill.getLayoutParams();
+            if (sLp.height != top) {
+                sLp.height = top;
+                statusBarFill.setLayoutParams(sLp);
+            }
+
+            // Keep WebView cleanly below status bar so sampled top-edge RGB flows seamlessly upward
             FrameLayout.LayoutParams wLp = (FrameLayout.LayoutParams) engine.getView().getLayoutParams();
             if (wLp.topMargin != top) {
                 wLp.topMargin = top;
                 engine.getView().setLayoutParams(wLp);
             }
 
-            // Keep floating bar tucked cleanly just above gesture handle
+            // Float bottom bar cleanly above gesture handle
             FrameLayout.LayoutParams bLp = (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
             bLp.bottomMargin = Math.max(ThemePalette.dp(this, 4), bottom - ThemePalette.dp(this, 4));
             bottomBar.setLayoutParams(bLp);
@@ -166,11 +197,10 @@ public final class MainActivity extends Activity {
             return insets;
         });
 
-        // Handle incoming VIEW intent URL if launched from ADB/link, else load sleek Start Page
         String startUrl = extractIntentUrl(getIntent());
         if (startUrl != null) {
             state.activeTab().url = startUrl;
-            state.activeTab().title = BloodCore.displayHost(startUrl);
+            state.activeTab().title = GLCore.displayHost(startUrl);
             engine.loadTab(state.activeTab());
         } else {
             state.activeTab().url = BrowserState.START_URL;
@@ -178,7 +208,7 @@ public final class MainActivity extends Activity {
             engine.loadStartPage();
         }
         syncChrome();
-        applyStatusBarIcons(false);
+        crossfadeSystemChrome(ThemePalette.DARK_BG, false);
     }
 
     @Override
@@ -201,7 +231,6 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (backgroundedAtMs > 0L && (System.currentTimeMillis() - backgroundedAtMs) >= BACKGROUND_HIBERNATE_MS) {
-            // 15s Blood pool background expiry: reload active tab after clearing live WebView
             engine.hibernateForBackground();
             engine.resumeFromBackground();
         } else {
@@ -214,7 +243,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
-        intent.putExtra(Intent.EXTRA_TITLE, "lumen-sync.json");
+        intent.putExtra(Intent.EXTRA_TITLE, "gl-sync.json");
         try {
             startActivityForResult(intent, REQ_EXPORT_SYNC);
         } catch (Exception e) {
@@ -223,9 +252,9 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Sync export failed", Toast.LENGTH_SHORT).show();
                 return;
             }
-            try (FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "lumen-sync.json"))) {
+            try (FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "gl-sync.json"))) {
                 fos.write(json.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "Exported lumen-sync.json to app storage", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Exported gl-sync.json to app storage", Toast.LENGTH_SHORT).show();
             } catch (Exception io) {
                 Toast.makeText(this, "Export failed: " + io.getMessage(), Toast.LENGTH_SHORT).show();
             }
@@ -239,9 +268,9 @@ public final class MainActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_IMPORT_SYNC);
         } catch (Exception e) {
-            File f = new File(getFilesDir(), "lumen-sync.json");
+            File f = new File(getFilesDir(), "gl-sync.json");
             if (!f.exists()) {
-                Toast.makeText(this, "No lumen-sync.json found", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "No gl-sync.json found", Toast.LENGTH_SHORT).show();
                 return;
             }
             try (FileInputStream fis = new FileInputStream(f)) {
@@ -278,7 +307,7 @@ public final class MainActivity extends Activity {
             } finally {
                 if (conn != null) conn.disconnect();
             }
-        }, "lumen-lan-sync").start();
+        }, "gl-lan-sync").start();
     }
 
     private void applyImportedSync(String json) {
@@ -366,7 +395,7 @@ public final class MainActivity extends Activity {
         }
         String extra = intent.getStringExtra("url");
         if (extra != null && !extra.trim().isEmpty()) {
-            return BloodCore.resolveUrl(extra);
+            return GLCore.resolveUrl(extra);
         }
         return null;
     }
@@ -374,7 +403,7 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void setupEdgeToEdge() {
         Window w = getWindow();
-        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setStatusBarColor(ThemePalette.DARK_BG);
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
@@ -386,34 +415,45 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updateBottomScrim(boolean lightBackground) {
+    private void updateBottomScrim(int pageRgb) {
         if (bottomScrim == null) return;
-        android.graphics.drawable.GradientDrawable grad = new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                lightBackground
-                        ? new int[]{0x00FFFFFF, 0x7AFFFFFF, 0xD4FFFFFF}
-                        : new int[]{0x0009090B, 0x7009090B, 0xCC09090B});
+        int opaque = ThemePalette.opaque(pageRgb);
+        GradientDrawable grad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{
+                        ThemePalette.withAlpha(opaque, 0x00),
+                        ThemePalette.withAlpha(opaque, 0x7A),
+                        ThemePalette.withAlpha(opaque, 0xD6)
+                });
         bottomScrim.setBackground(grad);
     }
 
     @SuppressWarnings("deprecation")
-    private void applyStatusBarIcons(boolean lightBackground) {
-        currentThemeIsLight = lightBackground;
-        if (root != null) {
-            root.setBackgroundColor(lightBackground ? Color.WHITE : 0xFF0C0C0C);
+    private void applyChromeRgbImmediate(int rgb) {
+        int opaque = ThemePalette.opaque(rgb);
+        boolean lightIcons = ThemePalette.isLightColor(opaque);
+
+        if (statusBarFill != null) {
+            statusBarFill.setBackgroundColor(opaque);
         }
-        updateBottomScrim(lightBackground);
+        if (root != null) {
+            root.setBackgroundColor(opaque);
+        }
+        updateBottomScrim(opaque);
+
         Window w = getWindow();
+        w.setStatusBarColor(opaque);
+        w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ctrl.setSystemBarsAppearance(lightBackground ? mask : 0, mask);
+                ctrl.setSystemBarsAppearance(lightIcons ? mask : 0, mask);
             }
         } else {
             int flags = w.getDecorView().getSystemUiVisibility();
-            if (lightBackground) {
+            if (lightIcons) {
                 flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             } else {
                 flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -422,13 +462,28 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void crossfadeSystemChrome(int targetRgb, boolean animate) {
+        int opaque = ThemePalette.opaque(targetRgb);
+        if (opaque == toChromeRgb && !chromeColorSpring.isRunning()) {
+            applyChromeRgbImmediate(opaque);
+            return;
+        }
+        fromChromeRgb = curChromeRgb;
+        toChromeRgb = opaque;
+        if (animate) {
+            chromeColorSpring.setImmediate(0f);
+            chromeColorSpring.animateTo(1f);
+        } else {
+            chromeColorSpring.setImmediate(1f);
+        }
+    }
+
     private void syncChrome() {
         BrowserState.Tab active = state.activeTab();
-        Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(BloodCore.displayHost(active.url));
+        Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(GLCore.displayHost(active.url));
         bottomBar.setPage(active.url, fav);
-        bottomBar.setLightMode(active.pageIsLight, true);
+        bottomBar.setPageBackground(active.pageBgColor, active.pageIsLight, true);
 
-        // Build stacked miniature cards (front = active, back = neighboring tab)
         BrowserState.Space sp = state.activeSpace();
         BrowserState.Tab back = null;
         if (sp.tabs.size() >= 2) {
@@ -438,10 +493,10 @@ public final class MainActivity extends Activity {
         bottomBar.updateStackedCards(
                 active.thumbnail,
                 active.pageIsLight,
-                BloodCore.badgeColor(BloodCore.displayHost(active.url)),
+                GLCore.badgeColor(GLCore.displayHost(active.url)),
                 back != null ? back.thumbnail : null,
                 back != null && back.pageIsLight,
-                back != null ? BloodCore.badgeColor(BloodCore.displayHost(back.url)) : 0xFF28282D,
+                back != null ? GLCore.badgeColor(GLCore.displayHost(back.url)) : 0xFF28282D,
                 sp.tabs.size());
     }
 
@@ -464,13 +519,14 @@ public final class MainActivity extends Activity {
         if (bottomScrim != null) bottomScrim.setAlpha(1f);
         scrollAccum = 0;
         syncChrome();
+        crossfadeSystemChrome(state.activeTab().pageBgColor, true);
     }
 
     private void openUrlInCurrentOrNewTab(String rawInput, boolean newTab) {
-        String url = BloodCore.resolveUrl(rawInput);
+        String url = GLCore.resolveUrl(rawInput);
         if (newTab) {
             snapshotCurrentTab();
-            state.addTab(url, BloodCore.displayHost(url), true);
+            state.addTab(url, GLCore.displayHost(url), true);
             engine.loadTab(state.activeTab());
         } else {
             engine.loadUrl(url);
@@ -480,13 +536,21 @@ public final class MainActivity extends Activity {
         syncChrome();
     }
 
+    private void saveNtpPrefs() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_NTP_HISTORY, state.showHistoryOnNewTab)
+                .putBoolean(KEY_NTP_FAVORITES, state.showFavoritesOnNewTab)
+                .apply();
+        engine.refreshStartPageIfVisible();
+    }
+
     private final class WebCallbacks implements WebEngine.Callbacks {
         @Override
         public void onPageChanged(String url, String title) {
             syncChrome();
             if (menuSheet.isOpen()) {
                 String label = (title != null && !title.isEmpty() && !title.equals("New Tab"))
-                        ? title : BloodCore.displayHost(url);
+                        ? title : GLCore.displayHost(url);
                 menuSheet.updateNav(label, engine.canGoBack(), engine.canGoForward());
             }
         }
@@ -502,7 +566,6 @@ public final class MainActivity extends Activity {
                 }, 900);
             }
             if (progress == 100 && !BrowserState.START_URL.equals(engine.getCurrentUrl())) {
-                // Capture tiny RGB_565 preview once loaded so stacked tabs look alive!
                 engine.getView().postDelayed(() -> {
                     snapshotCurrentTab();
                     syncChrome();
@@ -511,10 +574,10 @@ public final class MainActivity extends Activity {
         }
 
         @Override
-        public void onThemeDetected(boolean isLight) {
-            bottomBar.setLightMode(isLight, true);
-            if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !omniboxSheet.isOpen()) {
-                applyStatusBarIcons(isLight);
+        public void onThemeDetected(int bgColorRgb, boolean isLight) {
+            bottomBar.setPageBackground(bgColorRgb, isLight, true);
+            if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !omniboxSheet.isOpen() && !modalSheet.isOpen()) {
+                crossfadeSystemChrome(bgColorRgb, true);
             }
         }
 
@@ -553,7 +616,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onOpenOmnibox() {
-            applyStatusBarIcons(false);
+            crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             omniboxSheet.show(state, engine.getCurrentUrl(), false);
         }
 
@@ -570,13 +633,13 @@ public final class MainActivity extends Activity {
         @Override
         public void onTabsClicked() {
             snapshotCurrentTab();
-            applyStatusBarIcons(false);
+            crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             tabSwitcher.show(state);
         }
 
         @Override
         public void onPillClicked() {
-            applyStatusBarIcons(false);
+            crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             omniboxSheet.show(state, engine.getCurrentUrl(), false);
         }
 
@@ -584,8 +647,8 @@ public final class MainActivity extends Activity {
         public void onMoreClicked() {
             BrowserState.Tab t = state.activeTab();
             String label = (t.title != null && !t.title.isEmpty() && !BrowserState.START_URL.equals(t.url))
-                    ? t.title : BloodCore.displayHost(t.url);
-            applyStatusBarIcons(false);
+                    ? t.title : GLCore.displayHost(t.url);
+            crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             menuSheet.show(label, engine.canGoBack(), engine.canGoForward(),
                     t.nightShade || state.nightShadeGlobal,
                     t.zoomPct, t.desktopSite, state.blocking, state.blockedTotal);
@@ -593,7 +656,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onNewTabClicked() {
-            applyStatusBarIcons(false);
+            crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             omniboxSheet.show(state, "", true);
         }
 
@@ -645,6 +708,7 @@ public final class MainActivity extends Activity {
                     url -> openUrlInCurrentOrNewTab(url, false),
                     () -> {
                         state.clearHistory();
+                        engine.refreshStartPageIfVisible();
                         Toast.makeText(MainActivity.this, "History cleared", Toast.LENGTH_SHORT).show();
                     });
         }
@@ -680,7 +744,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onToggleAdBlock(boolean enabled) {
             state.blocking = enabled;
-            BloodCore.setAdblockLevel(enabled ? state.adblockLevel : 0);
+            GLCore.setAdblockLevel(enabled ? state.adblockLevel : 0);
             Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (381 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
         }
 
@@ -688,6 +752,14 @@ public final class MainActivity extends Activity {
         public void onSiteSettings() {
             modalSheet.showSiteSettings(state, new ModalListSheetView.SiteSettingsCallback() {
                 @Override public void onToggleJavaScript(boolean enabled) { engine.setJavaScriptEnabled(enabled); }
+                @Override public void onToggleShowHistoryOnNewTab(boolean enabled) {
+                    state.showHistoryOnNewTab = enabled;
+                    saveNtpPrefs();
+                }
+                @Override public void onToggleShowFavoritesOnNewTab(boolean enabled) {
+                    state.showFavoritesOnNewTab = enabled;
+                    saveNtpPrefs();
+                }
                 @Override public void onClearData() {
                     engine.clearCacheAndCookies();
                     Toast.makeText(MainActivity.this, "Cache & cookies cleared", Toast.LENGTH_SHORT).show();
@@ -715,12 +787,15 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onDismissed() {
-            applyStatusBarIcons(state.activeTab().pageIsLight);
+            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
         }
     }
 
     private final class SwitcherListener implements TabSwitcherView.Listener {
-        @Override public void onSelectTab(int spaceIdx, int tabIdx) { switchToTab(spaceIdx, tabIdx); applyStatusBarIcons(state.activeTab().pageIsLight); }
+        @Override public void onSelectTab(int spaceIdx, int tabIdx) {
+            switchToTab(spaceIdx, tabIdx);
+            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+        }
         @Override public void onCloseTab(int spaceIdx, int tabIdx) {
             boolean wasActive = (spaceIdx == state.currentSpace && tabIdx == state.activeSpace().selected);
             state.closeTab(spaceIdx, tabIdx);
@@ -747,7 +822,10 @@ public final class MainActivity extends Activity {
             t.pinned = !t.pinned;
             tabSwitcher.refresh();
         }
-        @Override public void onDone() { applyStatusBarIcons(state.activeTab().pageIsLight); syncChrome(); }
+        @Override public void onDone() {
+            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+            syncChrome();
+        }
     }
 
     private final class OmniboxListener implements OmniboxSheetView.Listener {

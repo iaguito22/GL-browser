@@ -1,6 +1,6 @@
-namespace lumen_mobile
+namespace gl_mobile
 
-// Action / command constants aligned with core/lumen_mobile.h and Android UI.
+// Action / command constants aligned with core/gl_mobile.h and Android UI.
 pub const CMD_GET_STATE: i32 = 0
 pub const CMD_SELECT_TAB: i32 = 1
 pub const CMD_CLOSE_TAB: i32 = 2
@@ -158,7 +158,7 @@ priv fn hash_host_color(host: str) -> u32 {
 
 pub fn favicon_badge(url: str) -> FaviconBadge {
     if url.is_empty() {
-        return FaviconBadge { ch: 76, argb: 0xFFE8253E } // 'L' Blood red
+        return FaviconBadge { ch: 71, argb: 0xFFE8253E } // 'G' accent
     }
     let v = std.url.parse_view(url) ?? return FaviconBadge { ch: 63, argb: 0xFF52525B }
     let host = v.host
@@ -178,7 +178,7 @@ pub fn favicon_badge(url: str) -> FaviconBadge {
     } else if host.len() > 5 && ascii_lower_eq_range(host, 0, 2, "m.") {
         off = 2
     }
-    let first = if off < host.len() { ascii_upper(host.byte(off)) } else { 76 }
+    let first = if off < host.len() { ascii_upper(host.byte(off)) } else { 71 }
     if host_matches_domain(host, "blood-lang.org") {
         return FaviconBadge { ch: 66, argb: 0xFFE8253E } // Blood red 'B'
     }
@@ -215,7 +215,7 @@ pub fn favicon_badge(url: str) -> FaviconBadge {
     if host_matches_domain(host, "twitch.tv") {
         return FaviconBadge { ch: 84, argb: 0xFF9146FF }
     }
-    let ch = if (first >= 65 && first <= 90) || (first >= 48 && first <= 57) { first } else { 76 }
+    let ch = if (first >= 65 && first <= 90) || (first >= 48 && first <= 57) { first } else { 71 }
     FaviconBadge { ch: ch, argb: hash_host_color(host) }
 }
 

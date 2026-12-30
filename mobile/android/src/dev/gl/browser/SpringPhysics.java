@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
@@ -8,17 +8,20 @@ import android.view.View;
 
 /**
  * Lightweight 60/120fps damped harmonic spring engine backed by Choreographer.
- * Matches Blood core motion.blood constants while running zero-alloc on the UI thread.
+ * Tuned for silky, weighty, zero-wobble mobile sheets & floating chrome.
  */
 public final class SpringPhysics {
-    public static final float STIFFNESS_SNAPPY = 420f;
-    public static final float DAMPING_SNAPPY = 32f;
+    public static final float STIFFNESS_SNAPPY = 460f;
+    public static final float DAMPING_SNAPPY = 36f;
 
-    public static final float STIFFNESS_SHEET = 360f;
-    public static final float DAMPING_SHEET = 33f;
+    public static final float STIFFNESS_SHEET = 420f;
+    public static final float DAMPING_SHEET = 38f;
 
-    public static final float STIFFNESS_GENTLE = 260f;
-    public static final float DAMPING_GENTLE = 26f;
+    public static final float STIFFNESS_DISMISS = 540f;
+    public static final float DAMPING_DISMISS = 44f;
+
+    public static final float STIFFNESS_GENTLE = 290f;
+    public static final float DAMPING_GENTLE = 30f;
 
     public interface UpdateListener {
         void onUpdate(float value);
@@ -135,8 +138,7 @@ public final class SpringPhysics {
             if (dt > 0.032f) {
                 dt = 0.032f;
             }
-            // Sub-step twice for unconditional stability on 60Hz/120Hz displays.
-            int steps = dt > 0.014f ? 2 : 1;
+            int steps = dt > 0.012f ? 2 : 1;
             float subDt = dt / steps;
             for (int i = 0; i < steps; i++) {
                 float disp = value - target;
@@ -149,8 +151,8 @@ public final class SpringPhysics {
                 updateListener.onUpdate(value);
             }
 
-            float eps = Math.abs(target) > 10f ? 0.25f : 0.001f;
-            float vEps = Math.abs(target) > 10f ? 2.5f : 0.01f;
+            float eps = Math.abs(target) > 10f ? 0.2f : 0.0008f;
+            float vEps = Math.abs(target) > 10f ? 2.0f : 0.008f;
             if (Math.abs(value - target) <= eps && Math.abs(velocity) <= vEps) {
                 value = target;
                 velocity = 0f;
@@ -167,13 +169,9 @@ public final class SpringPhysics {
         }
     }
 
-    /**
-     * Attaches a silky tactile press-down scale (0.94x) to any clickable view
-     * without interfering with its OnClickListener.
-     */
     @SuppressLint("ClickableViewAccessibility")
     public static void attachPressScale(View view, float downScale) {
-        final SpringRunner runner = new SpringRunner(1f, STIFFNESS_SNAPPY, 26f);
+        final SpringRunner runner = new SpringRunner(1f, STIFFNESS_SNAPPY, 30f);
         runner.setUpdateListener(s -> {
             view.setScaleX(s);
             view.setScaleY(s);

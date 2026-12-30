@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.content.Context;
 import android.graphics.Canvas;
@@ -8,14 +8,35 @@ import android.graphics.RectF;
 import android.view.View;
 
 /**
- * Crisp Canvas-drawn vector icons matching Screenshots 1, 2, and 3 with zero PNG/vector-drawable bloat.
+ * Crisp Canvas-drawn vector icons with zero drawable bloat.
+ * Includes the 9 Desktop-aligned Space icons:
+ * Home, Briefcase, Code, Music, Star, Heart, Globe, Book, Gamepad.
  */
 public final class Icons {
     public enum Kind {
         BACK, FORWARD, RELOAD, STOP, PLUS, MORE,
         READER, LINK, SHARE, CLOSE, SEARCH, MOON,
         STAR, STAR_FILLED, TRASH, CHEVRON_RIGHT, CHEVRON_UP, CHEVRON_DOWN,
-        HIBERNATE, CHECK
+        HIBERNATE, CHECK,
+        // 9 Desktop Space icons
+        SPACE_HOME, SPACE_BRIEFCASE, SPACE_CODE, SPACE_MUSIC,
+        SPACE_STAR, SPACE_HEART, SPACE_GLOBE, SPACE_BOOK, SPACE_GAMEPAD
+    }
+
+    private static final Kind[] SPACE_ICONS = {
+            Kind.SPACE_HOME,
+            Kind.SPACE_BRIEFCASE,
+            Kind.SPACE_CODE,
+            Kind.SPACE_MUSIC,
+            Kind.SPACE_STAR,
+            Kind.SPACE_HEART,
+            Kind.SPACE_GLOBE,
+            Kind.SPACE_BOOK,
+            Kind.SPACE_GAMEPAD
+    };
+
+    public static Kind spaceIconKind(int index) {
+        return SPACE_ICONS[Math.abs(index) % SPACE_ICONS.length];
     }
 
     public static View makeView(Context ctx, Kind kind, int sizeDp, int color, float strokeDp) {
@@ -32,8 +53,7 @@ public final class Icons {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final RectF rect = new RectF();
-        private float strokePx;
-        private float tintAlpha = 1f;
+        private final float strokePx;
 
         public IconView(Context ctx, Kind kind, int color, float strokeDp) {
             super(ctx);
@@ -55,7 +75,6 @@ public final class Icons {
         }
 
         public void setTintAlpha(float a) {
-            tintAlpha = a;
             setAlpha(a);
         }
 
@@ -65,7 +84,7 @@ public final class Icons {
             float h = getHeight();
             float cx = w * 0.5f;
             float cy = h * 0.5f;
-            float s = Math.min(w, h) * 0.34f;
+            float s = Math.min(w, h) * 0.36f;
             path.reset();
 
             switch (kind) {
@@ -184,9 +203,10 @@ public final class Icons {
                     break;
                 }
                 case STAR:
-                case STAR_FILLED: {
-                    double outer = s * 0.86f;
-                    double inner = s * 0.38f;
+                case STAR_FILLED:
+                case SPACE_STAR: {
+                    double outer = s * 0.90f;
+                    double inner = s * 0.42f;
                     for (int i = 0; i < 10; i++) {
                         double rad = (i % 2 == 0) ? outer : inner;
                         double angle = Math.toRadians(-90 + i * 36);
@@ -211,6 +231,98 @@ public final class Icons {
                     path.lineTo(cx - s * 0.18f, cy + s * 0.52f);
                     path.lineTo(cx + s * 0.7f, cy - s * 0.45f);
                     c.drawPath(path, paint);
+                    break;
+                }
+                case SPACE_HOME: {
+                    path.moveTo(cx - s * 0.92f, cy - s * 0.05f);
+                    path.lineTo(cx, cy - s * 0.88f);
+                    path.lineTo(cx + s * 0.92f, cy - s * 0.05f);
+                    c.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(cx - s * 0.66f, cy - s * 0.1f);
+                    path.lineTo(cx - s * 0.66f, cy + s * 0.82f);
+                    path.lineTo(cx + s * 0.66f, cy + s * 0.82f);
+                    path.lineTo(cx + s * 0.66f, cy - s * 0.1f);
+                    c.drawPath(path, paint);
+                    break;
+                }
+                case SPACE_BRIEFCASE: {
+                    rect.set(cx - s * 0.88f, cy - s * 0.36f, cx + s * 0.88f, cy + s * 0.78f);
+                    c.drawRoundRect(rect, s * 0.2f, s * 0.2f, paint);
+                    path.moveTo(cx - s * 0.36f, cy - s * 0.36f);
+                    path.lineTo(cx - s * 0.36f, cy - s * 0.74f);
+                    path.lineTo(cx + s * 0.36f, cy - s * 0.74f);
+                    path.lineTo(cx + s * 0.36f, cy - s * 0.36f);
+                    c.drawPath(path, paint);
+                    c.drawLine(cx - s * 0.84f, cy + s * 0.1f, cx + s * 0.84f, cy + s * 0.1f, paint);
+                    break;
+                }
+                case SPACE_CODE: {
+                    path.moveTo(cx - s * 0.48f, cy - s * 0.46f);
+                    path.lineTo(cx - s * 0.94f, cy);
+                    path.lineTo(cx - s * 0.48f, cy + s * 0.46f);
+                    c.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(cx + s * 0.48f, cy - s * 0.46f);
+                    path.lineTo(cx + s * 0.94f, cy);
+                    path.lineTo(cx + s * 0.48f, cy + s * 0.46f);
+                    c.drawPath(path, paint);
+                    c.drawLine(cx + s * 0.16f, cy - s * 0.62f, cx - s * 0.16f, cy + s * 0.62f, paint);
+                    break;
+                }
+                case SPACE_MUSIC: {
+                    c.drawCircle(cx - s * 0.46f, cy + s * 0.56f, s * 0.28f, paint);
+                    c.drawCircle(cx + s * 0.46f, cy + s * 0.38f, s * 0.28f, paint);
+                    path.moveTo(cx - s * 0.18f, cy + s * 0.56f);
+                    path.lineTo(cx - s * 0.18f, cy - s * 0.56f);
+                    path.lineTo(cx + s * 0.74f, cy - s * 0.76f);
+                    path.lineTo(cx + s * 0.74f, cy + s * 0.38f);
+                    c.drawPath(path, paint);
+                    break;
+                }
+                case SPACE_HEART: {
+                    path.moveTo(cx, cy + s * 0.8f);
+                    path.cubicTo(cx - s * 0.95f, cy + s * 0.18f, cx - s * 1.05f, cy - s * 0.68f, cx - s * 0.44f, cy - s * 0.72f);
+                    path.cubicTo(cx - s * 0.16f, cy - s * 0.74f, cx, cy - s * 0.5f, cx, cy - s * 0.4f);
+                    path.cubicTo(cx, cy - s * 0.5f, cx + s * 0.16f, cy - s * 0.74f, cx + s * 0.44f, cy - s * 0.72f);
+                    path.cubicTo(cx + s * 1.05f, cy - s * 0.68f, cx + s * 0.95f, cy + s * 0.18f, cx, cy + s * 0.8f);
+                    c.drawPath(path, paint);
+                    break;
+                }
+                case SPACE_GLOBE: {
+                    float r = s * 0.84f;
+                    c.drawCircle(cx, cy, r, paint);
+                    rect.set(cx - r * 0.46f, cy - r, cx + r * 0.46f, cy + r);
+                    c.drawOval(rect, paint);
+                    c.drawLine(cx - r, cy, cx + r, cy, paint);
+                    break;
+                }
+                case SPACE_BOOK: {
+                    path.moveTo(cx, cy - s * 0.56f);
+                    path.lineTo(cx, cy + s * 0.72f);
+                    c.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(cx, cy - s * 0.56f);
+                    path.quadTo(cx - s * 0.44f, cy - s * 0.76f, cx - s * 0.88f, cy - s * 0.52f);
+                    path.lineTo(cx - s * 0.88f, cy + s * 0.54f);
+                    path.quadTo(cx - s * 0.44f, cy + s * 0.34f, cx, cy + s * 0.72f);
+                    c.drawPath(path, paint);
+                    path.reset();
+                    path.moveTo(cx, cy - s * 0.56f);
+                    path.quadTo(cx + s * 0.44f, cy - s * 0.76f, cx + s * 0.88f, cy - s * 0.52f);
+                    path.lineTo(cx + s * 0.88f, cy + s * 0.54f);
+                    path.quadTo(cx + s * 0.44f, cy + s * 0.34f, cx, cy + s * 0.72f);
+                    c.drawPath(path, paint);
+                    break;
+                }
+                case SPACE_GAMEPAD: {
+                    rect.set(cx - s * 0.94f, cy - s * 0.48f, cx + s * 0.94f, cy + s * 0.56f);
+                    c.drawRoundRect(rect, s * 0.48f, s * 0.48f, paint);
+                    c.drawLine(cx - s * 0.56f, cy + s * 0.04f, cx - s * 0.22f, cy + s * 0.04f, paint);
+                    c.drawLine(cx - s * 0.39f, cy - s * 0.13f, cx - s * 0.39f, cy + s * 0.21f, paint);
+                    float dotR = Math.max(1.8f, s * 0.11f);
+                    c.drawCircle(cx + s * 0.36f, cy - s * 0.08f, dotR, fillPaint);
+                    c.drawCircle(cx + s * 0.54f, cy + s * 0.16f, dotR, fillPaint);
                     break;
                 }
             }

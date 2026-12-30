@@ -1,42 +1,42 @@
-# Lumen
+# GL Browser (`v0.0.5`)
 
-Navegador ultraligero para **Windows x64** (`Lumen.exe`) y **Android** (`lumen-mobile.apk`), construido con **Blood 0.0.26**, **Direct2D 1.1 + DirectComposition + DirectWrite** (chrome 100% GPU, **0 GDI+**) y **WebView2** / **Android WebView**.
+Ultra-lightweight **Windows x64** (`GL.exe`) and **Android** (`GL.apk`) browser built with **Blood 0.0.26**, **Direct2D 1.1 + DirectComposition + DirectWrite** (**0 GDI+**), and **WebView2** / **Android WebView**.
 
-## Release `v0.0.4`
+## Release `v0.0.5`
 
-- **`Lumen.exe`** (`1,123,328` B / `1.07 MiB`, Windows x64) — [Descargar](https://github.com/iaguito22/lumen/releases/download/v0.0.4/Lumen.exe)
-- **`lumen-mobile.apk`** (`652,143` B / `636.9 KiB`, Android con core real Blood `arm64-v8a`) — [Descargar](https://github.com/iaguito22/lumen/releases/download/v0.0.4/lumen-mobile.apk)
+- **`GL.exe`** (`1,158,144` B / `1.10 MiB`, Windows x64) — [Download](https://github.com/iago22/GL/releases/download/v0.0.5/GL.exe)
+- **`GL.apk`** (`668,518` B / `652.8 KiB`, Android `dev.gl.browser`, real Blood `arm64-v8a` core) — [Download](https://github.com/iago22/GL/releases/download/v0.0.5/GL.apk)
 
-## Novedades `v0.0.4`
+## What's New in `v0.0.5`
 
-### Desktop (Direct2D 1.1 + `ID2D1GaussianBlur` + Zen Features)
-- **Blur gaussiano real en GPU (`ID2D1GaussianBlur`):** desenfoque esmerilado auténtico detrás del buscador (`Ctrl+T` / `Ctrl+L`), Ajustes (`Ctrl+,`), popover de Shields, popover de Descargas e Historial (`Ctrl+Y`). Cero coste durante navegación normal.
-- **Estética Zen refinada:** borde exterior fino de `1px`, barra URL más limpia con página activa, iconos de globo monocromo para IPs/webs sin favicon, **temas e iconos propios por Space** (9 temas + 9 iconos) y simulador **`LIVE PREVIEW`** actualizado en Ajustes (*Split View*, *Night Shade*, *Compact Floating URL Pill*).
-- **Descargas integradas (`downloads.hpp`):** botón **`↓`** en el pie derecho de la sidebar con anillo de progreso circular y popover con progreso, abrir archivo, mostrar en carpeta y limpiar.
-- **Audio / Mute (`ICoreWebView2_8`):** icono de altavoz interactivo en pestañas y favoritos cuando reproducen audio.
-- **Night Shade por sitio:** CSS oscuro en Blood (`lumen_night_shade_css`) con `invert(0.92) hue-rotate(180deg)` y `background:#ffffff` (invierte páginas blancas a `#141414` preservando imágenes/vídeos/SVG/canvas).
-- **Glance (Peek mejorado):** navegación `← → ↻` integrada y expansión a pestaña **conservando el controlador vivo** (sin recargar ni perder estado).
-- **Más productividad:** **Zoom por dominio** (`Ctrl+=`/`-`/`0`, badge en URL), **Historial buscable (`Ctrl+Y`)**, **Compact Mode con URL flotante** (`Ctrl+S`), **mover pestaña a otro Space**, **duplicar**, **copiar URL**, rueda horizontal para cambiar Space, carpetas personalizadas en `PINNED`, drag-and-drop y `Ctrl+Shift+T`.
-- **Limpieza de slop:** `−85 líneas / −2.7 KB` en Desktop y `−36 líneas / −1.2 KB` en Mobile (`0` warnings C++, `0` findings/dead en Blood).
+### Desktop (`GL.exe`)
+- **Full `GL` rebrand:** `GLBrowser` window class, `GL` titles, `gl_*` C ABI (`glhost.lib`), `GL_HOME` / `GL_PROFILE`, `%LOCALAPPDATA%\GL`, and `gl-sync.json`.
+- **Ultra-clean borderless UI:** naked tinted Space icon, borderless ghost `↺ N` reopen button, crisp line-art globe fallback, whisper-soft active tab pill (`0x1effffff`, zero border), flat `+ New Tab` row, and symmetric footer (**Gear · Space dots · Downloads**) with right-click **Space Context Menu** (`New`, `Rename`, `Customize`, `Delete Space` via `action 50`).
+- **3 Tab Layouts + Live Preview (`tab_layout`):**
+  - `0` **Left Sidebar** (classic vertical).
+  - `1` **Right Sidebar** (mirrored, right-edge auto-reveal).
+  - `2` **Single-Row Horizontal** (`40px` bar where the expanded active tab doubles as the inline address bar).
+- **Full Compact Mode:** `compact_float_url = false` default — pure edge-to-edge webpage when collapsed; edge hover peeks chrome back.
+- **Razor-sleek Split View:** `6px` gap with `1px` center hairline that blooms on hover + floating `×` close pill (never clips behind WebView2).
+- **Inertial scrolling & overlay scrollbars:** spring-smoothed wheel scrolling with `2.5px → 5px` pill scrollbars that fade out after ~800ms idle.
+- **GPU frosted glass:** `ID2D1GaussianBlur` behind Command Bar, Settings, Shields, Downloads, and History (`Ctrl+Y`).
 
-### Mobile (`lumen-mobile.apk`, `636.9 KiB`)
-- **Paridad total del adblocker:** **381 dominios** (`199` Standard + `182` Aggressive) + **19 tokens de ruta** + **347 B de CSS cosmético condicional** en `arm64-v8a` (Blood real) y shim `x86_64` para emulador.
-- **`SyncBundle JSON v2` (PC ↔ Móvil):** Export/Import en *Site Settings* + campo **`PC LAN Sync URL`** con botón **`Pull`**.
+### Mobile (`GL.apk`)
+- **100% `GL` rebrand:** `dev.gl.browser`, `GLApp`, `GLCore`, `libgl_core.so` (16 KB aligned, 12 `gl_*` exports), `gl-sync.json`.
+- **Seamless status bar RGB continuity:** samples top-edge webpage RGB and crossfades `statusBarColor` + icons by luminance.
+- **Space vector icons:** 9 Desktop-aligned vector icons replace colored dots in the Tab Switcher.
+- **Smooth drag-to-dismiss Menu Sheet:** `onInterceptTouchEvent` + `VelocityTracker` 1:1 drag from header or top of scroll.
+- **Minimal History-only New Tab:** zero recommendations or slop, customizable in Site Settings (`Show History` / `Show Favorites`).
 
-## Benchmarks y verificación
+## Verification
 
-- **Blood core:**
-  - Desktop: `blood test --release` **`22/22`**, `6/6 × 128` propiedades, `0` lint/dead.
-  - Mobile: `blood test --release` **`9/9`**, `2/2 × 128` propiedades, `0` lint/dead.
-- **Speedometer 3.1 (mismo PC, ~`1055×750 @ 1.25×`):**
-  - `Lumen v0.0.3` (`D2D + d3d11/RTX 3050`): **`27.9 ± 1.4`** (`844.1 MB` priv pico)
-  - `Lumen v0.0.4` (`D2D + GaussianBlur + d3d11/RTX 3050`): **`27.0 ± 1.7`** (`887.3 MB` priv pico)
-  - `Brave` (`Chrome 159.0`): `25.4 ± 1.4` (`1,158 MB` priv pico)
-  - `Helium` (`Chrome 158.0`): `23.3 ± 1.3` (`1,167 MB` priv pico)
-- **Desktop QA:** `smoke.py` **PASS** (`875px` scroll restore, hibernación 15s con `0` procesos web, 100 pestañas = `26.25 MiB` priv / `1` renderizador) y `glass_test.py` **PASS**.
-- **Mobile QA (`oto10wh`):** **0 crashes**, `52` rastreadores bloqueados en `/dark`, `381 rules · 19 path tokens` visibles en menú y *Site Settings*.
+- **Desktop Blood core:** `blood check` ok, `blood test --release` **`23/23`**, `6/6 × 128` seeded properties, `0` lint/dead.
+- **Desktop host:** `0` warnings (`-Wall -Wextra -Werror`), **`0` GDI+**.
+- **Desktop QA:** `smoke.py` and `glass_test.py` **PASS**.
+- **Mobile Blood core:** `blood check` ok, `blood test --release` **`9/9`**, `0` lint/dead.
+- **Adblock parity:** 381 domains (`199` Standard + `182` Aggressive), 19 path tokens, 347 B cosmetic CSS.
 
-## Compilación
+## Build
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1

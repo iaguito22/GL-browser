@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 priv const MAX_SUGGESTIONS: u64 = 12
 

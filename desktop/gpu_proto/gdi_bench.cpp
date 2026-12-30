@@ -306,7 +306,7 @@ struct GdiChrome {
             box(g, {10.f, pillY, kSideW - 20.f, 37.f}, 10.f, 0x26ffffff, 0x16ffffff);
             topSheen(g, {10.f, pillY, kSideW - 20.f, 37.f}, 10.f, 0x1cffffff);
 
-            static const wchar_t *tabTitles[5] = {L"Lumen Desktop — GPU Chrome", L"GitHub · blood-lang",
+            static const wchar_t *tabTitles[5] = {L"GL Desktop — GPU Chrome", L"GitHub · blood-lang",
                                                   L"Speedometer 3.1", L"Direct2D Reference", L"MDN Web Docs"};
             static const DWORD tabCols[5] = {0xffffbd72, 0xfff6f5fa, 0xff76c8d6, 0xffb5a0fe, 0xff94d2ac};
             for (int i = 0; i < 5; i++) {
@@ -372,7 +372,7 @@ struct GdiChrome {
             topSheen(g, {m.X + 8.f, selY, mw - 16.f, 55.f}, 10.f, 0x14ffffff);
 
             static const wchar_t *rNames[7] = {
-                L"Switch to tab  ·  Lumen Desktop",   L"GitHub — blood-lang/blood",
+                L"Switch to tab  ·  GL Desktop",      L"GitHub — blood-lang/blood",
                 L"Speedometer 3.1 Benchmark",         L"YouTube — Music & Tech",
                 L"Spotify — Focus Playlist",          L"Settings  ·  Appearance, Adblock",
                 L"Create new space",
@@ -429,11 +429,11 @@ int main() {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"LumenGdiProto";
+    wc.lpszClassName = L"GLGdiProto";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"LumenGdiProto",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"GLGdiProto",
                                 WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE, 160, 40, kPhysW, kPhysH, nullptr,
                                 nullptr, wc.hInstance, nullptr);
     DWM_SYSTEMBACKDROP_TYPE material = DWMSBT_TRANSIENTWINDOW;
@@ -486,7 +486,7 @@ int main() {
     Stats sb = calcStats(blitMs);
     Stats st = calcStats(totalMs);
 
-    printf("=== GDI+ (Current Lumen Pattern) Benchmark ===\n");
+    printf("=== GDI+ (Legacy Pattern) Benchmark ===\n");
     printf("Resolution: %dx%d (%.0fx%.0f @ %.2fx DPI)\n", kPhysW, kPhysH, kLogicalW, kLogicalH, kDpi);
     printf("Mem before GDI+:       priv=%.2f MiB  ws=%.2f MiB\n", memBefore.privMiB, memBefore.wsMiB);
     printf("Mem after warmup:      priv=%.2f MiB  ws=%.2f MiB  (delta priv=+%.2f MiB, ws=+%.2f MiB)\n",

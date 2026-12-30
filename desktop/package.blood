@@ -1,11 +1,11 @@
 Package {
-    name: "lumen"
+    name: "gl"
     version: "0.1.0"
-    entry: "lumen.main"
+    entry: "gl.main"
     ffi: .Some { value: Ffi {
-        symbols: ["lumen_*"]
+        symbols: ["gl_*"]
         windows: Link {
-            libs: ["lumenhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "d3d11", "dxgi", "d2d1", "dwrite", "dcomp", "comctl32", "windowscodecs", "urlmon", "uuid"]
+            libs: ["glhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "d3d11", "dxgi", "d2d1", "dwrite", "dcomp", "comctl32", "windowscodecs", "urlmon", "uuid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }

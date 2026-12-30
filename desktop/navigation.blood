@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 pub fn web(url: str) -> bool {
     let v = std.url.parse_view(url) ?? return false

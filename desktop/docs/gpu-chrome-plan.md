@@ -1,6 +1,6 @@
-# Lumen Desktop — GPU Chrome Plan (Direct2D + DirectComposition + DirectWrite)
+# GL Desktop — GPU Chrome Plan (Direct2D + DirectComposition + DirectWrite)
 
-**Verdict: GO** (recommended for Lumen Desktop v3 — keep standalone prototype in `desktop/gpu_proto/` until migration branch lands).
+**Verdict: GO** (shipped in GL Desktop v0.0.3+; standalone prototype kept in `desktop/gpu_proto/`).
 
 Replacing CPU GDI+ (`Bitmap` + `ColorMatrix` + `SetDIBitsToDevice`) with native Windows **Direct2D 1.1 + DirectComposition + DirectWrite** delivers a **31.7×–57.5× speedup** on full-window chrome frames (from **81.65 ms** live / **124.67 ms** bench down to **1.42 ms pipelined / 2.58 ms synced** at `1600×1000`), unlocks locked **120Hz/144Hz+** animations with crisp DirectWrite text, adds **0 KB of external dependencies** (actually **6.1 KB smaller** binary than GDI+!), and passes **100% of DWM Acrylic alpha glass and `topmost=FALSE` child-HWND z-order checks**.
 
@@ -10,17 +10,17 @@ The sole trade-off is **~+20–22 MiB host Private Bytes** (`~7 MiB → ~27–29
 
 ## 1. Verified Benchmark Results
 
-- **Hardware / Toolchain:** Windows 11, AMD Ryzen 7 5800H / **AMD Radeon(TM) Graphics** (iGPU, `495.8 MiB` dedicated VRAM, `WARP=NO`), `clang-23.exe -O2 -Wall -Wextra -Werror` via [env.ps1](file:///C:/Users/iago/.t3/scratch/2026-12-30-goal-swarm-ves-el-hilo-4c334c2b/lumen-repo/desktop/env.ps1), zero external libraries.
-- **Resolution:** `1600×1000` physical (`1280×800 @ 1.25×` DPI) for standalone benches; `1625×957 @ 1.25×` DPI for live `Lumen.exe`.
+- **Hardware / Toolchain:** Windows 11, AMD Ryzen 7 5800H / **AMD Radeon(TM) Graphics** (iGPU, `495.8 MiB` dedicated VRAM, `WARP=NO`), `clang-23.exe -O2 -Wall -Wextra -Werror` via `desktop/env.ps1`, zero external libraries.
+- **Resolution:** `1600×1000` physical (`1280×800 @ 1.25×` DPI) for standalone benches; `1625×957 @ 1.25×` DPI for live `GL.exe` (legacy GDI+ baseline).
 - **Reproduce:** `desktop/gpu_proto/build_proto.ps1`, `d2d_bench.exe`, `gdi_bench.exe`, and `python desktop/gpu_proto/verify_proto.py`.
 
-### Frame Time & Throughput (100 frames, except live `Lumen.exe` = 30 synchronous `WM_PAINT`)
+### Frame Time & Throughput (100 frames, except live legacy `GL.exe` = 30 synchronous `WM_PAINT`)
 
 | Renderer | Mode | Avg (ms) | p50 (ms) | p95 (ms) | Min / Max (ms) | Throughput | 1-Core CPU % |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **GDI+ (`gdi_bench.exe`)** | Full frame + `SetDIBitsToDevice` | **124.666** | 123.781 | **128.531** | 122.48 / 153.03 | **8.0 FPS** | 99.1% |
-| **Live `Lumen.exe` (GDI+)** | Full `WM_PAINT` (blank + Cmd Bar) | **81.650** | 81.645 | **87.718** | 77.47 / 87.89 | **12.2 FPS** | — |
-| **Live `Lumen.exe` (GDI+)** | Sidebar-only `WM_PAINT` (w/ web tab) | **2.192** | — | **2.774** | 1.93 / 3.31 | ~456 FPS | — |
+| **Live `GL.exe` (legacy GDI+)** | Full `WM_PAINT` (blank + Cmd Bar) | **81.650** | 81.645 | **87.718** | 77.47 / 87.89 | **12.2 FPS** | — |
+| **Live `GL.exe` (legacy GDI+)** | Sidebar-only `WM_PAINT` (w/ web tab) | **2.192** | — | **2.774** | 1.93 / 3.31 | ~456 FPS | — |
 | **D2D1+DComp (`PushLayer`)** | Synced (`flushGpu`) | 2.998 | 2.643 | 4.274 | 2.35 / 9.33 | 333.5 FPS | 119.9% |
 | **D2D1+DComp (`PushLayer`)** | Pipelined (real 120Hz+ loop) | 1.897 | 1.606 | 3.095 | 1.32 / 3.54 | 527.2 FPS | 130.7% |
 | **D2D1+DComp (`BitmapBrush`)** | **Synced (`flushGpu`)** | **2.575** | **2.550** | **2.917** | 2.23 / 3.55 | **388.4 FPS** | 115.3% |
@@ -36,8 +36,8 @@ The sole trade-off is **~+20–22 MiB host Private Bytes** (`~7 MiB → ~27–29
 | Artifact | Binary Size | Before GFX Init (Priv / WS) | After Init (Priv / WS) | Steady After Frames (Priv / WS) | VRAM (DXGI Local) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `gdi_bench.exe` | 70,656 B (69.0 KiB) | 1.71 / 12.04 MiB | — | **2.90 / 17.71 MiB** | 0 MiB |
-| Live `Lumen.exe` (blank) | 1,020,928 B | — | — | **5.69 / 18.32 MiB** | 0 MiB |
-| Live `Lumen.exe` (1 web tab) | 1,020,928 B | — | — | **7.16 / 28.11 MiB** (+130 MiB WebView2) | 0 MiB |
+| Live `GL.exe` (blank, legacy) | 1,020,928 B | — | — | **5.69 / 18.32 MiB** | 0 MiB |
+| Live `GL.exe` (1 web tab, legacy) | 1,020,928 B | — | — | **7.16 / 28.11 MiB** (+130 MiB WebView2) | 0 MiB |
 | `d2d_bench.exe` (`PushLayer`) | — | 1.92 / 12.59 MiB | 11.04 / 25.92 MiB | 28.39 / 34.90 MiB | 27.98 MiB |
 | **`d2d_bench.exe` (`BitmapBrush`)** | **64,512 B (63.0 KiB)** | 1.93 / 12.59 MiB | 11.19 / 25.96 MiB | **23.70 / 40.79 MiB** | **26.34 MiB** |
 
@@ -91,7 +91,7 @@ Keep `host.hpp`, `webview.hpp`, `lan_sync.hpp`, and all `*.blood` files **100% u
    - On `D2DERR_RECREATE_TARGET` / `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`: release all D2D/D3D/DComp resources, re-run `init()`, re-upload favicons & wallpaper, redraw.
 5. **Step 5 — Build & QA gate**
    - Update `build.ps1` / `package.blood` linker libs: drop `gdiplus.lib`, add `d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib windowscodecs.lib`.
-   - Verify: `smoke.py` (`LUMEN_LONG_TEST=1`), `glass_test.py` (warm/cool sidebar, empty card, Command Bar, opaque webpage), `verify_v2_ui.py` (Shields popover, Split View 24px gap, Peek, Find bar, Settings live preview), and `speedometer_bench.py` (no WebView2 regression).
+   - Verify: `smoke.py` (`GL_LONG_TEST=1`), `glass_test.py` (warm/cool sidebar, empty card, Command Bar, opaque webpage), `verify_v2_ui.py` (Shields popover, Split View, Peek, Find bar, Settings live preview), and `speedometer_bench.py` (no WebView2 regression).
 
 ### Estimated Lines-of-Code Impact
 

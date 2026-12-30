@@ -1,13 +1,13 @@
-namespace lumen
+namespace gl
 
 test "address resolution and domain boundaries" {
     assert resolve_with_engine(" example.org/a ", 0) == "https://example.org/a"
     assert resolve_with_engine("localhost:8080", 0) == "http://localhost:8080"
     assert resolve_with_engine("a b&c", 0) == "https://www.google.com/search?q=a%20b%26c"
-    assert resolve_with_engine("lumen browser", 0).starts_with("https://www.google.com/search?q=")
-    assert resolve_with_engine("lumen browser", 1).starts_with("https://duckduckgo.com/?q=")
-    assert resolve_with_engine("lumen browser", 2).starts_with("https://search.brave.com/search?q=")
-    assert resolve_with_engine("lumen browser", 3).starts_with("https://kagi.com/search?q=")
+    assert resolve_with_engine("gl browser", 0).starts_with("https://www.google.com/search?q=")
+    assert resolve_with_engine("gl browser", 1).starts_with("https://duckduckgo.com/?q=")
+    assert resolve_with_engine("gl browser", 2).starts_with("https://search.brave.com/search?q=")
+    assert resolve_with_engine("gl browser", 3).starts_with("https://kagi.com/search?q=")
     assert resolve_with_engine("javascript:alert(1)", 0).starts_with("https://www.google.com/")
     assert !web("file:///C:/test")
     assert !web("https://evil@site.com")
@@ -55,7 +55,9 @@ test "legacy v1 session.json loads with safe defaults" {
         assert s.settings.adblock_level == 2
         assert s.settings.cosmetic_filter
         assert s.settings.sidebar_auto_reveal
-        assert s.settings.compact_float_url
+        assert !s.settings.compact_float_url
+        assert s.settings.tab_layout == 0
+        assert !s.settings.show_favorites_newtab
         assert s.settings.zooms.is_empty()
         assert s.settings.night_shade_hosts.is_empty()
         assert valid(s)

@@ -1,4 +1,4 @@
-"""Verify Direct2D+DComp prototype alpha glass + child HWND z-order + benchmark live Lumen.exe WM_PAINT."""
+"""Verify Direct2D+DComp prototype alpha glass + child HWND z-order + benchmark live GL.exe WM_PAINT."""
 import ctypes as c
 from ctypes import wintypes as w
 import math
@@ -15,7 +15,7 @@ from PIL import ImageGrab
 
 DESKTOP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(DESKTOP))
-from smoke import Fixture, ThreadingHTTPServer, exe as lumen_exe, u  # noqa: E402
+from smoke import Fixture, ThreadingHTTPServer, exe as gl_exe, u  # noqa: E402
 
 PROTO_EXE = str(Path(__file__).resolve().parent / "d2d_bench.exe")
 OUT_DIR = Path(__file__).resolve().parent / "captures"
@@ -87,8 +87,8 @@ def verify_d2d_glass():
         # 1. Empty card + Command Bar modal (verify sidebar, card, AND modal tint!)
         proc = subprocess.Popen([PROTO_EXE, "--hold-ms", "6000"])
         settle(bg, 0.9)
-        hwnd = u.FindWindowW("LumenGpuProto", None)
-        assert hwnd, "LumenGpuProto window not found"
+        hwnd = u.FindWindowW("GLGpuProto", None)
+        assert hwnd, "GLGpuProto window not found"
         warm = capture_hwnd(bg, hwnd, "d2d-warm", "#b35b32")
         cool = capture_hwnd(bg, hwnd, "d2d-cool", "#226baa")
         proc.wait(10)
@@ -119,8 +119,8 @@ def verify_d2d_glass():
         # 2. Child STATIC HWND z-order check (--child --no-modal) simulating WebView2 panel!
         proc2 = subprocess.Popen([PROTO_EXE, "--child", "--no-modal", "--hold-ms", "6000"])
         settle(bg, 0.9)
-        hwnd2 = u.FindWindowW("LumenGpuProto", None)
-        assert hwnd2, "LumenGpuProto child window not found"
+        hwnd2 = u.FindWindowW("GLGpuProto", None)
+        assert hwnd2, "GLGpuProto child window not found"
         warm2 = capture_hwnd(bg, hwnd2, "d2d-child-warm", "#b35b32")
         cool2 = capture_hwnd(bg, hwnd2, "d2d-child-cool", "#226baa")
         proc2.wait(10)
@@ -136,17 +136,17 @@ def verify_d2d_glass():
         bg.destroy()
 
 
-def bench_live_lumen_paint():
-    print("\n=== Live Lumen.exe (GDI+) WM_PAINT & RAM Benchmark ===")
-    assert not u.FindWindowW("LumenBrowser", None), "Close existing LumenBrowser first"
+def bench_live_gl_paint():
+    print("\n=== Live GL.exe WM_PAINT & RAM Benchmark ===")
+    assert not u.FindWindowW("GLBrowser", None), "Close existing GLBrowser first"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        proc = subprocess.Popen([lumen_exe], env=dict(os.environ, LUMEN_HOME=home))
+        proc = subprocess.Popen([gl_exe], env=dict(os.environ, GL_HOME=home))
         time.sleep(1.5)
-        hwnd = u.FindWindowW("LumenBrowser", None)
+        hwnd = u.FindWindowW("GLBrowser", None)
         try:
-            assert hwnd, "LumenBrowser window not found"
+            assert hwnd, "GLBrowser window not found"
             priv0, ws0 = proc_mem_mib(proc.pid)
             rect = w.RECT()
             u.GetClientRect(hwnd, c.byref(rect))
@@ -199,4 +199,4 @@ def bench_live_lumen_paint():
 if __name__ == "__main__":
     set_dpi()
     verify_d2d_glass()
-    bench_live_lumen_paint()
+    bench_live_gl_paint()

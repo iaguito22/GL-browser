@@ -39,6 +39,10 @@ constexpr int ACT_HIST_OPEN_ROW = 191;
 constexpr int ACT_HIST_DEL_ROW = 192;
 constexpr int ACT_HIST_CLEAR_ALL = 193;
 constexpr int ACT_HIST_CLOSE = 194;
+constexpr int ACT_SPACE_CTX = 195;
+constexpr int ACT_SPACE_RENAME = 196;
+constexpr int ACT_SPACE_CUSTOMIZE = 197;
+constexpr int ACT_SPACE_DELETE = 198;
 
 static U renameFolderId = 0;
 static bool hadBlurOverlayLastFrame = false;
@@ -59,6 +63,11 @@ struct TabLayoutSlot {
     bool pinned = false;
     U folderId = 0;
 };
+struct HTabSlot {
+    int tabIdx = -1;
+    float x = 0.f;
+    float w = 0.f;
+};
 struct FolderSlot {
     int folderVecIdx = -1;
     U folderId = 0;
@@ -66,6 +75,7 @@ struct FolderSlot {
 };
 static vector<Suggestion> rows;
 static vector<TabLayoutSlot> lastTabSlots;
+static vector<HTabSlot> lastHTabSlots;
 static vector<FolderSlot> lastFolderSlots;
 static float lastRootPinnedY = -1.f;
 static RectF modal;
@@ -101,21 +111,49 @@ static void closeContextMenu() {
         return;
     contextOpen = false;
     contextItems.clear();
+    if (isHorizontal())
+        updateView();
     redraw();
 }
 static void openContextMenu(float x, float y, vector<ContextItem> items) {
     if (items.empty())
         return;
-    float menuW = std::min(214.f, std::max(172.f, side - 16.f));
+    float menuW = isHorizontal() ? 214.f : std::min(214.f, std::max(172.f, side - 16.f));
     float menuH = 12.f + float(items.size()) * 29.f;
-    float mx0 = std::clamp(x, 8.f, std::max(8.f, side - menuW - 8.f));
-    float my0 = std::clamp(y, 8.f, std::max(8.f, height - menuH - 12.f));
+    float minX = isHorizontal() ? 8.f : (sidebarOriginX() + 8.f);
+    float maxX = isHorizontal() ? std::max(8.f, width - menuW - 8.f)
+                                : std::max(minX, sidebarOriginX() + side - menuW - 8.f);
+    float mx0 = std::clamp(x, minX, maxX);
+    float my0 = std::clamp(y, isHorizontal() ? (HORIZ_BAR_H + 6.f) : 8.f,
+                           std::max(8.f, height - menuH - 12.f));
     contextRect = {mx0, my0, menuW, menuH};
     contextItems = std::move(items);
     contextOpen = true;
     shieldOpen = false;
     downloadsOpen = false;
+    if (isHorizontal()) {
+        blurPage();
+        updateView();
+    }
     redraw();
+}
+static void openSpaceContextMenu(int spaceIdx, float x, float y) {
+    if (spaceIdx < 0 || spaceIdx >= int(spaces.size()))
+        return;
+    vector<ContextItem> items;
+    if (isHorizontal()) {
+        for (int i = 0; i < int(spaces.size()); i++) {
+            wstring lbl = (i == space ? L"• " : L"   ") + spaces[i].name;
+            items.push_back({3, i, lbl, L"", spaceIconGlyph(spaceIconIndex(i)), false});
+        }
+    }
+    if (spaces.size() < 9)
+        items.push_back({7, 0, L"New Space", L"", L"\uE710", false});
+    items.push_back({ACT_SPACE_RENAME, spaceIdx, L"Rename Space", L"", L"\uE70F", false});
+    items.push_back({ACT_SPACE_CUSTOMIZE, spaceIdx, L"Customize Icon / Theme", L"", L"\uE790", false});
+    if (spaces.size() > 1)
+        items.push_back({ACT_SPACE_DELETE, spaceIdx, L"Delete Space", L"", L"\uE74D", true});
+    openContextMenu(x, y, std::move(items));
 }
 static void suggestions() {
     if (mode == 91) {
@@ -196,7 +234,7 @@ static void suggestions() {
                 std::to_wstring(blockedCount) + L" requests blocked this session", L"\uEA18");
             add(ACT_OPEN_NEW_FOLDER, 0, L"New pinned folder", L"Organize pinned tabs", L"\uE8F4");
             add(19, 0, L"Rename space", spaces[space].name, L"\uE70F");
-            add(18, 0, L"Clear recent history", L"Lumen suggestions", L"\uE74D");
+            add(18, 0, L"Clear recent history", L"GL suggestions", L"\uE74D");
             add(12, 0, sidebar ? L"Hide sidebar" : L"Show sidebar", L"Ctrl + S", L"\uE700");
         }
         for (int i = 0; i < int(spaces.size()); i++)
@@ -458,11 +496,17 @@ static void drawModal(ID2D1DeviceContext *ctx) {
 }
 
 static void computeShieldPopRect() {
-    shieldPopRect = {10.f, 92.f, std::max(176.f, side - 20.f), 232.f};
+    if (isHorizontal()) {
+        float w = 224.f;
+        shieldPopRect = {std::max(10.f, width - w - 12.f), HORIZ_BAR_H + 6.f, w, 232.f};
+    } else {
+        float w = std::max(176.f, side - 20.f);
+        shieldPopRect = {sidebarOriginX() + 10.f, 92.f, w, 232.f};
+    }
 }
 
 static void drawShieldPopover(ID2D1DeviceContext *ctx) {
-    if (!shieldOpen || mode || side < 160.f)
+    if (!shieldOpen || mode || (!isHorizontal() && side < 160.f))
         return;
     DWORD accCol = activeAccentColor();
     computeShieldPopRect();
@@ -521,8 +565,13 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
 
 static void computeDownloadsPopRect() {
     float h = downloads::items.empty() ? 108.f : std::min(300.f, 82.f + float(downloads::items.size()) * 54.f);
-    float w = std::max(180.f, side - 20.f);
-    dlPopRect = {10.f, std::max(16.f, height - 52.f - h), w, h};
+    if (isHorizontal()) {
+        float w = 264.f;
+        dlPopRect = {std::max(10.f, width - w - 12.f), HORIZ_BAR_H + 6.f, w, h};
+    } else {
+        float w = std::max(180.f, side - 20.f);
+        dlPopRect = {sidebarOriginX() + 10.f, std::max(16.f, height - 52.f - h), w, h};
+    }
 }
 
 static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
@@ -665,22 +714,27 @@ static void drawHistoryModal(ID2D1DeviceContext *ctx) {
         }
     }
     ctx->PopAxisAlignedClip();
+    drawOverlayScrollbar(ctx, m.GetRight() - 4.f, listTop, listBot, historyOffset, historyLimit,
+                         historyScrollBarAlpha, 3.f, false);
 }
 
 static bool compactFloatPillVisible() {
-    return settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode && !findOpen && !historyOpen;
+    return isSidebarLayout() && settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode &&
+           !findOpen && !historyOpen;
 }
 
 static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
     if (!compactFloatPillVisible())
         return;
     DWORD accCol = activeAccentColor();
-    float avail = std::max(180.f, width - side - 16.f);
+    float leftEdge = isRightSidebar() ? 8.f : side;
+    float rightEdge = isRightSidebar() ? (width - side) : (width - 8.f);
+    float avail = std::max(180.f, rightEdge - leftEdge);
     float pw = std::min(380.f, avail * 0.65f);
-    RectF pill{side + (avail - pw) * 0.5f, 8.f, pw, 26.f};
+    RectF pill{leftEdge + (avail - pw) * 0.5f, 8.f, pw, 26.f};
     hit(pill, 11);
-    box(ctx, pill, 13.f, 0xcc181520, 0x26ffffff);
-    topSheen(ctx, pill, 13.f, 0x1effffff);
+    box(ctx, pill, 13.f, 0xcc181520, 0x20ffffff);
+    topSheen(ctx, pill, 13.f, 0x1affffff);
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           pill.X + 16.f, pill.Y + 13.f, 11.f, current() ? muted : dim);
     label(ctx, current() ? tabs[selected].host : L"Search or enter address",
@@ -695,9 +749,11 @@ static void drawFindBar(ID2D1DeviceContext *ctx) {
     if (!findOpen || mode)
         return;
     DWORD accCol = activeAccentColor();
-    float bx = side;
-    float bw = std::max(220.f, width - side - 8.f);
-    RectF bar{bx, 8.f, bw, 36.f};
+    float bx = isHorizontal() ? 8.f : (isRightSidebar() ? 8.f : side);
+    float rightEdge = isHorizontal() ? (width - 8.f) : (isRightSidebar() ? (width - side) : (width - 8.f));
+    float topY = isHorizontal() ? (topBarSpring.pos + 4.f) : 8.f;
+    float bw = std::max(220.f, rightEdge - bx);
+    RectF bar{bx, topY, bw, 36.f};
     box(ctx, bar, 9.f, 0xd8181620, 0x2affffff);
     topSheen(ctx, bar, 9.f, 0x1effffff);
 
@@ -741,12 +797,15 @@ static void drawPeekHeader(ID2D1DeviceContext *ctx) {
     if (!peekOpen || mode)
         return;
     DWORD accCol = activeAccentColor();
-    float cardW = std::max(300.f, width - side - 8.f);
-    float cardH = std::max(260.f, height - 16.f);
+    float leftEdge = isHorizontal() ? 8.f : (isRightSidebar() ? 8.f : side);
+    float rightEdge = isHorizontal() ? (width - 8.f) : (isRightSidebar() ? (width - side) : (width - 8.f));
+    float topBase = isHorizontal() ? (topBarSpring.pos + 4.f) : 8.f;
+    float cardW = std::max(300.f, rightEdge - leftEdge);
+    float cardH = std::max(260.f, height - topBase - 8.f);
     float pw = std::min(cardW - 44.f, 820.f);
     float ph = std::min(cardH - 44.f, 560.f);
-    float px0 = side + (cardW - pw) * 0.5f;
-    float py0 = 8.f + (cardH - ph) * 0.5f;
+    float px0 = leftEdge + (cardW - pw) * 0.5f;
+    float py0 = topBase + (cardH - ph) * 0.5f;
 
     RectF frame{px0 - 6.f, py0 - 6.f, pw + 12.f, ph + 12.f};
     box(ctx, frame, 16.f, 0xe815131d, 0x3cffffff);
@@ -806,77 +865,113 @@ static void drawContextMenu(ID2D1DeviceContext *ctx) {
     }
 }
 
-static void sidebarPaint(ID2D1DeviceContext *ctx) {
-    if (side <= 16.f)
-        return;
-    ctx->PushAxisAlignedClip(D2D1::RectF(0.f, 0.f, side, height), D2D1_ANTIALIAS_MODE_ALIASED);
-    DWORD accCol = activeAccentColor();
-    float curSideW = side;
-    bool compact = settingsState.compactTabs || flagCompact;
-    float rowH = compact ? 30.f : 37.f;
-    float rowPitch = compact ? 33.f : 41.f;
+static void drawDownloadsGlyph(ID2D1DeviceContext *ctx, float dx, float fy, DWORD accCol) {
+    RectF dr{dx - 14.f, fy - 14.f, 28.f, 28.f};
+    hit(dr, ACT_DL_TOGGLE);
+    if (downloadsOpen || over(dr))
+        box(ctx, dr, 7.f, downloadsOpen ? 0x22ffffff : 0x16ffffff);
+    float prog = downloads::aggregateProgress();
+    if (prog >= 0.f && gpu.d2dFactory && gpu.solid) {
+        ring(ctx, dx, fy, 10.5f, 0x28ffffff, 1.8f);
+        float ang = prog * 6.2831853f;
+        float sx = dx, sy = fy - 10.5f;
+        float ex = dx + sinf(ang) * 10.5f, ey = fy - cosf(ang) * 10.5f;
+        if (prog >= 0.995f) {
+            ring(ctx, dx, fy, 10.5f, accCol, 1.9f);
+        } else {
+            ComPtr<ID2D1PathGeometry> arc;
+            if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&arc))) {
+                ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(arc->Open(&sink))) {
+                    sink->BeginFigure(D2D1::Point2F(sx, sy), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink->AddArc(D2D1::ArcSegment(
+                        D2D1::Point2F(ex, ey), D2D1::SizeF(10.5f, 10.5f), 0.f,
+                        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        prog > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink->Close();
+                    gpu.solid->SetColor(colorFromARGB(accCol));
+                    ctx->DrawGeometry(arc.Get(), gpu.solid.Get(), 1.9f, gpu.roundStroke.Get());
+                }
+            }
+        }
+    } else if (!downloads::items.empty()) {
+        dot(ctx, dx + 8.f, fy - 8.f, 2.5f, accCol);
+    }
+    glyph(ctx, L"\uE896", dx, fy, 13.5f, prog >= 0.f ? accCol : 0xffdedde5);
+}
 
-    // Traffic lights.
-    RectF trafficZone{8.f, 12.f, 64.f, 28.f};
+static void drawTrafficDots(ID2D1DeviceContext *ctx, float x0, float yCenter) {
+    RectF trafficZone{x0 - 12.f, yCenter - 14.f, 64.f, 28.f};
     bool tHot = over(trafficZone);
     static const DWORD tColors[3] = {0xffff5f57, 0xffffbd2e, 0xff28c840};
     for (int i = 0; i < 3; i++) {
-        float x = 20.f + 20.f * float(i);
-        RectF r{x - 9.f, 14.f, 18.f, 24.f};
+        float x = x0 + 20.f * float(i);
+        RectF r{x - 9.f, yCenter - 12.f, 18.f, 24.f};
         hit(r, 50 + i);
         DWORD col = lerpColor(0x28ffffff, tColors[i], trafficHover);
-        dot(ctx, x, 26.f, 5.8f, col);
-        ring(ctx, x, 26.f, 5.8f, lerpColor(0x16ffffff, 0x22000000, trafficHover), 0.8f);
+        dot(ctx, x, yCenter, 5.8f, col);
+        ring(ctx, x, yCenter, 5.8f, lerpColor(0x14ffffff, 0x22000000, trafficHover), 0.8f);
         if (tHot && trafficHover > 0.25f)
             label(ctx, i == 0 ? L"×" : i == 1 ? L"−" : L"+", r, 10.5f, scaleAlpha(0xd8201218, trafficHover),
                   true, true);
     }
+}
 
-    // Navigation controls (exact smoke.py coordinates: back 140, fwd 172, reload 206!).
-    button(ctx, 96.f, 26.f, L"\uE700", 12);
-    button(ctx, 140.f, 26.f, L"\uE72B", 53, canBack);
-    button(ctx, 172.f, 26.f, L"\uE72A", 54, canForward);
-    button(ctx, 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
+static void sidebarPaint(ID2D1DeviceContext *ctx) {
+    if (side <= 16.f)
+        return;
+    float ox = sidebarOriginX();
+    float curSideW = side;
+    ctx->PushAxisAlignedClip(D2D1::RectF(ox, 0.f, ox + curSideW, height), D2D1_ANTIALIAS_MODE_ALIASED);
+    DWORD accCol = activeAccentColor();
+    bool compact = settingsState.compactTabs || flagCompact;
+    float rowH = compact ? 30.f : 37.f;
+    float rowPitch = compact ? 33.f : 41.f;
 
-    // Softer borderless-feel URL pill when a webpage is active + zoom badge + live Shield icon!
-    RectF bar{10.f, 49.f, std::max(40.f, curSideW - 20.f), 38.f};
-    RectF shieldBtn{curSideW - 44.f, 52.f, 32.f, 32.f};
+    // Traffic lights + Navigation controls (exact smoke.py coords in Left mode: back 140, fwd 172, reload 206).
+    drawTrafficDots(ctx, ox + 20.f, 26.f);
+    button(ctx, ox + 96.f, 26.f, L"\uE700", 12);
+    button(ctx, ox + 140.f, 26.f, L"\uE72B", 53, canBack);
+    button(ctx, ox + 172.f, 26.f, L"\uE72A", 54, canForward);
+    button(ctx, ox + 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
+
+    // Ultra-clean borderless recessed URL pill (zero heavy border when inactive!).
+    RectF bar{ox + 10.f, 49.f, std::max(40.f, curSideW - 20.f), 38.f};
+    RectF shieldBtn{ox + curSideW - 44.f, 52.f, 32.f, 32.f};
     hit(bar, 11);
     bool barHot = over(bar);
-    bool pageLive = IsWindowVisible(panel) && !mode;
-    DWORD barFill = barHot ? 0x22ffffff : (pageLive ? 0x160c090e : 0x200c090e);
-    DWORD barEdge = barHot ? 0x20ffffff : (pageLive ? 0x0effffff : 0x16ffffff);
-    box(ctx, bar, 10.f, barFill, barEdge);
-    topSheen(ctx, bar, 10.f, barHot ? 0x18ffffff : 0x0affffff);
+    DWORD barFill = barHot ? 0x1effffff : 0x1408060c;
+    box(ctx, bar, 10.f, barFill);
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
-          27.f, 68.f, 13.5f, current() ? muted : 0x99d0ceda);
+          ox + 27.f, 68.f, 13.5f, current() ? muted : 0x99d0ceda);
     bool showZoom = current() && currentZoomPct != 100;
     float rightPad = showZoom ? 124.f : 86.f;
     label(ctx, current() ? tabs[selected].host : L"Search or enter address",
-          {41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
+          {ox + 41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
     if (showZoom) {
-        RectF zb{curSideW - 84.f, 57.f, 38.f, 22.f};
+        RectF zb{ox + curSideW - 84.f, 57.f, 38.f, 22.f};
         hit(zb, ACT_ZOOM_RESET);
-        box(ctx, zb, 6.f, over(zb) ? 0x28ffffff : 0x14ffffff, 0x1cffffff);
+        box(ctx, zb, 6.f, over(zb) ? 0x24ffffff : 0x12ffffff);
         label(ctx, std::to_wstring(currentZoomPct) + L"%", zb, 9.8f, accCol, true, true);
     }
     hit(shieldBtn, ACT_SHIELD_TOGGLE);
     if (shieldOpen || over(shieldBtn))
-        box(ctx, shieldBtn, 7.f, shieldOpen ? 0x2affffff : 0x1cffffff);
+        box(ctx, shieldBtn, 7.f, shieldOpen ? 0x24ffffff : 0x16ffffff);
     DWORD shCol = (!blocking || settingsState.adblockLevel == 0 || currentPageAllowlisted()) ? dim
                   : settingsState.adblockLevel == 1                                          ? 0xffffbd72
                                                                                              : accCol;
-    glyph(ctx, L"\uEA18", curSideW - 28.f, 68.f, 13.5f, shCol);
+    glyph(ctx, L"\uEA18", ox + curSideW - 28.f, 68.f, 13.5f, shCol);
     if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0)
-        dot(ctx, curSideW - 19.f, 59.f, 3.2f, accCol);
+        dot(ctx, ox + curSideW - 19.f, 59.f, 3.0f, accCol);
 
-    // Favorites 3x2 grid with micro-pop hover scaling + live audio badge if playing.
+    // Favorites 3x2 borderless translucent tiles (zero border, soft hover sheen!).
     int cols = favs.size() > 6 ? 4 : 3;
     float fw = (curSideW - 20.f - 7.f * float(cols - 1)) / float(cols);
     D2D1_MATRIX_3X2_F baseT{};
     ctx->GetTransform(&baseT);
     for (int i = 0; i < int(favs.size()); i++) {
-        RectF r{10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
+        RectF r{ox + 10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
         hit(r, 4, i);
         float hv = i < 8 ? favHover[i] : (over(r) ? 1.f : 0.f);
         if (hv > 0.005f) {
@@ -884,10 +979,9 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f;
             ctx->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx, cy)) * baseT);
         }
-        DWORD fill = lerpColor(0x1effffff, 0x36ffffff, hv);
-        DWORD edge = lerpColor(0x12ffffff, 0x2affffff, hv);
-        box(ctx, r, 11.f, fill, edge);
-        topSheen(ctx, r, 11.f, lerpColor(0x16ffffff, 0x30ffffff, hv));
+        box(ctx, r, 11.f, lerpColor(0x14ffffff, 0x26ffffff, hv));
+        if (hv > 0.05f)
+            topSheen(ctx, r, 11.f, scaleAlpha(0x28ffffff, hv));
         drawFaviconOrBrand(ctx, favs[i].host, r.X + fw * 0.5f, r.Y + 26.f, 20.f);
         if (current() && favs[i].host == tabs[selected].host && (audioPlaying || audioMuted)) {
             RectF ab{r.GetRight() - 19.f, r.Y + 3.f, 16.f, 16.f};
@@ -899,18 +993,20 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             ctx->SetTransform(baseT);
     }
 
-    // Space header with themed icon badge + name + reopen badge when closedCount > 0.
+    // Space header: NAKED accent-tinted Space icon (zero box, zero border!) + name + ghost reopen glyph.
     float top = 107.f + 59.f * float((favs.size() + cols - 1) / cols);
-    RectF icoBadge{13.f, top + 4.f, 19.f, 19.f};
-    box(ctx, icoBadge, 5.5f, scaleAlpha(accCol, 0.22f), scaleAlpha(accCol, 0.42f));
-    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), icoBadge.X + 9.5f, icoBadge.Y + 9.5f, 10.f, accCol);
-    label(ctx, spaces[space].name, {38.f, top, std::max(10.f, curSideW - 96.f), 27.f}, 14.f, 0xfff0eef6,
+    RectF spHit{ox + 10.f, top, std::max(60.f, curSideW - 70.f), 27.f};
+    hit(spHit, ACT_SPACE_CTX, space);
+    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), ox + 22.f, top + 13.5f, 13.f, accCol);
+    label(ctx, spaces[space].name, {ox + 38.f, top, std::max(10.f, curSideW - 96.f), 27.f}, 14.f, 0xfff0eef6,
           true);
     if (closedCount > 0) {
-        RectF reBtn{curSideW - 56.f, top + 3.f, 44.f, 21.f};
+        RectF reBtn{ox + curSideW - 52.f, top + 3.f, 40.f, 21.f};
         hit(reBtn, 23);
-        box(ctx, reBtn, 6.f, over(reBtn) ? 0x2affffff : 0x16ffffff, 0x1cffffff);
-        label(ctx, L"↺ " + std::to_wstring(closedCount), reBtn, 10.f, muted, true, true);
+        if (over(reBtn))
+            box(ctx, reBtn, 6.f, 0x16ffffff);
+        label(ctx, L"↺ " + std::to_wstring(closedCount), reBtn, 10.5f, over(reBtn) ? white : muted, false,
+              true);
     }
     top += 34.f;
     float bottom = height - 54.f;
@@ -920,7 +1016,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     if (reveal && current())
         reveal = false;
 
-    ctx->PushAxisAlignedClip(D2D1::RectF(0.f, top, curSideW, std::max(top + 1.f, bottom)),
+    ctx->PushAxisAlignedClip(D2D1::RectF(ox, top, ox + curSideW, std::max(top + 1.f, bottom)),
                              D2D1_ANTIALIAS_MODE_ALIASED);
     float y = top - offset;
     lastTabSlots.clear();
@@ -929,49 +1025,48 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     float targetPillY = -1.f;
 
     if (!hasPinned && !hasFolders) {
-        RectF chip{10.f, y + 2.f, std::max(40.f, curSideW - 20.f), 24.f};
+        RectF chip{ox + 10.f, y + 2.f, std::max(40.f, curSideW - 20.f), 24.f};
         lastRootPinnedY = y + 2.f;
         if (chip.Y >= top - 4.f && chip.GetBottom() <= bottom + 4.f)
             hit(chip, 6);
         if (over(chip))
-            box(ctx, chip, 6.f, 0x10ffffff);
-        glyph(ctx, folded ? L"\uE76C" : L"\uE70D", 20.f, chip.Y + 12.f, 8.5f, dim);
-        label(ctx, L"PINNED", {30.f, chip.Y, std::max(10.f, curSideW - 72.f), 24.f}, 10.f, dim, true);
-        RectF fAdd{curSideW - 32.f, chip.Y + 2.f, 20.f, 20.f};
+            box(ctx, chip, 6.f, 0x0effffff);
+        glyph(ctx, folded ? L"\uE76C" : L"\uE70D", ox + 20.f, chip.Y + 12.f, 8.5f, dim);
+        label(ctx, L"PINNED", {ox + 30.f, chip.Y, std::max(10.f, curSideW - 72.f), 24.f}, 10.f, dim, true);
+        RectF fAdd{ox + curSideW - 32.f, chip.Y + 2.f, 20.f, 20.f};
         if (chip.Y >= top - 4.f && chip.GetBottom() <= bottom + 4.f)
             hit(fAdd, ACT_OPEN_NEW_FOLDER);
         if (over(fAdd))
-            box(ctx, fAdd, 5.f, 0x22ffffff);
+            box(ctx, fAdd, 5.f, 0x1affffff);
         glyph(ctx, L"\uE710", fAdd.X + 10.f, fAdd.Y + 10.f, 9.5f, dim);
-        line(ctx, 14.f, y + 31.f, curSideW - 14.f, y + 31.f, 0x18ffffff);
+        line(ctx, ox + 14.f, y + 31.f, ox + curSideW - 14.f, y + 31.f, 0x14ffffff);
         y += 38.f;
     } else {
-        label(ctx, L"PINNED", {14.f, y, curSideW - 56.f, 20.f}, 10.f, dim, true);
-        RectF fAdd{curSideW - 32.f, y, 20.f, 20.f};
+        label(ctx, L"PINNED", {ox + 14.f, y, curSideW - 56.f, 20.f}, 10.f, dim, true);
+        RectF fAdd{ox + curSideW - 32.f, y, 20.f, 20.f};
         if (y >= top - 4.f && y + 20.f <= bottom + 4.f)
             hit(fAdd, ACT_OPEN_NEW_FOLDER);
         if (over(fAdd))
-            box(ctx, fAdd, 5.f, 0x22ffffff);
+            box(ctx, fAdd, 5.f, 0x1affffff);
         glyph(ctx, L"\uE710", fAdd.X + 10.f, fAdd.Y + 10.f, 9.5f, muted);
         y += 22.f;
         lastRootPinnedY = y;
 
         for (int fi = 0; fi < int(folders.size()); fi++) {
             auto &f = folders[fi];
-            RectF fg{10.f, y, curSideW - 20.f, 30.f};
+            RectF fg{ox + 10.f, y, curSideW - 20.f, 30.f};
             lastFolderSlots.push_back({fi, f.id, y});
             if (fg.GetBottom() > top && fg.Y < bottom) {
                 hit(fg, 26, int(f.id));
                 if (over(fg) || (draggingTab && dragDropPinned && dragDropFolder == f.id))
                     box(ctx, fg, 8.f,
-                        draggingTab && dragDropFolder == f.id ? scaleAlpha(accCol, 0.24f) : 0x14ffffff);
-                glyph(ctx, f.folded ? L"\uE76C" : L"\uE70D", 20.f, y + 15.f, 9.f, muted);
-                box(ctx, {33.f, y + 9.f, 7.f, 4.5f}, 1.5f, accCol);
-                box(ctx, {33.f, y + 11.f, 14.f, 9.5f}, 2.f, 0xff423d52, accCol);
-                label(ctx, f.name, {53.f, y, std::max(10.f, curSideW - 88.f), 29.f}, 12.5f, 0xffdcdbe6,
+                        draggingTab && dragDropFolder == f.id ? scaleAlpha(accCol, 0.20f) : 0x10ffffff);
+                glyph(ctx, f.folded ? L"\uE76C" : L"\uE70D", ox + 20.f, y + 15.f, 9.f, muted);
+                glyph(ctx, L"\uE8B7", ox + 39.f, y + 15.f, 13.f, accCol);
+                label(ctx, f.name, {ox + 53.f, y, std::max(10.f, curSideW - 88.f), 29.f}, 12.5f, 0xffdcdbe6,
                       true);
                 if (over(fg)) {
-                    RectF mr{curSideW - 32.f, y + 5.f, 20.f, 20.f};
+                    RectF mr{ox + curSideW - 32.f, y + 5.f, 20.f, 20.f};
                     hit(mr, ACT_FOLDER_MENU, fi);
                     glyph(ctx, L"\uE712", mr.X + 10.f, mr.Y + 10.f, 11.f, muted);
                 }
@@ -999,15 +1094,14 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         });
         if (anyRootPinned) {
             if (!hasFolders) {
-                RectF group{10.f, y, curSideW - 20.f, 32.f};
+                RectF group{ox + 10.f, y, curSideW - 20.f, 32.f};
                 if (group.Y >= top && group.GetBottom() <= bottom)
                     hit(group, 6);
                 if (over(group))
-                    box(ctx, group, 8.f, 0x12ffffff);
-                glyph(ctx, folded ? L"\uE76C" : L"\uE70D", 20.f, y + 16.f, 9.5f, muted);
-                box(ctx, {33.f, y + 10.f, 7.f, 5.f}, 1.5f, accCol);
-                box(ctx, {33.f, y + 12.f, 15.f, 10.5f}, 2.f, 0xff484358, accCol);
-                label(ctx, spaces[space].name, {54.f, y, curSideW - 80.f, 31.f}, 13.f, 0xffcfced9);
+                    box(ctx, group, 8.f, 0x0effffff);
+                glyph(ctx, folded ? L"\uE76C" : L"\uE70D", ox + 20.f, y + 16.f, 9.5f, muted);
+                glyph(ctx, L"\uE8B7", ox + 39.f, y + 16.f, 13.f, accCol);
+                label(ctx, spaces[space].name, {ox + 54.f, y, curSideW - 80.f, 31.f}, 13.f, 0xffcfced9);
                 y += 35.f;
             }
             if (!folded || hasFolders) {
@@ -1027,12 +1121,12 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
                 }
             }
         }
-        line(ctx, 14.f, y + 6.f, curSideW - 14.f, y + 6.f, 0x1cffffff);
+        line(ctx, ox + 14.f, y + 6.f, ox + curSideW - 14.f, y + 6.f, 0x14ffffff);
         y += 16.f;
     }
 
     float todayHeaderY = y;
-    label(ctx, L"TODAY", {14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, dim, true);
+    label(ctx, L"TODAY", {ox + 14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, dim, true);
     float unpinnedY = todayHeaderY + 23.f;
     for (int i = 0; i < int(tabs.size()); i++) {
         if (tabs[i].pinned)
@@ -1051,9 +1145,9 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             tabPillSpring.target = targetPillY;
             kickAnim();
         }
-        RectF pill{10.f, tabPillSpring.pos, std::max(40.f, curSideW - 20.f), rowH};
-        box(ctx, pill, compact ? 8.f : 10.f, 0x26ffffff, 0x16ffffff);
-        topSheen(ctx, pill, compact ? 8.f : 10.f, 0x1cffffff);
+        // Whisper-soft borderless active tab pill (0x1effffff, zero border!).
+        RectF pill{ox + 10.f, tabPillSpring.pos, std::max(40.f, curSideW - 20.f), rowH};
+        box(ctx, pill, compact ? 8.f : 10.f, 0x1effffff);
     } else {
         tabPillValid = false;
     }
@@ -1062,145 +1156,280 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         int i = slot.tabIdx;
         auto &p = tabs[i];
         float indent = slot.folderId != 0 ? 14.f : 0.f;
-        RectF r{10.f + indent, slot.y, std::max(40.f, curSideW - 20.f - indent), slot.h};
+        RectF r{ox + 10.f + indent, slot.y, std::max(40.f, curSideW - 20.f - indent), slot.h};
         if (r.GetBottom() <= top || r.Y >= bottom)
             continue;
         bool isSplitPartner = splitActive() && p.id == splitTabId;
         bool hot = over(r) && !draggingTab && (my / dpi) >= top && (my / dpi) < bottom;
         RectF area = r;
-        area.Intersect({0.f, top, curSideW, std::max(1.f, bottom - top)});
+        area.Intersect({ox, top, curSideW, std::max(1.f, bottom - top)});
         hit(area, 1, i);
         if (draggingTab && dragFromIdx == i) {
-            box(ctx, r, compact ? 8.f : 10.f, 0x0cffffff, 0x22ffffff);
+            box(ctx, r, compact ? 8.f : 10.f, 0x0cffffff);
         } else if (hot && i != selected) {
-            box(ctx, r, compact ? 8.f : 10.f, 0x14ffffff);
+            box(ctx, r, compact ? 8.f : 10.f, 0x0effffff);
         } else if (isSplitPartner) {
-            box(ctx, r, compact ? 8.f : 10.f, scaleAlpha(accCol, 0.14f), scaleAlpha(accCol, 0.35f));
+            box(ctx, r, compact ? 8.f : 10.f, scaleAlpha(accCol, 0.14f));
         }
         float alphaMul = (draggingTab && dragFromIdx == i) ? 0.4f : 1.f;
         bool showAudio = (i == selected && (audioPlaying || audioMuted));
-        drawFaviconOrBrand(ctx, p.host, 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
+        drawFaviconOrBrand(ctx, p.host, ox + 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
         float textRightPad = hot ? 130.f : (showAudio ? 88.f : 68.f);
         label(ctx, p.name,
-              {45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
-              compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : 0xffcccad6, alphaMul));
+              {ox + 45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
+              compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : 0xffc6c4d2, alphaMul));
         if (hot) {
             if (i != selected) {
-                glyph(ctx, L"\uE740", curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
+                glyph(ctx, L"\uE740", ox + curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
                       isSplitPartner ? accCol : muted);
-                hit({curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
+                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
             } else if (showAudio) {
-                glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", curSideW - 76.f, r.Y + slot.h * 0.5f, 12.f,
-                      audioMuted ? 0xffff8f8a : accCol);
-                hit({curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE);
+                glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ox + curSideW - 76.f, r.Y + slot.h * 0.5f,
+                      12.f, audioMuted ? 0xffff8f8a : accCol);
+                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE);
             }
-            glyph(ctx, L"\uE718", curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
-            hit({curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
-            glyph(ctx, L"\uE711", curSideW - 27.f, r.Y + slot.h * 0.5f, 11.f);
-            hit({curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
+            glyph(ctx, L"\uE718", ox + curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
+            hit({ox + curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
+            glyph(ctx, L"\uE711", ox + curSideW - 27.f, r.Y + slot.h * 0.5f, 11.f);
+            hit({ox + curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
         } else if (showAudio) {
-            RectF ab{curSideW - 38.f, r.Y + 3.f, 24.f, slot.h - 6.f};
+            RectF ab{ox + curSideW - 38.f, r.Y + 3.f, 24.f, slot.h - 6.f};
             hit(ab, ACT_TAB_MUTE);
             glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ab.X + 12.f, ab.Y + ab.Height * 0.5f, 12.f,
                   audioMuted ? 0xffff8f8a : accCol);
         } else if (i == selected && paused) {
             float pulse = 0.55f + 0.45f * (0.5f + 0.5f * sinf(breathPhase));
-            glyph(ctx, L"\uE708", curSideW - 27.f, r.Y + slot.h * 0.5f, 13.f, scaleAlpha(accCol, pulse));
+            glyph(ctx, L"\uE708", ox + curSideW - 27.f, r.Y + slot.h * 0.5f, 13.f, scaleAlpha(accCol, pulse));
         } else if (isSplitPartner) {
-            dot(ctx, curSideW - 24.f, r.Y + slot.h * 0.5f, 3.2f, accCol);
+            dot(ctx, ox + curSideW - 24.f, r.Y + slot.h * 0.5f, 3.2f, accCol);
         }
     }
 
     if (draggingTab && dragInsertY >= top - 4.f && dragInsertY <= bottom + 4.f) {
-        line(ctx, 14.f, dragInsertY, curSideW - 14.f, dragInsertY, accCol, 2.2f);
-        dot(ctx, 14.f, dragInsertY, 3.6f, accCol);
+        line(ctx, ox + 14.f, dragInsertY, ox + curSideW - 14.f, dragInsertY, accCol, 2.2f);
+        dot(ctx, ox + 14.f, dragInsertY, 3.6f, accCol);
     }
 
+    // Flat ghost "+ New Tab" row (zero box, zero border; soft hover fill only!).
     float addY = unpinnedY + 3.f;
-    RectF add{10.f, addY, std::max(40.f, curSideW - 20.f), compact ? 33.f : 39.f};
+    RectF add{ox + 10.f, addY, std::max(40.f, curSideW - 20.f), compact ? 31.f : 37.f};
     if (add.Y >= top && add.GetBottom() <= bottom)
         hit(add, 10);
     bool addHot = over(add) || mode == 10;
-    box(ctx, add, 10.f, addHot ? 0x2effffff : 0x1dffffff, addHot ? 0x24ffffff : 0x16ffffff);
-    topSheen(ctx, add, 10.f, addHot ? 0x24ffffff : 0x18ffffff);
-    glyph(ctx, L"\uE710", 28.f, addY + add.Height * 0.5f, 13.5f, addHot ? white : 0xffdad8e4);
-    label(ctx, L"New Tab", {44.f, addY, std::max(10.f, curSideW - 72.f), add.Height - 1.f},
-          compact ? 12.5f : 13.5f, addHot ? white : 0xffe4e2ec, addHot);
+    if (addHot)
+        box(ctx, add, 9.f, 0x14ffffff);
+    glyph(ctx, L"\uE710", ox + 28.f, addY + add.Height * 0.5f, 13.f, addHot ? white : 0xff9e9cab);
+    label(ctx, L"New Tab", {ox + 44.f, addY, std::max(10.f, curSideW - 72.f), add.Height - 1.f},
+          compact ? 12.f : 13.f, addHot ? white : 0xffb8b6c4, false);
 
     limit = std::max(0.f, addY + 44.f + offset - bottom);
     ctx->PopAxisAlignedClip();
 
     if (offset > limit)
         offset = limit;
-    if (limit > 0.f) {
-        float track = bottom - top, len = track * track / (limit + track);
-        box(ctx, {curSideW - 5.f, top + (track - len) * offset / limit, 2.f, len}, 1.f, 0x4affffff);
-    }
+    if (scrollTarget > limit)
+        scrollTarget = limit;
+    bool sbHover = limit > 0.f && (mx / dpi) >= ox + curSideW - 12.f && (mx / dpi) <= ox + curSideW &&
+                   (my / dpi) >= top && (my / dpi) <= bottom;
+    drawOverlayScrollbar(ctx, ox + curSideW, top, bottom, offset, limit, scrollBarAlpha, scrollThumbW,
+                         sbHover);
 
-    // Footer: gear left, glowing Space dots center, + Space & Zen Downloads ↓ button right.
+    // Calm symmetric footer: Gear (left) · Space dots (center) · Downloads (right) — NO '+' button!
     float fy = height - 27.f;
-    button(ctx, 25.f, fy, L"\uE713", ACT_OPEN_SETTINGS);
-    float dotsCenter = curSideW * 0.5f - 10.f;
-    float step = std::min(24.f, 120.f / std::max(1, int(spaces.size())));
+    button(ctx, ox + 25.f, fy, L"\uE713", ACT_OPEN_SETTINGS);
+    float dotsCenter = ox + curSideW * 0.5f;
+    float step = std::min(24.f, 128.f / std::max(1, int(spaces.size())));
     for (int i = 0; i < int(spaces.size()); i++) {
         float x = dotsCenter + (float(i) - (float(spaces.size()) - 1.f) * 0.5f) * step;
         RectF r{x - step * 0.5f, fy - 14.f, step, 28.f};
         hit(r, 3, i);
         DWORD col = spaceAccentColor(spaceAccentIndex(i));
         if (i == space) {
-            dot(ctx, x, fy, std::min(10.5f, step * 0.44f), scaleAlpha(col, 0.20f));
-            ring(ctx, x, fy, 8.2f, scaleAlpha(col, 0.50f), 1.f);
+            dot(ctx, x, fy, std::min(10.f, step * 0.42f), scaleAlpha(col, 0.22f));
         } else if (over(r)) {
-            dot(ctx, x, fy, std::min(9.5f, step * 0.42f), 0x1affffff);
+            dot(ctx, x, fy, std::min(9.f, step * 0.40f), 0x16ffffff);
         }
-        dot(ctx, x, fy, i == space ? 4.6f : 3.2f, i == space || over(r) ? col : (col & 0x77ffffff));
+        dot(ctx, x, fy, i == space ? 4.4f : 3.0f, i == space || over(r) ? col : (col & 0x77ffffff));
     }
-    button(ctx, curSideW - 50.f, fy, L"\uE710", 7, spaces.size() < 9);
-    // Signature Zen ↓ Downloads button with live circular progress ring!
-    {
-        float dx = curSideW - 23.f;
-        RectF dr{dx - 14.f, fy - 14.f, 28.f, 28.f};
-        hit(dr, ACT_DL_TOGGLE);
-        if (downloadsOpen || over(dr))
-            box(ctx, dr, 7.f, downloadsOpen ? 0x2affffff : 0x22ffffff, 0x14ffffff);
-        float prog = downloads::aggregateProgress();
-        if (prog >= 0.f && gpu.d2dFactory && gpu.solid) {
-            ring(ctx, dx, fy, 10.5f, 0x2effffff, 1.8f);
-            float ang = prog * 6.2831853f;
-            float sx = dx, sy = fy - 10.5f;
-            float ex = dx + sinf(ang) * 10.5f, ey = fy - cosf(ang) * 10.5f;
-            if (prog >= 0.995f) {
-                ring(ctx, dx, fy, 10.5f, accCol, 1.9f);
-            } else {
-                ComPtr<ID2D1PathGeometry> arc;
-                if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&arc))) {
-                    ComPtr<ID2D1GeometrySink> sink;
-                    if (SUCCEEDED(arc->Open(&sink))) {
-                        sink->BeginFigure(D2D1::Point2F(sx, sy), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink->AddArc(D2D1::ArcSegment(
-                            D2D1::Point2F(ex, ey), D2D1::SizeF(10.5f, 10.5f), 0.f,
-                            D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                            prog > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
-                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
-                        sink->Close();
-                        gpu.solid->SetColor(colorFromARGB(accCol));
-                        ctx->DrawGeometry(arc.Get(), gpu.solid.Get(), 1.9f, gpu.roundStroke.Get());
-                    }
-                }
-            }
-        } else if (!downloads::items.empty()) {
-            dot(ctx, dx + 8.f, fy - 8.f, 2.6f, accCol);
-        }
-        glyph(ctx, L"\uE896", dx, fy, 13.5f, prog >= 0.f ? accCol : 0xffdedde5);
-    }
+    drawDownloadsGlyph(ctx, ox + curSideW - 25.f, fy, accCol);
 
     if (draggingTab) {
         float gy = std::clamp(my / dpi - 18.f, 8.f, height - 46.f);
-        RectF ghost{12.f, gy, std::max(60.f, curSideW - 24.f), 34.f};
-        box(ctx, ghost, 9.f, 0xdc1e1b28, scaleAlpha(accCol, 0.8f));
+        RectF ghost{ox + 12.f, gy, std::max(60.f, curSideW - 24.f), 34.f};
+        box(ctx, ghost, 9.f, 0xdc1e1b28, scaleAlpha(accCol, 0.6f));
         drawFaviconOrBrand(ctx, dragHost, ghost.X + 18.f, ghost.Y + 17.f, 15.f);
         label(ctx, dragLabel, {ghost.X + 34.f, ghost.Y, ghost.Width - 44.f, 34.f}, 12.f, white, true);
     }
+
+    ctx->PopAxisAlignedClip();
+}
+
+// Mode 2: Innovative Single-Row Horizontal Tabs — ALWAYS ONE 40px row!
+// [• • •]  [← → ↻]  [Space Icon]  [Favs icons]  │  [Tab1] [ACTIVE = inline URL bar!] [Tab3] [+]  │  [🛡] [↓] [⚙]
+static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
+    float barH = topBarSpring.pos;
+    if (barH <= 12.f)
+        return;
+    ctx->PushAxisAlignedClip(D2D1::RectF(0.f, 0.f, width, barH), D2D1_ANTIALIAS_MODE_ALIASED);
+    DWORD accCol = activeAccentColor();
+    float cy = barH * 0.5f;
+
+    // Left cluster: Traffic dots + Navigation + naked Space Icon.
+    drawTrafficDots(ctx, 20.f, cy);
+    button(ctx, 88.f, cy, L"\uE72B", 53, canBack);
+    button(ctx, 114.f, cy, L"\uE72A", 54, canForward);
+    button(ctx, 140.f, cy, loading ? L"\uE711" : L"\uE72C", 22, current());
+
+    RectF spBtn{158.f, cy - 13.f, 26.f, 26.f};
+    hit(spBtn, ACT_SPACE_CTX, space);
+    if (over(spBtn))
+        box(ctx, spBtn, 7.f, 0x16ffffff);
+    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), 171.f, cy, 13.f, accCol);
+
+    float x = 190.f;
+    // Right cluster reserved width: [🛡] [↓] [⚙]
+    float rightStart = width - 102.f;
+
+    // Compact borderless Favorites icons before the hairline divider (only if they fit comfortably!).
+    int maxFavsFit = int((rightStart - x - 340.f) / 28.f);
+    if (!favs.empty() && maxFavsFit > 0) {
+        int showFavs = std::min(int(favs.size()), std::min(6, maxFavsFit));
+        for (int i = 0; i < showFavs; i++) {
+            RectF fr{x, cy - 13.f, 26.f, 26.f};
+            hit(fr, 4, i);
+            if (over(fr))
+                box(ctx, fr, 7.f, 0x14ffffff);
+            drawFaviconOrBrand(ctx, favs[i].host, fr.X + 13.f, cy, 15.f);
+            x += 28.f;
+        }
+        x += 4.f;
+    }
+
+    line(ctx, x, cy - 9.f, x, cy + 9.f, 0x1cffffff);
+    x += 8.f;
+
+    // Flexible Single-Row Tab Strip with expanded inline active tab (= URL bar!).
+    float stripRight = rightStart - 38.f; // space for '+' and right hairline
+    float availW = std::max(60.f, stripRight - x);
+    int n = int(tabs.size());
+    lastHTabSlots.clear();
+    if (n > 0) {
+        float gap = 3.f;
+        float totalGap = float(std::max(0, n - 1)) * gap;
+        float actTargetW = std::clamp(availW * 0.36f, 160.f, 300.f);
+        if (n == 1)
+            actTargetW = std::min(availW, 340.f);
+        float inactW = n > 1 ? (availW - actTargetW - totalGap) / float(n - 1) : 0.f;
+        if (n > 1 && inactW < 72.f) {
+            inactW = std::max(34.f, (availW - totalGap) / float(n));
+            actTargetW = std::min(availW, std::max(inactW * 1.45f, std::min(220.f, availW)));
+            if (n > 1)
+                inactW = std::max(28.f, (availW - actTargetW - totalGap) / float(n - 1));
+        } else {
+            inactW = std::min(156.f, inactW);
+        }
+
+        float tx = x;
+        float activeTargetX = -1.f, activeTargetW = 0.f;
+        for (int i = 0; i < n; i++) {
+            float tw = (i == selected) ? actTargetW : inactW;
+            if (tx + tw > stripRight + 1.f)
+                tw = std::max(0.f, stripRight - tx);
+            if (tw < 22.f)
+                break;
+            lastHTabSlots.push_back({i, tx, tw});
+            if (i == selected) {
+                activeTargetX = tx;
+                activeTargetW = tw;
+            }
+            tx += tw + gap;
+        }
+
+        // Gliding whisper-soft active tab pill (horizontal spring, zero border!).
+        if (activeTargetX >= 0.f) {
+            if (!hTabPillValid || !effectiveAnim()) {
+                hTabPillX.snap(activeTargetX);
+                hTabPillW.snap(activeTargetW);
+                hTabPillValid = true;
+            } else if (std::abs(hTabPillX.target - activeTargetX) > 0.5f ||
+                       std::abs(hTabPillW.target - activeTargetW) > 0.5f) {
+                hTabPillX.target = activeTargetX;
+                hTabPillW.target = activeTargetW;
+                kickAnim();
+            }
+            RectF pill{hTabPillX.pos, cy - 14.f, hTabPillW.pos, 28.f};
+            box(ctx, pill, 9.f, 0x1effffff);
+        } else {
+            hTabPillValid = false;
+        }
+
+        for (const auto &sl : lastHTabSlots) {
+            int i = sl.tabIdx;
+            const auto &p = tabs[i];
+            RectF tr{sl.x, cy - 14.f, sl.w, 28.f};
+            bool hot = over(tr);
+            bool isAct = (i == selected);
+            // Killer innovation: clicking the ACTIVE tab opens/focuses the live address bar (Ctrl+L)!
+            hit(tr, isAct ? 11 : 1, i);
+            if (!isAct && hot)
+                box(ctx, tr, 9.f, 0x0effffff);
+
+            bool iconOnly = sl.w < 54.f;
+            drawFaviconOrBrand(ctx, p.host, iconOnly ? (tr.X + tr.Width * 0.5f) : (tr.X + 14.f), cy, 15.f);
+            if (!iconOnly) {
+                bool showZoom = isAct && currentZoomPct != 100 && sl.w > 130.f;
+                float rPad = showZoom ? 62.f : (hot && !isAct ? 26.f : 12.f);
+                wstring displayTxt = isAct ? (p.name.empty() ? p.host : p.name) : p.name;
+                label(ctx, displayTxt, {tr.X + 27.f, tr.Y, std::max(8.f, tr.Width - 27.f - rPad), 27.f},
+                      12.f, isAct ? white : 0xffb8b6c4, isAct);
+                if (showZoom) {
+                    RectF zb{tr.GetRight() - 56.f, cy - 9.f, 34.f, 18.f};
+                    hit(zb, ACT_ZOOM_RESET);
+                    box(ctx, zb, 5.f, 0x16ffffff);
+                    label(ctx, std::to_wstring(currentZoomPct) + L"%", zb, 9.2f, accCol, true, true);
+                }
+                if (hot && !isAct && sl.w >= 64.f) {
+                    RectF xb{tr.GetRight() - 22.f, cy - 10.f, 18.f, 20.f};
+                    hit(xb, 2, i);
+                    glyph(ctx, L"\uE711", xb.X + 9.f, cy, 9.f, muted);
+                } else if (isAct && paused) {
+                    glyph(ctx, L"\uE708", tr.GetRight() - 14.f, cy, 10.f, accCol);
+                }
+            }
+        }
+        x = tx + 2.f;
+    } else {
+        RectF urlGhost{x, cy - 14.f, std::min(260.f, availW), 28.f};
+        hit(urlGhost, 11);
+        box(ctx, urlGhost, 9.f, 0x1408060c);
+        glyph(ctx, L"\uE721", urlGhost.X + 15.f, cy, 11.5f, dim);
+        label(ctx, L"Search or enter address", {urlGhost.X + 28.f, urlGhost.Y, urlGhost.Width - 36.f, 27.f},
+              12.f, dim);
+        x = urlGhost.GetRight() + 4.f;
+    }
+
+    // Flat ghost '+' button (New Tab).
+    if (x + 26.f <= rightStart - 6.f) {
+        button(ctx, x + 13.f, cy, L"\uE710", 10);
+    }
+
+    // Right cluster: │ [🛡] [↓] [⚙]
+    line(ctx, rightStart - 4.f, cy - 9.f, rightStart - 4.f, cy + 9.f, 0x1cffffff);
+    {
+        float sx = rightStart + 14.f;
+        RectF sr{sx - 13.f, cy - 13.f, 26.f, 26.f};
+        hit(sr, ACT_SHIELD_TOGGLE);
+        if (shieldOpen || over(sr))
+            box(ctx, sr, 7.f, shieldOpen ? 0x22ffffff : 0x14ffffff);
+        DWORD shCol = (!blocking || settingsState.adblockLevel == 0 || currentPageAllowlisted()) ? dim
+                      : settingsState.adblockLevel == 1                                          ? 0xffffbd72
+                                                                                                 : accCol;
+        glyph(ctx, L"\uEA18", sx, cy, 13.5f, shCol);
+        if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0)
+            dot(ctx, sx + 8.f, cy - 8.f, 2.8f, accCol);
+    }
+    drawDownloadsGlyph(ctx, rightStart + 46.f, cy, accCol);
+    button(ctx, rightStart + 78.f, cy, L"\uE713", ACT_OPEN_SETTINGS);
 
     ctx->PopAxisAlignedClip();
 }
@@ -1209,18 +1438,17 @@ static void drawSplitDivider(ID2D1DeviceContext *ctx) {
     if (!splitActive() || mode || !IsWindowVisible(panel))
         return;
     DWORD accCol = activeAccentColor();
-    float top = findOpen ? 48.f : 8.f;
+    float top = isHorizontal() ? (topBarSpring.pos + (findOpen ? 44.f : 4.f)) : (findOpen ? 48.f : 8.f);
     float h = std::max(20.f, height - top - 8.f);
-    RectF track{splitDividerX - 4.f, top, 8.f, h};
-    bool hot = draggingSplit || track.Contains(mx / dpi, my / dpi);
-    box(ctx, {splitDividerX - 1.5f, top + 24.f, 3.f, std::max(20.f, h - 48.f)}, 1.5f,
-        hot ? accCol : 0x30ffffff);
-    RectF grip{splitDividerX - 3.f, top + h * 0.5f - 24.f, 6.f, 48.f};
-    box(ctx, grip, 3.f, hot ? accCol : 0x60ffffff);
-    RectF cls{splitDividerX - 10.f, top + 4.f, 20.f, 20.f};
-    hit(cls, ACT_SPLIT_CLOSE);
-    box(ctx, cls, 10.f, cls.Contains(mx / dpi, my / dpi) ? 0xccff5f57 : 0x99201e2a, 0x30ffffff);
-    glyph(ctx, L"\uE711", splitDividerX, top + 14.f, 8.5f, white);
+    // Razor-sleek 6px gap: whisper-thin 1px hairline blooming into 2px accent grip on hover!
+    float lineW = 1.f + splitHoverAlpha * 1.2f;
+    DWORD lineCol = lerpColor(0x24ffffff, accCol, splitHoverAlpha);
+    box(ctx, {splitDividerX - lineW * 0.5f, top + 6.f, lineW, std::max(16.f, h - 12.f)}, lineW * 0.5f,
+        lineCol);
+    if (splitHoverAlpha > 0.05f) {
+        box(ctx, {splitDividerX - 1.5f, top + h * 0.5f - 24.f, 3.f, 48.f}, 1.5f,
+            scaleAlpha(accCol, splitHoverAlpha));
+    }
 }
 
 static void renderChromeOnce() {
@@ -1250,15 +1478,28 @@ static void renderChromeOnce() {
     ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
     hits.clear();
-    float cardTop = findOpen && !mode ? 48.f : (compactFloatPillVisible() ? 40.f : 8.f);
-    RectF card{side, cardTop, std::max(1.f, width - side - 8.f), std::max(1.f, height - cardTop - 8.f)};
+    float cardTop = 8.f;
+    float cardLeft = 8.f;
+    float cardRight = width - 8.f;
+    if (isHorizontal()) {
+        float tBase = topBarSpring.pos;
+        cardTop = findOpen && !mode ? (tBase + 44.f) : std::max(8.f, tBase);
+        cardLeft = 8.f;
+        cardRight = width - 8.f;
+    } else {
+        cardTop = findOpen && !mode ? 48.f : (compactFloatPillVisible() ? 40.f : 8.f);
+        cardLeft = isRightSidebar() ? 8.f : side;
+        cardRight = isRightSidebar() ? (width - side) : (width - 8.f);
+    }
+    RectF card{cardLeft, cardTop, std::max(1.f, cardRight - cardLeft), std::max(1.f, height - cardTop - 8.f)};
     if (!IsWindowVisible(panel)) {
         backdrop(ctx, card);
-        if (!mode && !historyOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
+        if (!mode && !historyOpen && !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen)) &&
+            modalSpring.pos < 0.05f && (paused || failed || !owner)) {
             float cx = card.X + card.Width * 0.5f, cy = height * 0.5f;
             RectF action{cx - 130.f, cy - 24.f, 260.f, 48.f};
-            box(ctx, action, 14.f, 0xc218161f, 0x30ffffff);
-            topSheen(ctx, action, 14.f, 0x1cffffff);
+            box(ctx, action, 14.f, 0xc218161f, 0x26ffffff);
+            topSheen(ctx, action, 14.f, 0x18ffffff);
             hit(action, failed ? 61 : paused ? 16 : 10);
             float pulse = paused ? (0.65f + 0.35f * (0.5f + 0.5f * sinf(breathPhase))) : 1.f;
             DWORD accCol = activeAccentColor();
@@ -1280,10 +1521,13 @@ static void renderChromeOnce() {
         drawSplitDivider(ctx);
     if (peekOpen && !mode)
         drawPeekHeader(ctx);
-    sidebarPaint(ctx);
+    if (isHorizontal())
+        horizontalBarPaint(ctx);
+    else
+        sidebarPaint(ctx);
 
     // Real GPU frosted Gaussian blur pass ONLY when an overlay/popover is open (0 cost during normal browsing!).
-    bool wantShield = shieldOpen && !mode && side >= 160.f;
+    bool wantShield = shieldOpen && !mode && (isHorizontal() || side >= 160.f);
     bool wantDl = downloadsOpen && !mode;
     bool wantHist = historyOpen && !mode;
     bool wantCtx = contextOpen && !contextItems.empty() && !mode;

@@ -1,4 +1,4 @@
-package dev.lumen.mobile;
+package dev.gl.browser;
 
 import android.graphics.Bitmap;
 
@@ -8,15 +8,16 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Lightweight browser state model kept in sync with BloodCore JSON.
- * Stores tiny RGB_565 thumbnails & cached favicons separately from Blood serialized state
- * so persistence stays instant and RAM stays tiny.
+ * Lightweight browser state model kept in sync with GLCore.
+ * Stores tiny RGB_565 thumbnails & cached favicons separately from serialized state
+ * so persistence stays instant and RAM stays minimal.
  */
 public final class BrowserState {
-    public static final String START_URL = "lumen://home";
+    public static final String START_URL = "gl://home";
 
     public static final class Page {
         public String url;
@@ -44,6 +45,7 @@ public final class BrowserState {
         public Bitmap thumbnail;
         public Bitmap favicon;
         public boolean pageIsLight;
+        public int pageBgColor = ThemePalette.DARK_BG;
 
         public Tab(long id, String url, String title) {
             this.id = id;
@@ -56,13 +58,15 @@ public final class BrowserState {
     public static final class Space {
         public String name;
         public int accent;
+        public int icon; // 0..8 matching Desktop's 9 Space icons
         public int selected;
         public boolean folded;
         public final List<Tab> tabs = new ArrayList<>();
 
-        public Space(String name, int accent) {
+        public Space(String name, int accent, int icon) {
             this.name = name;
             this.accent = accent;
+            this.icon = icon;
         }
     }
 
@@ -92,6 +96,8 @@ public final class BrowserState {
     public int blockedTotal = 0;
     public boolean nightShadeGlobal = false;
     public boolean javascriptEnabled = true;
+    public boolean showHistoryOnNewTab = true;
+    public boolean showFavoritesOnNewTab = false;
     public int sleepingCount = 0;
     public int zoomDefault = 100;
     public final Map<String, Integer> domainZooms = new HashMap<>();
@@ -101,17 +107,18 @@ public final class BrowserState {
 
     public static BrowserState fresh() {
         BrowserState s = new BrowserState();
-        Space personal = new Space("Personal", ThemePalette.ACCENT_BLOOD);
-        personal.tabs.add(new Tab(s.nextId(), "https://blood-lang.org", "Blood"));
+        Space personal = new Space("Personal", ThemePalette.ACCENT_BLOOD, 0); // Home
+        personal.tabs.add(new Tab(s.nextId(), START_URL, "New Tab"));
         Tab wiki = new Tab(s.nextId(), "https://es.wikipedia.org/wiki/Interfaz_de_usuario", "Interfaz de usuario - Wikipedia");
         wiki.hibernated = true;
         wiki.pageIsLight = true;
+        wiki.pageBgColor = 0xFFFFFFFF;
         personal.tabs.add(wiki);
-        Tab home = new Tab(s.nextId(), START_URL, "New Tab");
-        home.hibernated = true;
-        personal.tabs.add(home);
+        Tab blood = new Tab(s.nextId(), "https://blood-lang.org", "Blood");
+        blood.hibernated = true;
+        personal.tabs.add(blood);
 
-        Space work = new Space("Work", ThemePalette.ACCENT_BLUE);
+        Space work = new Space("Work", ThemePalette.ACCENT_BLUE, 1); // Briefcase
         Tab gh = new Tab(s.nextId(), "https://github.com/anomalyco/blood", "anomalyco/blood");
         gh.pinned = true;
         gh.hibernated = true;
@@ -120,7 +127,7 @@ public final class BrowserState {
         docs.hibernated = true;
         work.tabs.add(docs);
 
-        Space studio = new Space("Studio", ThemePalette.ACCENT_PURPLE);
+        Space studio = new Space("Studio", ThemePalette.ACCENT_PURPLE, 2); // Code
         Tab sp = new Tab(s.nextId(), START_URL, "Studio Home");
         sp.hibernated = true;
         studio.tabs.add(sp);
@@ -153,7 +160,7 @@ public final class BrowserState {
 
     public Space activeSpace() {
         if (spaces.isEmpty()) {
-            Space p = new Space("Personal", ThemePalette.ACCENT_BLOOD);
+            Space p = new Space("Personal", ThemePalette.ACCENT_BLOOD, 0);
             p.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
             spaces.add(p);
             currentSpace = 0;
@@ -199,11 +206,9 @@ public final class BrowserState {
         int newly = 0;
         for (Space sp : spaces) {
             for (Tab t : sp.tabs) {
-                if (t.id != active.id) {
-                    if (!t.hibernated) {
-                        t.hibernated = true;
-                        newly++;
-                    }
+                if (t.id != active.id && !t.hibernated) {
+                    t.hibernated = true;
+                    newly++;
                 }
             }
         }
@@ -230,7 +235,7 @@ public final class BrowserState {
         if (bookmarks.size() >= 64) {
             bookmarks.remove(bookmarks.size() - 1);
         }
-        bookmarks.add(0, new Page(url, title == null || title.isEmpty() ? BloodCore.displayHost(url) : title));
+        bookmarks.add(0, new Page(url, title == null || title.isEmpty() ? GLCore.displayHost(url) : title));
         return true;
     }
 
@@ -243,7 +248,7 @@ public final class BrowserState {
                 recent.remove(i);
             }
         }
-        recent.add(0, new Page(url, title == null || title.isEmpty() ? BloodCore.displayHost(url) : title));
+        recent.add(0, new Page(url, title == null || title.isEmpty() ? GLCore.displayHost(url) : title));
         while (recent.size() > 64) {
             recent.remove(recent.size() - 1);
         }
@@ -331,14 +336,15 @@ public final class BrowserState {
                 0xFFF5A623,
                 0xFFE86FA0
         };
-        Space sp = new Space(name, palette[spaces.size() % palette.length]);
+        int idx = spaces.size();
+        Space sp = new Space(name, palette[idx % palette.length], idx % 9);
         sp.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
         spaces.add(sp);
         setActiveTab(spaces.size() - 1, 0);
     }
 
     public String getThumbnailDomain(Tab t) {
-        return BloodCore.displayHost(t.url);
+        return GLCore.displayHost(t.url);
     }
 
     private static final int[] DESKTOP_ACCENTS = {
@@ -367,7 +373,7 @@ public final class BrowserState {
         return url != null && (url.startsWith("http://") || url.startsWith("https://"));
     }
 
-    /** Exports Desktop-compatible SyncBundle JSON v2 (matches desktop/storage.blood & #52). */
+    /** Exports Desktop-compatible SyncBundle JSON v2. */
     public String exportSyncBundleJson() {
         try {
             JSONObject root = new JSONObject();
@@ -377,7 +383,7 @@ public final class BrowserState {
                 JSONObject sObj = new JSONObject();
                 sObj.put("name", sp.name);
                 sObj.put("accent", accentToIndex(sp.accent));
-                sObj.put("icon", 0);
+                sObj.put("icon", Math.max(0, Math.min(8, sp.icon)));
                 JSONArray outTabs = new JSONArray();
                 int sel = 0;
                 for (int ti = 0; ti < sp.tabs.size(); ti++) {
@@ -441,7 +447,7 @@ public final class BrowserState {
             root.put("night_shade_hosts", outNs);
 
             String json = root.toString();
-            BloodCore.importSyncNative(json);
+            GLCore.importSyncNative(json);
             return json;
         } catch (Exception e) {
             return null;
@@ -466,7 +472,8 @@ public final class BrowserState {
                 if (sObj == null) continue;
                 String name = sObj.optString("name", "").trim();
                 if (name.isEmpty() || name.length() > 80) name = "Space " + (si + 1);
-                Space sp = new Space(name, indexToAccent(sObj.optInt("accent", si)));
+                int icon = Math.abs(sObj.optInt("icon", si)) % 9;
+                Space sp = new Space(name, indexToAccent(sObj.optInt("accent", si)), icon);
                 sp.folded = sObj.optBoolean("folded", false);
                 JSONArray inTabs = sObj.optJSONArray("tabs");
                 if (inTabs != null) {
@@ -480,7 +487,7 @@ public final class BrowserState {
                         long tid = tObj.optLong("id", 0);
                         if (tid <= 0) tid = nextSerial++;
                         else if (tid >= nextSerial) nextSerial = tid + 1;
-                        Tab tab = new Tab(tid, url, title.isEmpty() ? BloodCore.displayHost(url) : title);
+                        Tab tab = new Tab(tid, url, title.isEmpty() ? GLCore.displayHost(url) : title);
                         tab.scrollY = Math.max(0, tObj.optInt("scroll", 0));
                         tab.pinned = tObj.optBoolean("pinned", false);
                         tab.hibernated = true;
@@ -537,7 +544,7 @@ public final class BrowserState {
                     for (int i = 0; i < inZooms.length() && domainZooms.size() < 64; i++) {
                         JSONObject zo = inZooms.optJSONObject(i);
                         if (zo == null) continue;
-                        String h = zo.optString("host", "").trim().toLowerCase(java.util.Locale.ROOT);
+                        String h = zo.optString("host", "").trim().toLowerCase(Locale.ROOT);
                         if (!h.isEmpty()) domainZooms.put(h, Math.max(50, Math.min(200, zo.optInt("pct", 100))));
                     }
                 }
@@ -545,14 +552,14 @@ public final class BrowserState {
                 JSONArray inNs = root.optJSONArray("night_shade_hosts");
                 if (inNs != null) {
                     for (int i = 0; i < inNs.length() && nightShadeHosts.size() < 64; i++) {
-                        String h = inNs.optString(i, "").trim().toLowerCase(java.util.Locale.ROOT);
+                        String h = inNs.optString(i, "").trim().toLowerCase(Locale.ROOT);
                         if (!h.isEmpty()) nightShadeHosts.add(h);
                     }
                 }
             }
             activeTab().hibernated = false;
             recomputeSleeping();
-            BloodCore.importSyncNative(json);
+            GLCore.importSyncNative(json);
             return true;
         } catch (Exception e) {
             return false;

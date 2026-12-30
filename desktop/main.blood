@@ -1,15 +1,15 @@
-namespace lumen
+namespace gl
 
 extern service Desktop {
-    fn start(dir: [u8]) -> bool = "lumen_start"
-    fn block_rule(domain: [u8]) = "lumen_block_rule"
-    fn next(mut index: u64, mut owner: u64, mut y: u64, mut text: [u8], mut title: [u8]) -> u64 = "lumen_next"
-    fn begin(space: u64, selected: u64, flags: u64) = "lumen_begin"
-    fn row(kind: u64, name: [u8], url: [u8]) = "lumen_row"
-    fn present() = "lumen_present"
-    fn render(id: u64, url: [u8], y: u64) = "lumen_render"
-    fn control(code: u64) = "lumen_control"
-    fn finish() = "lumen_finish"
+    fn start(dir: [u8]) -> bool = "gl_start"
+    fn block_rule(domain: [u8]) = "gl_block_rule"
+    fn next(mut index: u64, mut owner: u64, mut y: u64, mut text: [u8], mut title: [u8]) -> u64 = "gl_next"
+    fn begin(space: u64, selected: u64, flags: u64) = "gl_begin"
+    fn row(kind: u64, name: [u8], url: [u8]) = "gl_row"
+    fn present() = "gl_present"
+    fn render(id: u64, url: [u8], y: u64) = "gl_render"
+    fn control(code: u64) = "gl_control"
+    fn finish() = "gl_finish"
 }
 
 const URL_BUF_LEN: u64 = 8192
@@ -26,20 +26,20 @@ const FLAG_COMPACT: u64 = 128
 const FLAG_REDUCED_MOTION: u64 = 256
 const FLAG_AUTO_REVEAL: u64 = 512
 
-@export("lumen_blocked")
+@export("gl_blocked")
 pub fn filter(host: [u8]) -> bool {
     let name = std.text.from_utf8_slice(host) ?? return false
     adblock_check_host(name, ADBLOCK_LEVEL_AGGRESSIVE)
 }
 
-@export("lumen_blocked_url")
+@export("gl_blocked_url")
 pub fn filter_url(url: [u8], level: u64, is_doc: bool) -> bool {
     if level == ADBLOCK_LEVEL_OFF { return false }
     let raw = std.text.from_utf8_slice(url) ?? return false
     adblock_check_url(raw, level, is_doc)
 }
 
-@export("lumen_cosmetic_css")
+@export("gl_cosmetic_css")
 pub fn get_cosmetic_css(mut out: [u8]) -> u64 {
     let css = cosmetic_css()
     let n = css.len()
@@ -48,7 +48,7 @@ pub fn get_cosmetic_css(mut out: [u8]) -> u64 {
     n
 }
 
-@export("lumen_night_shade_css")
+@export("gl_night_shade_css")
 pub fn night_shade_css_export(mut out: [u8]) -> u64 {
     let css = night_shade_css()
     let n = css.len()
@@ -212,10 +212,10 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Desktop } {
-        if std.sys.Env.var("LUMEN_PROFILE") is .Some(value) {
+        if std.sys.Env.var("GL_PROFILE") is .Some(value) {
             if value == "session" { return profile_session() }
         }
-        let base = std.sys.Env.var("LUMEN_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Lumen")
+        let base = std.sys.Env.var("GL_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "GL")
         std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
         if !Desktop.start(base) { return 2 }
         let filter_count = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)

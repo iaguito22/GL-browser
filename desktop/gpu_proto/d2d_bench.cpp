@@ -540,7 +540,7 @@ struct D2DChrome {
         fillBox(10.f, pillY, kSideW - 20.f, 37.f, 10.f, 0x26ffffff, 0x16ffffff);
         drawTopSheen(10.f, pillY, kSideW - 20.f, 10.f, 0x1cffffff);
 
-        static const wchar_t *tabTitles[5] = {L"Lumen Desktop — GPU Chrome", L"GitHub · blood-lang",
+        static const wchar_t *tabTitles[5] = {L"GL Desktop — GPU Chrome", L"GitHub · blood-lang",
                                               L"Speedometer 3.1", L"Direct2D Reference", L"MDN Web Docs"};
         static const DWORD tabCols[5] = {0xffffbd72, 0xfff6f5fa, 0xff76c8d6, 0xffb5a0fe, 0xff94d2ac};
         for (int i = 0; i < 5; i++) {
@@ -606,7 +606,7 @@ struct D2DChrome {
             drawTopSheen(mx + 8.f, selY, mw - 16.f, 10.f, 0x14ffffff);
 
             static const wchar_t *rNames[7] = {
-                L"Switch to tab  ·  Lumen Desktop",   L"GitHub — blood-lang/blood",
+                L"Switch to tab  ·  GL Desktop",      L"GitHub — blood-lang/blood",
                 L"Speedometer 3.1 Benchmark",         L"YouTube — Music & Tech",
                 L"Spotify — Focus Playlist",          L"Settings  ·  Appearance, Adblock",
                 L"Create new space",
@@ -736,12 +736,12 @@ int main(int argc, char **argv) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"LumenGpuProto";
+    wc.lpszClassName = L"GLGpuProto";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassExW(&wc);
 
     // Exact 1600x1000 physical (1280x800 @ 1.25x DPI).
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"LumenGpuProto",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"GLGpuProto",
                                 WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE, 160, 40, kPhysW, kPhysH, nullptr,
                                 nullptr, wc.hInstance, nullptr);
     applyGlass(hwnd);
@@ -764,7 +764,7 @@ int main(int argc, char **argv) {
     cwc.cbSize = sizeof(cwc);
     cwc.lpfnWndProc = opaqueChildProc;
     cwc.hInstance = wc.hInstance;
-    cwc.lpszClassName = L"LumenProtoChild";
+    cwc.lpszClassName = L"GLProtoChild";
     RegisterClassExW(&cwc);
 
     int cx = int(kSideW * kDpi);

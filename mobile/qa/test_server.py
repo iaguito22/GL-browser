@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Lightweight local HTTP test server for Lumen Mobile QA verification.
+"""Lightweight local HTTP test server for GL MOBILE QA verification.
 
 Routes:
   /          Index page with links to all QA fixtures
   /dark      Blood-themed dark landing page (#0C0C0C, #E8253E) + blocked tracker embeds
   /light     Wikipedia-style light article page (#FFFFFF) for adaptive frosted bar QA
   /scroll    Tall scrollable page with pixel markers + live window.scrollY readout
-  /download  Attachment download test (lumen-test.txt)
+  /download  Attachment download test (gl-test.txt)
   /health    JSON healthcheck
 """
 
@@ -53,7 +53,7 @@ INDEX_HTML = """<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0C0C0C">
-  <title>Lumen Mobile QA Suite</title>
+  <title>GL MOBILE QA Suite</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -73,12 +73,12 @@ INDEX_HTML = """<!doctype html>
   </style>
 </head>
 <body>
-  <h1>Lumen QA</h1>
+  <h1>GL QA</h1>
   <p>Local test fixtures for dark/light chrome adaptation, ad-blocking, scrolling, hibernation, and downloads.</p>
   <a class="card" href="/dark"><strong>/dark</strong><span>Blood-themed dark landing page + 27 embedded ad/tracker requests</span></a>
   <a class="card" href="/light"><strong>/light</strong><span>Wikipedia-style light article with diagram SVG for adaptive frosted bar</span></a>
   <a class="card" href="/scroll"><strong>/scroll</strong><span>Long ruler page with live window.scrollY readout</span></a>
-  <a class="card" href="/download"><strong>/download</strong><span>Downloads lumen-test.txt attachment</span></a>
+  <a class="card" href="/download"><strong>/download</strong><span>Downloads gl-test.txt attachment</span></a>
 </body>
 </html>
 """
@@ -279,7 +279,7 @@ def build_dark_html() -> str:
   <span class="kw">perform</span> Shield.should_block("doubleclick.net")
 }}</pre>
 
-    <h2>WHY LUMEN MOBILE</h2>
+    <h2>WHY GL MOBILE</h2>
     <p class="warn">
       Adaptive floating chrome slides cleanly out of your way while reading, switches effortlessly between dark glass and light frosted pills, and hibernates inactive tabs to stay lean on mobile RAM.
     </p>
@@ -292,7 +292,7 @@ def build_dark_html() -> str:
     <div style="height: 760px; display:flex; align-items:flex-end; justify-content:center; color:#52525B; font-size:13px;">
       End of Blood QA fixture page
     </div>
-    <footer>lumen-mobile &middot; dark fixture &middot; theme-color #0C0C0C</footer>
+    <footer>gl-mobile &middot; dark fixture &middot; theme-color #0C0C0C</footer>
   </div>
 
   <script>
@@ -470,7 +470,7 @@ LIGHT_HTML = """<!doctype html>
     </div>
 
     <div style="height: 820px; display:flex; align-items:flex-end; justify-content:center; color:#72777D; font-size:13px;">
-      Fin del artículo de prueba de Lumen Mobile
+      Fin del artículo de prueba de GL MOBILE
     </div>
   </main>
 </body>
@@ -588,15 +588,15 @@ class QaHandler(BaseHTTPRequestHandler):
             self._send(200, build_scroll_html().encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/download":
             payload = (
-                "Lumen Mobile QA download fixture\n"
-                "File: lumen-test.txt\n"
+                "GL MOBILE QA download fixture\n"
+                "File: gl-test.txt\n"
                 "Status: OK\n"
             ).encode("utf-8")
             self._send(
                 200,
                 payload,
                 "text/plain; charset=utf-8",
-                {"Content-Disposition": 'attachment; filename="lumen-test.txt"'},
+                {"Content-Disposition": 'attachment; filename="gl-test.txt"'},
             )
         elif path == "/health":
             data = json.dumps({"ok": True, "trackers": len(TRACKER_URLS)}).encode("utf-8")
@@ -609,7 +609,7 @@ class QaHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lumen Mobile QA HTTP test server")
+    parser = argparse.ArgumentParser(description="GL MOBILE QA HTTP test server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18080)
     args = parser.parse_args()

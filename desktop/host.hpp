@@ -59,12 +59,14 @@ struct RawImage {
 
 static GpuChrome gpu;
 
-extern "C" bool lumen_blocked_url(Bytes, size_t, U, bool);
-extern "C" U lumen_cosmetic_css(unsigned char *, size_t);
-extern "C" U lumen_night_shade_css(unsigned char *, size_t);
+extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
+extern "C" U gl_cosmetic_css(unsigned char *, size_t);
+extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
+constexpr float HORIZ_BAR_H = 40.f;
+constexpr float SPLIT_GAP = 6.f;
 constexpr UINT_PTR TIMER_SAVE = 31;
 constexpr UINT_PTR TIMER_SLEEP = 34;
 constexpr UINT_PTR TIMER_BLUR = 35;
@@ -72,7 +74,7 @@ constexpr UINT_PTR TIMER_ANIM = 36;
 constexpr UINT_PTR TIMER_AUTOREVEAL_HIDE = 37;
 constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
-constexpr UINT WM_LUMEN_LAN_IMPORT = WM_APP + 42;
+constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
 constexpr U FLAG_SIDEBAR = 1;
 constexpr U FLAG_BLOCKING = 2;
@@ -223,7 +225,9 @@ struct SettingsState {
     int searchEngine = 0;
     bool compactTabs = false;
     bool reducedMotion = false;
-    bool compactFloatUrl = true;
+    bool compactFloatUrl = false;
+    int tabLayout = 0; // 0 = Left Sidebar, 1 = Right Sidebar, 2 = Single-Row Horizontal
+    bool showFavoritesNewTab = false;
     vector<wstring> allowlist;
     vector<DomainZoom> zooms;
     vector<wstring> nightShadeHosts;
@@ -247,9 +251,11 @@ struct ContextItem {
 };
 
 static HWND win = nullptr, panel = nullptr, edit = nullptr;
-static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr;
+static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr, splitCloseWin = nullptr;
 static HFONT editFont = nullptr, findFont = nullptr;
 static float dpi = 1.f, width = 0.f, height = 0.f, side = SIDE_W, offset = 0.f, limit = 0.f;
+static float scrollTarget = 0.f, scrollBarAlpha = 0.f, scrollThumbW = 2.5f;
+static double scrollLastSec = 0.0;
 static int space = 0, selected = -1, mode = 0, choice = 0, hover = -1, mx = -1, my = -1;
 static bool sidebar = true, blocking = true, folded = false, paused = false;
 static bool loading = false, canBack = false, canForward = false, failed = false;
@@ -283,8 +289,9 @@ static vector<ContextItem> contextItems;
 static bool audioPlaying = false, audioMuted = false;
 static int currentZoomPct = 100;
 static wstring historyQuery;
-static float historyOffset = 0.f;
+static float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
 static float historyLimit = 0.f;
+static double historyScrollLastSec = 0.0;
 static HWND historyEdit = nullptr;
 static HFONT historyFont = nullptr;
 
@@ -293,8 +300,11 @@ static int settingsCat = 0;
 static int activeSlider = -1;
 static RectF settingsRect{};
 static RectF settingsSliderRects[4] = {};
+static float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
+static float settingsScrollBarAlpha = 0.f;
+static double settingsScrollLastSec = 0.0;
 
-// Sidebar auto-reveal overlay when collapsed.
+// Sidebar / top-bar auto-reveal overlay when collapsed.
 static bool autoRevealing = false;
 static bool autoRevealTimerArmed = false;
 
@@ -311,6 +321,8 @@ static wstring dragLabel, dragHost;
 // Split View divider dragging state.
 static bool draggingSplit = false;
 static float splitDividerX = 0.f;
+static float splitHoverAlpha = 0.f;
+static bool splitCloseHover = false;
 
 static ComPtr<ICoreWebView2Environment> env;
 static ComPtr<ICoreWebView2Controller> controller, splitController, peekController;
@@ -329,10 +341,16 @@ static LARGE_INTEGER qpcFreq{};
 static double lastQpcSec = 0.0;
 static bool animEnabled = true, animActive = false, modalClosing = false;
 static Spring sideSpring{SIDE_W, 0.f, SIDE_W, 420.f, 40.f, 0.35f};
+static Spring topBarSpring{0.f, 0.f, 0.f, 460.f, 40.f, 0.25f};
 static Spring modalSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.004f};
 static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
 static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
+static Spring hTabPillX{0.f, 0.f, 0.f, 480.f, 40.f, 0.25f};
+static Spring hTabPillW{120.f, 0.f, 120.f, 480.f, 40.f, 0.25f};
+static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
+static bool hTabPillValid = false;
+static int lastTabLayoutMode = 0;
 static float spaceBlend = 1.f;
 static int prevColorSpace = 0;
 static float favHover[8] = {};
@@ -358,7 +376,11 @@ static double nowSec() {
 static int px(float n) { return int(std::round(n * dpi)); }
 static bool current() { return selected >= 0 && selected < int(tabs.size()); }
 static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion && !flagReducedMotion; }
+static bool isHorizontal() { return settingsState.tabLayout == 2; }
+static bool isRightSidebar() { return settingsState.tabLayout == 1; }
+static bool isSidebarLayout() { return settingsState.tabLayout != 2; }
 static float activeSidebarWidth() { return float(std::clamp(settingsState.sidebarWidth, 200, 320)); }
+static float sidebarOriginX() { return isRightSidebar() ? std::max(0.f, width - side) : 0.f; }
 static float activeCornerRadius() { return float(std::clamp(settingsState.cornerRadius, 0, 20)); }
 static const wchar_t *searchEngineName(int e) {
     switch (e) {
@@ -564,6 +586,10 @@ static void parseSettingsJson(const std::string &j) {
             settingsState.reducedMotion = bv;
         else if (key == "compact_float_url" && readJsonBool(j, i, bv))
             settingsState.compactFloatUrl = bv;
+        else if (key == "tab_layout" && readJsonInt(j, i, iv))
+            settingsState.tabLayout = std::clamp(iv, 0, 2);
+        else if (key == "show_favorites_newtab" && readJsonBool(j, i, bv))
+            settingsState.showFavoritesNewTab = bv;
         else if (key == "allowlist" || key == "night_shade_hosts") {
             auto &dst = (key == "allowlist") ? settingsState.allowlist : settingsState.nightShadeHosts;
             skipWs(j, i);
@@ -676,8 +702,11 @@ static void resetModalShadow();
 static void releaseDrawCache();
 static void syncMemoryTarget();
 static void openContextMenu(float x, float y, vector<ContextItem> items);
+static void openSpaceContextMenu(int spaceIdx, float x, float y);
 static void closeContextMenu();
 static bool closeTopOverlay();
+static bool compactFloatPillVisible();
+static void updateSplitCloseButton();
 static void sendSetting(const wstring &kv);
 static bool promptSaveSyncFile(wstring &outPath);
 static bool promptOpenSyncFile(wstring &outPath);

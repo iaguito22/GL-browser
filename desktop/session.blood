@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 pub const MAX_SPACES: u64 = 9
 pub const MAX_FAVORITES: u64 = 8
@@ -65,7 +65,9 @@ pub struct Settings {
     cosmetic_filter: bool = true
     search_engine: u64 = 0
     compact_tabs: bool = false
-    compact_float_url: bool = true
+    compact_float_url: bool = false
+    tab_layout: u64 = 0
+    show_favorites_newtab: bool = false
     reduced_motion: bool = false
     allowlist: Vec<str> = []
     zooms: Vec<DomainZoom> = []
@@ -145,6 +147,21 @@ pub fn add_space(mut s: Session) {
         s.current = n
         s.split_tab = 0
     }
+}
+
+pub fn delete_space(mut s: Session, index: u64) -> bool {
+    let n = s.spaces.len()
+    if n <= 1 || index >= n { return false }
+    let _ = s.spaces.try_remove(index)
+    if s.current == index {
+        s.split_tab = 0
+        if s.current >= s.spaces.len() {
+            s.current = s.spaces.len() - 1
+        }
+    } else if s.current > index {
+        s.current -= 1
+    }
+    true
 }
 
 pub fn open_tab(mut s: Session, move page: Page) {
@@ -350,6 +367,7 @@ pub fn clamp_settings(mut st: Settings) {
     st.hibernate_secs = std.num.clamp(st.hibernate_secs, 0u64, 300u64)
     st.adblock_level = std.num.clamp(st.adblock_level, 0u64, 2u64)
     st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
+    st.tab_layout = std.num.clamp(st.tab_layout, 0u64, 2u64)
     while st.allowlist.len() > MAX_ALLOWLIST {
         let _ = st.allowlist.try_remove(st.allowlist.len() - 1)
     }
@@ -417,6 +435,14 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let b = parse_bool_val(v) ?? return false
             s.settings.compact_float_url = b
         },
+        "tab_layout" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.tab_layout = std.num.clamp(n, 0u64, 2u64)
+        },
+        "show_favorites_newtab" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.show_favorites_newtab = b
+        },
         "reduced_motion" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.reduced_motion = b
@@ -438,6 +464,8 @@ priv struct SettingsPatch {
     search_engine: Option<u64> = .None
     compact_tabs: Option<bool> = .None
     compact_float_url: Option<bool> = .None
+    tab_layout: Option<u64> = .None
+    show_favorites_newtab: Option<bool> = .None
     reduced_motion: Option<bool> = .None
     allowlist: Option<Vec<str>> = .None
     zooms: Option<Vec<DomainZoom>> = .None
@@ -492,6 +520,8 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.search_engine is .Some(v) { s.settings.search_engine = v }
     if patch.compact_tabs is .Some(v) { s.settings.compact_tabs = v }
     if patch.compact_float_url is .Some(v) { s.settings.compact_float_url = v }
+    if patch.tab_layout is .Some(v) { s.settings.tab_layout = v }
+    if patch.show_favorites_newtab is .Some(v) { s.settings.show_favorites_newtab = v }
     if patch.reduced_motion is .Some(v) { s.settings.reduced_motion = v }
     if patch.allowlist is .Some(list) {
         s.settings.allowlist = clean_hosts(list, MAX_ALLOWLIST)

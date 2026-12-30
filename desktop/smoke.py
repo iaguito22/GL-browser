@@ -13,8 +13,8 @@ import psutil
 
 u = c.windll.user32
 root = pathlib.Path(__file__).resolve().parent
-exe = root / "Lumen.exe"
-output = pathlib.Path(os.environ.get("LUMEN_QA_DIR", root / "qa"))
+exe = root / "GL.exe"
+output = pathlib.Path(os.environ.get("GL_QA_DIR", root / "qa"))
 output.mkdir(parents=True, exist_ok=True)
 u.SetThreadDpiAwarenessContext(c.c_void_p(-1))
 
@@ -114,7 +114,7 @@ def session():
 
 
 def snapshot(name):
-    if os.getenv("LUMEN_SCREENSHOTS"):
+    if os.getenv("GL_SCREENSHOTS"):
         from PIL import ImageGrab
         ImageGrab.grab(window=hwnd).save(output / name)
 
@@ -122,12 +122,12 @@ def snapshot(name):
 def start():
     global hwnd, proc
     now = time.perf_counter()
-    proc = subprocess.Popen([exe], env=dict(os.environ, LUMEN_HOME=str(home)))
+    proc = subprocess.Popen([exe], env=dict(os.environ, GL_HOME=str(home)))
     hwnd = 0
 
     def locate():
         global hwnd
-        h = u.FindWindowW("LumenBrowser", None)
+        h = u.FindWindowW("GLBrowser", None)
         pid = c.c_ulong()
         u.GetWindowThreadProcessId(h, c.byref(pid))
         if pid.value == proc.pid and u.IsWindowVisible(h):
@@ -147,7 +147,7 @@ def close():
 
 
 if __name__ == "__main__":
-    assert not u.FindWindowW("LumenBrowser", None), "Close other Lumen windows before UI tests"
+    assert not u.FindWindowW("GLBrowser", None), "Close other GL windows before UI tests"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}"
@@ -212,7 +212,7 @@ if __name__ == "__main__":
             start()
             wait(lambda: visible("Static") and title().startswith("second"))
             assert len(session()["spaces"][0]["tabs"]) == 1
-            if os.getenv("LUMEN_LONG_TEST"):
+            if os.getenv("GL_LONG_TEST"):
                 u.ShowWindow(hwnd, 6)
                 wait(lambda: not psutil.Process(proc.pid).children(recursive=True), 21)
                 u.ShowWindow(hwnd, 9)

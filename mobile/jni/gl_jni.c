@@ -3,16 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "lumen_mobile.h"
+#include "gl_mobile.h"
 
-#ifdef LUMEN_REAL_BLOOD
-#define LUMEN_BACKEND_NAME "Blood 0.0.26 native (arm64-v8a)"
-#define LM_THREAD_ENTER() blood_thread_enter()
-#define LM_THREAD_LEAVE() blood_thread_leave()
+#ifdef GL_REAL_BLOOD
+#define GL_BACKEND_NAME "Blood 0.0.26 native (arm64-v8a)"
+#define GL_THREAD_ENTER() blood_thread_enter()
+#define GL_THREAD_LEAVE() blood_thread_leave()
 #else
-#define LUMEN_BACKEND_NAME "Blood ABI shim (x86_64 emulator)"
-#define LM_THREAD_ENTER() ((void)0)
-#define LM_THREAD_LEAVE() ((void)0)
+#define GL_BACKEND_NAME "Blood ABI shim (x86_64 emulator)"
+#define GL_THREAD_ENTER() ((void)0)
+#define GL_THREAD_LEAVE() ((void)0)
 #endif
 
 static jstring bytes_to_jstring(JNIEnv *env, const uint8_t *buf, int32_t len) {
@@ -42,21 +42,21 @@ static jstring call_string_fn_url(JNIEnv *env, jstring input, int is_host) {
         return (*env)->NewStringUTF(env, "");
     }
 
-    LM_THREAD_ENTER();
+    GL_THREAD_ENTER();
     int32_t rc = is_host
-        ? lm_display_host((const uint8_t *)utf, in_len, out, cap)
-        : lm_resolve_url((const uint8_t *)utf, in_len, out, cap);
+        ? gl_display_host((const uint8_t *)utf, in_len, out, cap)
+        : gl_resolve_url((const uint8_t *)utf, in_len, out, cap);
     if (rc > (int32_t)cap && rc < 65536) {
         uint8_t *grown = (uint8_t *)realloc(out, (size_t)rc);
         if (grown) {
             out = grown;
             cap = (size_t)rc;
             rc = is_host
-                ? lm_display_host((const uint8_t *)utf, in_len, out, cap)
-                : lm_resolve_url((const uint8_t *)utf, in_len, out, cap);
+                ? gl_display_host((const uint8_t *)utf, in_len, out, cap)
+                : gl_resolve_url((const uint8_t *)utf, in_len, out, cap);
         }
     }
-    LM_THREAD_LEAVE();
+    GL_THREAD_LEAVE();
 
     (*env)->ReleaseStringUTFChars(env, input, utf);
     jstring res = (rc >= 0 && rc <= (int32_t)cap)
@@ -67,48 +67,48 @@ static jstring call_string_fn_url(JNIEnv *env, jstring input, int is_host) {
 }
 
 JNIEXPORT jlong JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeCreate(JNIEnv *env, jclass cls) {
+Java_dev_gl_browser_GLCore_nativeCreate(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    LM_THREAD_ENTER();
-    uint64_t h = lm_create();
-    LM_THREAD_LEAVE();
+    GL_THREAD_ENTER();
+    uint64_t h = gl_create();
+    GL_THREAD_LEAVE();
     return (jlong)h;
 }
 
 JNIEXPORT void JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeDestroy(JNIEnv *env, jclass cls, jlong handle) {
+Java_dev_gl_browser_GLCore_nativeDestroy(JNIEnv *env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     if (handle == 0) return;
-    LM_THREAD_ENTER();
-    (void)lm_destroy((uint64_t)handle);
-    LM_THREAD_LEAVE();
+    GL_THREAD_ENTER();
+    (void)gl_destroy((uint64_t)handle);
+    GL_THREAD_LEAVE();
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeBackend(JNIEnv *env, jclass cls) {
+Java_dev_gl_browser_GLCore_nativeBackend(JNIEnv *env, jclass cls) {
     (void)cls;
-    return (*env)->NewStringUTF(env, LUMEN_BACKEND_NAME);
+    return (*env)->NewStringUTF(env, GL_BACKEND_NAME);
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeSaveJson(JNIEnv *env, jclass cls, jlong handle) {
+Java_dev_gl_browser_GLCore_nativeSaveJson(JNIEnv *env, jclass cls, jlong handle) {
     (void)cls;
     if (handle == 0) return NULL;
     size_t cap = 4096;
     uint8_t *out = (uint8_t *)malloc(cap);
     if (!out) return NULL;
 
-    LM_THREAD_ENTER();
-    int32_t rc = lm_save_json((uint64_t)handle, out, cap);
+    GL_THREAD_ENTER();
+    int32_t rc = gl_save_json((uint64_t)handle, out, cap);
     if (rc > (int32_t)cap && rc < 1024 * 1024) {
         uint8_t *grown = (uint8_t *)realloc(out, (size_t)rc);
         if (grown) {
             out = grown;
             cap = (size_t)rc;
-            rc = lm_save_json((uint64_t)handle, out, cap);
+            rc = gl_save_json((uint64_t)handle, out, cap);
         }
     }
-    LM_THREAD_LEAVE();
+    GL_THREAD_LEAVE();
 
     jstring res = (rc >= 0 && rc <= (int32_t)cap) ? bytes_to_jstring(env, out, rc) : NULL;
     free(out);
@@ -116,58 +116,58 @@ Java_dev_lumen_mobile_BloodCore_nativeSaveJson(JNIEnv *env, jclass cls, jlong ha
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeResolveUrl(JNIEnv *env, jclass cls, jstring input) {
+Java_dev_gl_browser_GLCore_nativeResolveUrl(JNIEnv *env, jclass cls, jstring input) {
     (void)cls;
     return call_string_fn_url(env, input, 0);
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeDisplayHost(JNIEnv *env, jclass cls, jstring url) {
+Java_dev_gl_browser_GLCore_nativeDisplayHost(JNIEnv *env, jclass cls, jstring url) {
     (void)cls;
     return call_string_fn_url(env, url, 1);
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeShouldBlock(JNIEnv *env, jclass cls, jlong handle, jstring url, jint mainFrame) {
+Java_dev_gl_browser_GLCore_nativeShouldBlock(JNIEnv *env, jclass cls, jlong handle, jstring url, jint mainFrame) {
     (void)cls;
     if (handle == 0 || !url) return 0;
     const char *utf = (*env)->GetStringUTFChars(env, url, NULL);
     if (!utf) return 0;
     size_t len = strlen(utf);
-    LM_THREAD_ENTER();
-    int32_t rc = lm_should_block((uint64_t)handle, (const uint8_t *)utf, len, (int32_t)mainFrame);
-    LM_THREAD_LEAVE();
+    GL_THREAD_ENTER();
+    int32_t rc = gl_should_block((uint64_t)handle, (const uint8_t *)utf, len, (int32_t)mainFrame);
+    GL_THREAD_LEAVE();
     (*env)->ReleaseStringUTFChars(env, url, utf);
     return rc == 1 ? 1 : 0;
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeBlockedCount(JNIEnv *env, jclass cls, jlong handle) {
+Java_dev_gl_browser_GLCore_nativeBlockedCount(JNIEnv *env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     if (handle == 0) return 0;
-    LM_THREAD_ENTER();
-    int32_t count = lm_blocked_count((uint64_t)handle);
-    LM_THREAD_LEAVE();
+    GL_THREAD_ENTER();
+    int32_t count = gl_blocked_count((uint64_t)handle);
+    GL_THREAD_LEAVE();
     return count < 0 ? 0 : count;
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeCosmeticCss(JNIEnv *env, jclass cls) {
+Java_dev_gl_browser_GLCore_nativeCosmeticCss(JNIEnv *env, jclass cls) {
     (void)cls;
     uint8_t buf[512];
-    LM_THREAD_ENTER();
-    int32_t rc = lm_cosmetic_css(buf, sizeof(buf));
-    LM_THREAD_LEAVE();
+    GL_THREAD_ENTER();
+    int32_t rc = gl_cosmetic_css(buf, sizeof(buf));
+    GL_THREAD_LEAVE();
     return (rc >= 0 && rc <= (int32_t)sizeof(buf))
         ? bytes_to_jstring(env, buf, rc)
         : (*env)->NewStringUTF(env, "");
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeDispatch(JNIEnv *env, jclass cls, jlong handle, jint cmd,
-                                               jlong argI64, jstring arg, jbyteArray outArr) {
+Java_dev_gl_browser_GLCore_nativeDispatch(JNIEnv *env, jclass cls, jlong handle, jint cmd,
+                                          jlong argI64, jstring arg, jbyteArray outArr) {
     (void)cls;
-    if (handle == 0) return LM_ERR_INVALID_HANDLE;
+    if (handle == 0) return GL_ERR_INVALID_HANDLE;
 
     const char *argUtf = NULL;
     size_t argLen = 0;
@@ -183,11 +183,11 @@ Java_dev_lumen_mobile_BloodCore_nativeDispatch(JNIEnv *env, jclass cls, jlong ha
         outPtr = (*env)->GetByteArrayElements(env, outArr, NULL);
     }
 
-    LM_THREAD_ENTER();
-    int32_t rc = lm_dispatch((uint64_t)handle, (int32_t)cmd, (int64_t)argI64,
+    GL_THREAD_ENTER();
+    int32_t rc = gl_dispatch((uint64_t)handle, (int32_t)cmd, (int64_t)argI64,
                              (const uint8_t *)argUtf, argLen,
                              (uint8_t *)outPtr, (size_t)outLen);
-    LM_THREAD_LEAVE();
+    GL_THREAD_LEAVE();
 
     if (outPtr) (*env)->ReleaseByteArrayElements(env, outArr, outPtr, 0);
     if (argUtf) (*env)->ReleaseStringUTFChars(env, arg, argUtf);
@@ -195,13 +195,13 @@ Java_dev_lumen_mobile_BloodCore_nativeDispatch(JNIEnv *env, jclass cls, jlong ha
 }
 
 JNIEXPORT jint JNICALL
-Java_dev_lumen_mobile_BloodCore_nativeSpringStep(JNIEnv *env, jclass cls,
-                                                 jdouble pos, jdouble target, jdouble vel,
-                                                 jdouble stiffness, jdouble damping, jdouble dt,
-                                                 jdoubleArray outPair) {
+Java_dev_gl_browser_GLCore_nativeSpringStep(JNIEnv *env, jclass cls,
+                                            jdouble pos, jdouble target, jdouble vel,
+                                            jdouble stiffness, jdouble damping, jdouble dt,
+                                            jdoubleArray outPair) {
     (void)cls;
     double np = pos, nv = vel;
-    int32_t settled = lm_spring_step(pos, target, vel, stiffness, damping, dt, &np, &nv);
+    int32_t settled = gl_spring_step(pos, target, vel, stiffness, damping, dt, &np, &nv);
     if (outPair && (*env)->GetArrayLength(env, outPair) >= 2) {
         jdouble tmp[2] = {np, nv};
         (*env)->SetDoubleArrayRegion(env, outPair, 0, 2, tmp);

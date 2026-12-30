@@ -39,14 +39,14 @@ static bool promptSaveSyncFile(wstring &outPath) {
         reinterpret_cast<void *>(GetProcAddress(mod, "GetSaveFileNameW")));
     if (!fn)
         return false;
-    wchar_t file[MAX_PATH] = L"lumen-sync.json";
+    wchar_t file[MAX_PATH] = L"gl-sync.json";
     OpenFileNameMinW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = win;
     ofn.lpstrFilter = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Export Lumen Sync JSON";
+    ofn.lpstrTitle = L"Export GL Sync JSON";
     ofn.lpstrDefExt = L"json";
     ofn.Flags = 0x00000002 | 0x00000800 | 0x00080000; // OVERWRITEPROMPT | PATHMUSTEXIST | EXPLORER
     if (fn(&ofn)) {
@@ -70,7 +70,7 @@ static bool promptOpenSyncFile(wstring &outPath) {
     ofn.lpstrFilter = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Import Lumen Sync JSON";
+    ofn.lpstrTitle = L"Import GL Sync JSON";
     ofn.Flags = 0x00001000 | 0x00000800 | 0x00080000; // FILEMUSTEXIST | PATHMUSTEXIST | EXPLORER
     if (fn(&ofn)) {
         outPath = file;
@@ -154,6 +154,8 @@ static bool closeTopOverlay() {
     }
     if (shieldOpen || downloadsOpen) {
         shieldOpen = downloadsOpen = false;
+        if (isHorizontal())
+            updateView();
         redraw();
         return true;
     }
@@ -193,7 +195,8 @@ static void openHistory() {
     }
     historyOpen = true;
     historyQuery.clear();
-    historyOffset = 0.f;
+    historyOffset = historyScrollTarget = 0.f;
+    historyScrollBarAlpha = 0.f;
     if (historyEdit) {
         SetWindowTextW(historyEdit, L"");
         float mw = std::min(width - 64.f, 580.f);
@@ -284,23 +287,103 @@ static void applyGlass(HWND window) {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+// Tiny floating '×' pill window for the razor-thin 6px split divider (never clips behind WebView2!).
+static LRESULT CALLBACK splitCloseProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE: {
+        if (!splitCloseHover) {
+            splitCloseHover = true;
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+        TrackMouseEvent(&tme);
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        splitCloseHover = false;
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONDOWN:
+        enqueue(Event(35, selected >= 0 ? selected : 0));
+        ShowWindow(h, SW_HIDE);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc{};
+        GetClientRect(h, &rc);
+        HBRUSH bg = CreateSolidBrush(splitCloseHover ? RGB(230, 82, 74) : RGB(36, 33, 46));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(246, 245, 250));
+        auto oldPen = SelectObject(dc, pen);
+        int cx = (rc.right - rc.left) / 2, cy = (rc.bottom - rc.top) / 2, d = std::max(3, px(3.5f));
+        MoveToEx(dc, cx - d, cy - d, nullptr);
+        LineTo(dc, cx + d + 1, cy + d + 1);
+        MoveToEx(dc, cx + d, cy - d, nullptr);
+        LineTo(dc, cx - d - 1, cy + d + 1);
+        SelectObject(dc, oldPen);
+        DeleteObject(pen);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static void updateSplitCloseButton() {
+    if (!splitCloseWin)
+        return;
+    bool show = splitActive() && !mode && !historyOpen && !peekOpen && IsWindowVisible(panel) &&
+                !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen)) &&
+                splitHoverAlpha > 0.15f;
+    if (!show) {
+        if (IsWindowVisible(splitCloseWin))
+            ShowWindow(splitCloseWin, SW_HIDE);
+        return;
+    }
+    float top = isHorizontal() ? (topBarSpring.pos + (findOpen ? 44.f : 4.f)) : (findOpen ? 48.f : 8.f);
+    POINT pt{px(splitDividerX - 11.f), px(top + 10.f)};
+    ClientToScreen(win, &pt);
+    int sz = px(22.f);
+    SetWindowPos(splitCloseWin, HWND_TOP, pt.x, pt.y, sz, sz, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    HRGN rgn = CreateEllipticRgn(0, 0, sz + 1, sz + 1);
+    if (rgn && !SetWindowRgn(splitCloseWin, rgn, TRUE))
+        DeleteObject(rgn);
+    InvalidateRect(splitCloseWin, nullptr, FALSE);
+}
+
 static void layoutPanelOnly() {
     if (!panel || IsIconic(win))
         return;
     RECT r;
     GetClientRect(win, &r);
-    int topInset = (findOpen && !mode) ? px(48.f) : (compactFloatPillVisible() ? px(40.f) : px(8.f));
-    int cardX = px(side);
-    int totalW = std::max<int>(1, int(r.right) - cardX - px(8));
+    int topInset = px(8.f);
+    int cardX = px(8.f);
+    int rightMargin = px(8.f);
+    if (isHorizontal()) {
+        float tBase = topBarSpring.pos;
+        topInset = px(findOpen && !mode ? (tBase + 44.f) : std::max(8.f, tBase));
+        cardX = px(8.f);
+        rightMargin = px(8.f);
+    } else {
+        topInset = (findOpen && !mode) ? px(48.f) : (compactFloatPillVisible() ? px(40.f) : px(8.f));
+        cardX = isRightSidebar() ? px(8.f) : px(side);
+        rightMargin = isRightSidebar() ? px(side) : px(8.f);
+    }
+    int totalW = std::max<int>(1, int(r.right) - cardX - rightMargin);
     int ph = std::max<int>(1, int(r.bottom) - topInset - px(8));
     int radPx = px(activeCornerRadius() * 2.f);
 
     if (splitActive()) {
         int ratio = std::clamp(splitRatio, 25, 75);
-        int gap = px(24.f);
+        int gap = px(SPLIT_GAP);
         int w1 = std::max<int>(1, (totalW - gap) * ratio / 100);
         int w2 = std::max<int>(1, totalW - gap - w1);
-        splitDividerX = side + (float(w1) + float(gap) * 0.5f) / dpi;
+        splitDividerX = (float(cardX) + float(w1) + float(gap) * 0.5f) / dpi;
         MoveWindow(panel, cardX, topInset, w1, ph, TRUE);
         if (splitPanel)
             MoveWindow(splitPanel, cardX + w1 + gap, topInset, w2, ph, TRUE);
@@ -351,17 +434,20 @@ static void layoutPanelOnly() {
         splitController->put_Bounds(sr);
     }
     if (findOpen && findEdit) {
-        int fx = px(side + 36.f);
-        int fw = std::max(80, px(width - side - 224.f));
-        SetWindowPos(findEdit, HWND_TOP, fx, px(16.f), fw, px(22.f), SWP_NOACTIVATE);
+        float fxDip = (float(cardX) / dpi) + 36.f;
+        float fwDip = std::max(80.f, (float(totalW) / dpi) - 216.f);
+        float fyDip = isHorizontal() ? (topBarSpring.pos + 12.f) : 16.f;
+        SetWindowPos(findEdit, HWND_TOP, px(fxDip), px(fyDip), px(fwDip), px(22.f), SWP_NOACTIVATE);
     }
     if (peekOpen && peekPanel) {
-        float cardW = std::max(300.f, width - side - 8.f);
-        float cardH = std::max(260.f, height - 16.f);
+        float leftEdge = float(cardX) / dpi;
+        float cardW = std::max(300.f, float(totalW) / dpi);
+        float topBase = float(topInset) / dpi;
+        float cardH = std::max(260.f, height - topBase - 8.f);
         float pw = std::min(cardW - 44.f, 820.f);
         float ph2 = std::min(cardH - 44.f, 560.f);
-        float px0 = side + (cardW - pw) * 0.5f;
-        float py0 = 8.f + (cardH - ph2) * 0.5f;
+        float px0 = leftEdge + (cardW - pw) * 0.5f;
+        float py0 = topBase + (cardH - ph2) * 0.5f;
         int pwx = px(pw), pwy = px(std::max(100.f, ph2 - 38.f));
         MoveWindow(peekPanel, px(px0), px(py0 + 38.f), pwx, pwy, TRUE);
         if (pwx != lastPeekW || pwy != lastPeekH) {
@@ -376,6 +462,7 @@ static void layoutPanelOnly() {
             peekController->put_Bounds(pcr);
         }
     }
+    updateSplitCloseButton();
 }
 
 static void layout() {
@@ -385,13 +472,23 @@ static void layout() {
     GetClientRect(win, &r);
     width = r.right / dpi;
     height = r.bottom / dpi;
-    bool showSide = sidebar || (autoRevealing && settingsState.sidebarAutoReveal);
-    float targetSide = showSide ? activeSidebarWidth() : SIDE_MIN;
+    bool showChrome = sidebar || (autoRevealing && settingsState.sidebarAutoReveal);
+    float targetSide = isHorizontal() ? SIDE_MIN : (showChrome ? activeSidebarWidth() : SIDE_MIN);
+    float targetTop = isHorizontal() ? (showChrome ? HORIZ_BAR_H : 0.f) : 0.f;
     sideSpring.target = targetSide;
-    if (!effectiveAnim() || !IsWindowVisible(win)) {
+    topBarSpring.target = targetTop;
+    bool snapNow = !effectiveAnim() || !IsWindowVisible(win) || lastTabLayoutMode != settingsState.tabLayout;
+    if (lastTabLayoutMode != settingsState.tabLayout) {
+        lastTabLayoutMode = settingsState.tabLayout;
+        tabPillValid = false;
+        hTabPillValid = false;
+    }
+    if (snapNow) {
         sideSpring.snap(targetSide);
         side = targetSide;
-    } else if (std::abs(sideSpring.pos - targetSide) > 0.35f) {
+        topBarSpring.snap(targetTop);
+    } else if (std::abs(sideSpring.pos - targetSide) > 0.35f ||
+               std::abs(topBarSpring.pos - targetTop) > 0.25f) {
         kickAnim();
     } else {
         side = targetSide;
@@ -449,6 +546,16 @@ static void tickAnim() {
         anyDirty = true;
     }
 
+    if (topBarSpring.step(dt)) {
+        layoutPanelOnly();
+        anyDirty = true;
+        more = true;
+    } else if (std::abs(topBarSpring.pos - topBarSpring.target) > 0.01f) {
+        topBarSpring.pos = topBarSpring.target;
+        layoutPanelOnly();
+        anyDirty = true;
+    }
+
     float prevModalPos = modalSpring.pos;
     if (modalSpring.step(dt)) {
         anyDirty = true;
@@ -480,6 +587,105 @@ static void tickAnim() {
         more = true;
     }
 
+    if (hTabPillValid) {
+        if (hTabPillX.step(dt)) {
+            anyDirty = true;
+            more = true;
+        }
+        if (hTabPillW.step(dt)) {
+            anyDirty = true;
+            more = true;
+        }
+    }
+
+    if (settingsCatSpring.step(dt)) {
+        anyDirty = true;
+        more = true;
+    }
+
+    // Inertial wheel scrolling + smooth scrollbar alpha fade-out (~800ms idle) & hover width expansion!
+    float scrollEase = 1.f - expf(-16.f * dt);
+    if (std::abs(scrollTarget - offset) > 0.2f) {
+        offset += (scrollTarget - offset) * scrollEase;
+        if (std::abs(scrollTarget - offset) <= 0.2f)
+            offset = scrollTarget;
+        else
+            more = true;
+        tabPillValid = false;
+        anyDirty = true;
+    }
+    if (std::abs(historyScrollTarget - historyOffset) > 0.2f) {
+        historyOffset += (historyScrollTarget - historyOffset) * scrollEase;
+        if (std::abs(historyScrollTarget - historyOffset) <= 0.2f)
+            historyOffset = historyScrollTarget;
+        else
+            more = true;
+        anyDirty = true;
+    }
+    if (std::abs(settingsScrollTarget - settingsOffset) > 0.2f) {
+        settingsOffset += (settingsScrollTarget - settingsOffset) * scrollEase;
+        if (std::abs(settingsScrollTarget - settingsOffset) <= 0.2f)
+            settingsOffset = settingsScrollTarget;
+        else
+            more = true;
+        anyDirty = true;
+    }
+
+    auto tickScrollbarAlpha = [&](float &alphaVal, double lastSec, bool active) {
+        if (!active) {
+            if (alphaVal > 0.01f) {
+                alphaVal = 0.f;
+                anyDirty = true;
+            }
+            return;
+        }
+        double idle = now - lastSec;
+        float goal = idle < 0.8 ? 1.f : 0.f;
+        float fadeEase = goal > alphaVal ? (1.f - expf(-20.f * dt)) : (1.f - expf(-6.f * dt));
+        if (std::abs(alphaVal - goal) > 0.01f) {
+            alphaVal += (goal - alphaVal) * fadeEase;
+            if (std::abs(alphaVal - goal) <= 0.01f)
+                alphaVal = goal;
+            else
+                more = true;
+            anyDirty = true;
+        } else if (goal == 1.f) {
+            more = true; // keep ticking to fade out after 800ms
+        }
+    };
+    float ox = sidebarOriginX();
+    bool sbHot = isSidebarLayout() && !mode && limit > 0.f && (mx / dpi) >= ox + side - 12.f &&
+                 (mx / dpi) <= ox + side;
+    if (sbHot)
+        scrollLastSec = now;
+    tickScrollbarAlpha(scrollBarAlpha, scrollLastSec, isSidebarLayout() && !mode && limit > 0.f);
+    tickScrollbarAlpha(historyScrollBarAlpha, historyScrollLastSec, historyOpen && historyLimit > 0.f);
+    tickScrollbarAlpha(settingsScrollBarAlpha, settingsScrollLastSec, mode == 91 && settingsLimit > 0.f);
+
+    float twGoal = sbHot ? 5.f : 2.5f;
+    if (std::abs(scrollThumbW - twGoal) > 0.05f) {
+        scrollThumbW += (twGoal - scrollThumbW) * scrollEase;
+        if (std::abs(scrollThumbW - twGoal) <= 0.05f)
+            scrollThumbW = twGoal;
+        else
+            more = true;
+        anyDirty = true;
+    }
+
+    // Split View divider hover bloom + floating '×' pill visibility.
+    bool divHot = splitActive() && !mode &&
+                  (draggingSplit || (mx >= 0 && std::abs(mx / dpi - splitDividerX) <= 10.f));
+    float divGoal = divHot ? 1.f : 0.f;
+    if (std::abs(splitHoverAlpha - divGoal) > 0.01f) {
+        splitHoverAlpha += (divGoal - splitHoverAlpha) * scrollEase;
+        if (std::abs(splitHoverAlpha - divGoal) <= 0.01f)
+            splitHoverAlpha = divGoal;
+        else
+            more = true;
+        updateSplitCloseButton();
+        anyDirty = true;
+    }
+
     if (spaceBlend < 1.f) {
         spaceBlend = std::min(1.f, spaceBlend + dt * 3.8f);
         anyDirty = true;
@@ -488,7 +694,9 @@ static void tickAnim() {
     }
 
     float ease = 1.f - expf(-16.f * dt);
-    bool tTarget = !mode && RectF{8.f, 12.f, 64.f, 28.f}.Contains(mx / dpi, my / dpi);
+    float trafX0 = isHorizontal() ? 8.f : (ox + 8.f);
+    float trafY0 = isHorizontal() ? 6.f : 12.f;
+    bool tTarget = !mode && RectF{trafX0, trafY0, 64.f, 28.f}.Contains(mx / dpi, my / dpi);
     float tGoal = tTarget ? 1.f : 0.f;
     if (std::abs(trafficHover - tGoal) > 0.008f) {
         trafficHover += (tGoal - trafficHover) * ease;
@@ -502,8 +710,8 @@ static void tickAnim() {
     float fw = (side - 20.f - 7.f * float(cols - 1)) / float(cols);
     for (int i = 0; i < 8; i++) {
         float goal = 0.f;
-        if (!mode && i < int(favs.size())) {
-            RectF r{10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
+        if (!mode && isSidebarLayout() && i < int(favs.size())) {
+            RectF r{ox + 10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
             if (r.Contains(mx / dpi, my / dpi))
                 goal = 1.f;
         }
@@ -747,13 +955,42 @@ static void click(int a, int i) {
         shieldOpen = !shieldOpen;
         downloadsOpen = false;
         closeContextMenu();
+        if (isHorizontal()) {
+            if (shieldOpen)
+                blurPage();
+            updateView();
+        }
         redraw();
         break;
     case ACT_DL_TOGGLE:
         downloadsOpen = !downloadsOpen;
         shieldOpen = false;
         closeContextMenu();
+        if (isHorizontal()) {
+            if (downloadsOpen)
+                blurPage();
+            updateView();
+        }
         redraw();
+        break;
+    case ACT_SPACE_CTX:
+        openSpaceContextMenu(i >= 0 ? i : space, mx / dpi, my / dpi);
+        break;
+    case ACT_SPACE_RENAME:
+        if (i >= 0 && i < int(spaces.size()) && i != space)
+            enqueue(Event(3, U(i)));
+        palette(19);
+        break;
+    case ACT_SPACE_CUSTOMIZE:
+        if (i >= 0 && i < int(spaces.size()) && i != space)
+            enqueue(Event(3, U(i)));
+        settingsCat = 0;
+        settingsCatSpring.target = 0.f;
+        palette(91);
+        break;
+    case ACT_SPACE_DELETE:
+        if (spaces.size() > 1 && i >= 0 && i < int(spaces.size()))
+            enqueue(Event(50, U(i)));
         break;
     case ACT_DL_OPEN:
         downloads::openFile(i);
@@ -890,10 +1127,20 @@ static void click(int a, int i) {
     // Settings UI actions:
     case ACT_SET_CAT:
         settingsCat = std::clamp(i, 0, 4);
+        settingsCatSpring.target = float(settingsCat);
+        settingsOffset = settingsScrollTarget = 0.f;
+        settingsScrollBarAlpha = 0.f;
+        if (effectiveAnim())
+            kickAnim();
         redraw();
         break;
     case ACT_SET_CLOSE:
         palette(0);
+        break;
+    case ACT_SET_TAB_LAYOUT:
+        settingsState.tabLayout = std::clamp(i, 0, 2);
+        sendSetting(L"tab_layout=" + std::to_wstring(settingsState.tabLayout));
+        layout();
         break;
     case ACT_SET_COMPACT:
         settingsState.compactTabs = !settingsState.compactTabs;
@@ -1097,9 +1344,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (left || right)
                 return left ? HTLEFT : HTRIGHT;
         }
-        if (!mode && atPoint(p.x, p.y) < 0 && !draggingSplit &&
-            (p.x < px(side) || p.y < px(8) || p.y >= px(height - 8)))
-            return HTCAPTION;
+        if (!mode && atPoint(p.x, p.y) < 0 && !draggingSplit) {
+            bool inChrome = false;
+            if (isHorizontal())
+                inChrome = p.y < px(topBarSpring.pos) || p.y >= px(height - 8);
+            else if (isRightSidebar())
+                inChrome = p.x >= px(width - side) || p.y < px(8) || p.y >= px(height - 8);
+            else
+                inChrome = p.x < px(side) || p.y < px(8) || p.y >= px(height - 8);
+            if (inChrome)
+                return HTCAPTION;
+        }
         return HTCLIENT;
     }
     case WM_ERASEBKGND:
@@ -1180,16 +1435,21 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == TIMER_AUTOREVEAL_HIDE) {
             autoRevealTimerArmed = false;
-            if (!sidebar && autoRevealing && mx > px(activeSidebarWidth())) {
-                autoRevealing = false;
-                layout();
+            if (!sidebar && autoRevealing) {
+                bool stillInside = isHorizontal() ? (my <= px(HORIZ_BAR_H))
+                                   : isRightSidebar() ? (mx >= px(width - activeSidebarWidth()))
+                                                      : (mx <= px(activeSidebarWidth()));
+                if (!stillInside) {
+                    autoRevealing = false;
+                    layout();
+                }
             }
         }
         if (w == TIMER_FIND_DEBOUNCE && findOpen) {
             runFind(true, true);
         }
         return 0;
-    case WM_LUMEN_LAN_IMPORT: {
+    case WM_GL_LAN_IMPORT: {
         auto path = lan::getImportPath();
         if (!path.empty())
             enqueue(Event(42, 0, path));
@@ -1217,8 +1477,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         if (draggingSplit) {
-            float avail = std::max(100.f, width - side - 8.f);
-            int ratio = std::clamp(int(std::round(((mx / dpi) - side) / avail * 100.f)), 25, 75);
+            float leftEdge = isRightSidebar() ? 8.f : (isHorizontal() ? 8.f : side);
+            float rightEdge = isRightSidebar() ? (width - side) : (width - 8.f);
+            float avail = std::max(100.f, rightEdge - leftEdge);
+            int ratio = std::clamp(int(std::round(((mx / dpi) - leftEdge) / avail * 100.f)), 25, 75);
             if (ratio != splitRatio) {
                 splitRatio = ratio;
                 layoutPanelOnly();
@@ -1240,15 +1502,21 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
             return 0;
         }
-        // Sidebar auto-reveal edge detection!
+        // Sidebar / horizontal top-bar auto-reveal edge detection!
         if (!mode && !sidebar && settingsState.sidebarAutoReveal && flagAutoReveal) {
-            if (!autoRevealing && mx <= px(8.f)) {
+            bool onEdge = isHorizontal()     ? (my <= px(8.f))
+                          : isRightSidebar() ? (mx >= px(width - 8.f))
+                                             : (mx <= px(8.f));
+            bool inside = isHorizontal()     ? (my <= px(HORIZ_BAR_H))
+                          : isRightSidebar() ? (mx >= px(width - activeSidebarWidth()))
+                                             : (mx <= px(activeSidebarWidth()));
+            if (!autoRevealing && onEdge) {
                 autoRevealing = true;
                 KillTimer(h, TIMER_AUTOREVEAL_HIDE);
                 autoRevealTimerArmed = false;
                 layout();
             } else if (autoRevealing) {
-                if (mx <= px(activeSidebarWidth())) {
+                if (inside) {
                     KillTimer(h, TIMER_AUTOREVEAL_HIDE);
                     autoRevealTimerArmed = false;
                 } else if (!autoRevealTimerArmed) {
@@ -1260,7 +1528,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, h, 0};
         TrackMouseEvent(&track);
         int i = atPoint(mx, my);
-        bool onDivider = splitActive() && !mode && std::abs(mx / dpi - splitDividerX) <= 5.f;
+        bool onDivider = splitActive() && !mode && std::abs(mx / dpi - splitDividerX) <= 6.f;
+        if (onDivider && splitHoverAlpha < 0.99f)
+            kickAnim();
         SetCursor(LoadCursorW(nullptr, onDivider ? IDC_SIZEWE : i >= 0 ? IDC_HAND : IDC_ARROW));
         if (i != hover) {
             hover = i;
@@ -1270,8 +1540,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 if (i >= 0 && hits[i].action == 80)
                     selectChoice(hits[i].index);
             } else {
-                RECT r{0, 0, px(side) + 2, px(height)};
-                InvalidateRect(h, &r, FALSE);
+                if (isHorizontal()) {
+                    RECT r{0, 0, px(width), px(HORIZ_BAR_H + 4.f)};
+                    InvalidateRect(h, &r, FALSE);
+                } else {
+                    float ox = sidebarOriginX();
+                    RECT r{px(ox) - 2, 0, px(ox + side) + 2, px(height)};
+                    InvalidateRect(h, &r, FALSE);
+                }
                 if (effectiveAnim())
                     kickAnim();
             }
@@ -1287,18 +1563,42 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 redraw();
         }
         break;
-    case WM_MOUSEWHEEL:
+    case WM_MOUSEWHEEL: {
+        float wheelDelta = float(GET_WHEEL_DELTA_WPARAM(w));
+        double tNow = nowSec();
         if (historyOpen) {
-            historyOffset = std::clamp(historyOffset - GET_WHEEL_DELTA_WPARAM(w) * 0.45f, 0.f, historyLimit);
+            historyScrollTarget = std::clamp(historyScrollTarget - wheelDelta * 0.55f, 0.f, historyLimit);
+            historyScrollLastSec = tNow;
+            if (!effectiveAnim())
+                historyOffset = historyScrollTarget;
+            else
+                kickAnim();
             redraw();
-        } else if (!mode && side > 160.f) {
-            offset = std::clamp(offset - GET_WHEEL_DELTA_WPARAM(w) * .65f, 0.f, limit);
+        } else if (mode == 91 && settingsLimit > 0.f) {
+            settingsScrollTarget = std::clamp(settingsScrollTarget - wheelDelta * 0.55f, 0.f, settingsLimit);
+            settingsScrollLastSec = tNow;
+            if (!effectiveAnim())
+                settingsOffset = settingsScrollTarget;
+            else
+                kickAnim();
+            redraw();
+        } else if (!mode && isSidebarLayout() && side > 160.f && limit > 0.f) {
+            scrollTarget = std::clamp(scrollTarget - wheelDelta * 0.65f, 0.f, limit);
+            scrollLastSec = tNow;
+            if (!effectiveAnim())
+                offset = scrollTarget;
+            else
+                kickAnim();
             tabPillValid = false;
             redraw();
         }
         return 0;
-    case WM_MOUSEHWHEEL:
-        if (!mode && !historyOpen && mx < px(side) && spaces.size() > 1) {
+    }
+    case WM_MOUSEHWHEEL: {
+        bool inChrome = isHorizontal()     ? (my < px(HORIZ_BAR_H))
+                        : isRightSidebar() ? (mx >= px(width - side))
+                                           : (mx < px(side));
+        if (!mode && !historyOpen && inChrome && spaces.size() > 1) {
             static ULONGLONG lastSwipeMs = 0;
             ULONGLONG now = GetTickCount64();
             short delta = GET_WHEEL_DELTA_WPARAM(w);
@@ -1310,6 +1610,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
         }
         return 0;
+    }
     case WM_LBUTTONUP:
         if (activeSlider >= 0) {
             int s = activeSlider;
@@ -1364,6 +1665,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (shieldOpen || downloadsOpen) {
                 shieldOpen = downloadsOpen = false;
+                if (isHorizontal())
+                    updateView();
                 redraw();
                 return 0;
             }
@@ -1403,6 +1706,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 openTabContextMenu(item.index, x / dpi, y / dpi);
             else
                 click(m == WM_RBUTTONUP ? 5 : 2, item.index); // Preserves smoke.py right-click to pin!
+        } else if ((item.action == 3 || item.action == ACT_SPACE_CTX) && m == WM_RBUTTONUP) {
+            openSpaceContextMenu(item.index, x / dpi, y / dpi);
         } else if (item.action == 26 && m == WM_RBUTTONUP) {
             for (int fi = 0; fi < int(folders.size()); fi++) {
                 if (int(folders[fi].id) == item.index) {
@@ -1437,14 +1742,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-extern "C" bool lumen_start(Bytes path, size_t n) {
+extern "C" bool gl_start(Bytes path, size_t n) {
     QueryPerformanceFrequency(&qpcFreq);
     updateAnimPref();
     folder = wide(path, n);
     lockFile = CreateFileW((folder + L"\\session.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lockFile == INVALID_HANDLE_VALUE) {
-        auto old = FindWindowW(L"LumenBrowser", nullptr);
+        auto old = FindWindowW(L"GLBrowser", nullptr);
         if (old) {
             ShowWindow(old, SW_RESTORE);
             SetForegroundWindow(old);
@@ -1458,17 +1763,24 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = proc;
     wc.hInstance = instance;
-    wc.lpszClassName = L"LumenBrowser";
+    wc.lpszClassName = L"GLBrowser";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.style = CS_DBLCLKS;
     if (!RegisterClassExW(&wc))
         return false;
+    WNDCLASSEXW swc = {};
+    swc.cbSize = sizeof(swc);
+    swc.lpfnWndProc = splitCloseProc;
+    swc.hInstance = instance;
+    swc.lpszClassName = L"GLSplitClose";
+    swc.hCursor = LoadCursorW(nullptr, IDC_HAND);
+    RegisterClassExW(&swc);
     RECT area;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
     dpi = GetDpiForSystem() / 96.f;
     int w = std::min<int>(area.right - area.left - px(50), px(1300));
     int h = std::min<int>(area.bottom - area.top - px(50), px(865));
-    win = CreateWindowExW(0, wc.lpszClassName, L"Lumen",
+    win = CreateWindowExW(0, wc.lpszClassName, L"GL",
                           WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU |
                               WS_CLIPCHILDREN,
                           (area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2, w, h, nullptr,
@@ -1488,6 +1800,8 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
                                  win, nullptr, instance, nullptr);
     peekPanel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
                                 win, nullptr, instance, nullptr);
+    splitCloseWin = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"GLSplitClose", L"", WS_POPUP, 0,
+                                    0, 22, 22, win, nullptr, instance, nullptr);
     edit = CreateWindowExW(WS_EX_LAYERED, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, win, nullptr,
                            instance, nullptr);
     SetLayeredWindowAttributes(edit, 0, 0, LWA_ALPHA);
@@ -1498,14 +1812,15 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     return true;
 }
 
-extern "C" void lumen_begin(U w, U i, U flags) {
+extern "C" void gl_begin(U w, U i, U flags) {
     int nextSpace = int(w);
     if (space != nextSpace) {
         prevColorSpace = space;
         space = nextSpace;
         spaceBlend = effectiveAnim() && IsWindowVisible(win) ? 0.f : 1.f;
-        offset = 0.f;
+        offset = scrollTarget = 0.f;
         tabPillValid = false;
+        hTabPillValid = false;
         releaseSplitView();
         if (spaceBlend < 1.f)
             kickAnim();
@@ -1543,7 +1858,7 @@ extern "C" void lumen_begin(U w, U i, U flags) {
     }
 }
 
-extern "C" void lumen_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
+extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
     std::string nameUtf8(reinterpret_cast<const char *>(name), n);
     std::string urlUtf8(reinterpret_cast<const char *>(url), m);
     if (k == 3) {
@@ -1643,21 +1958,27 @@ extern "C" void lumen_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
     }
 }
 
-extern "C" void lumen_present() {
-    SetWindowTextW(win, current() ? (tabs[selected].name + L" · Lumen").c_str() : L"Lumen");
+extern "C" void gl_present() {
+    SetWindowTextW(win, current() ? (tabs[selected].name + L" · GL").c_str() : L"GL");
     if (splitActive())
         targetSplitView();
     else
         releaseSplitView();
     lan::refreshExportIfRunning();
-    bool showSide = sidebar || (autoRevealing && settingsState.sidebarAutoReveal);
-    float targetSide = showSide ? activeSidebarWidth() : SIDE_MIN;
+    bool showChrome = sidebar || (autoRevealing && settingsState.sidebarAutoReveal);
+    float targetSide = isHorizontal() ? SIDE_MIN : (showChrome ? activeSidebarWidth() : SIDE_MIN);
+    float targetTop = isHorizontal() ? (showChrome ? HORIZ_BAR_H : 0.f) : 0.f;
     if (!IsWindowVisible(win)) {
+        lastTabLayoutMode = settingsState.tabLayout;
         sideSpring.snap(targetSide);
         side = targetSide;
+        topBarSpring.snap(targetTop);
         layout();
         ShowWindow(win, SW_SHOWNORMAL);
-    } else if (std::abs(sideSpring.target - targetSide) > 0.5f || splitActive() != (lastSplitW != -1)) {
+    } else if (lastTabLayoutMode != settingsState.tabLayout ||
+               std::abs(sideSpring.target - targetSide) > 0.5f ||
+               std::abs(topBarSpring.target - targetTop) > 0.5f ||
+               splitActive() != (lastSplitW != -1)) {
         layout();
     } else {
         if (mode)
@@ -1667,13 +1988,13 @@ extern "C" void lumen_present() {
     }
 }
 
-extern "C" void lumen_control(U code) {
+extern "C" void gl_control(U code) {
     if (code == TIMER_SAVE)
         SetTimer(win, TIMER_SAVE, 650, nullptr);
     else if (code == 48)
         openHistory();
     else if (code == 99)
-        SetWindowTextW(win, L"Lumen · Could not save session");
+        SetWindowTextW(win, L"GL · Could not save session");
     else
         click(int(code), 0);
 }
@@ -1762,8 +2083,8 @@ static U captureScroll() {
     return result->y;
 }
 
-extern "C" U lumen_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsigned char *title,
-                        size_t m) {
+extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsigned char *title,
+                     size_t m) {
     while (queue.empty())
         pump();
     auto e = std::move(queue.front());
@@ -1789,7 +2110,7 @@ extern "C" U lumen_next(U *index, U *id, U *y, unsigned char *data, size_t n, un
     return e.code;
 }
 
-extern "C" void lumen_finish() {
+extern "C" void gl_finish() {
     KillTimer(win, TIMER_ANIM);
     KillTimer(win, TIMER_AUTOREVEAL_HIDE);
     KillTimer(win, TIMER_FIND_DEBOUNCE);
@@ -1806,6 +2127,8 @@ extern "C" void lumen_finish() {
     releaseFaviconCache();
     releaseDrawCache();
     gpu.shutdown();
+    if (splitCloseWin)
+        DestroyWindow(splitCloseWin);
     DestroyWindow(win);
     if (editFont)
         DeleteObject(editFont);

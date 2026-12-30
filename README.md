@@ -1,12 +1,23 @@
-﻿# Lumen
+﻿# GL
 
-Ultra-lightweight browser built with **Blood 0.0.26**:
+Ultra-lightweight browser built with **Blood 0.0.26**.
 
-- **[desktop/](desktop/)** — Windows x64 Arc-style desktop browser using Blood 0.0.26 + WebView2 (Lumen.exe).
-- **[mobile/](mobile/)** — Android mobile browser using Blood 0.0.26 (rm64-v8a cdylib), adaptive dark/light floating bottom pill bar, grouped dark menu sheet, Spaces, Tab Switcher Deck, single-WebView hibernation pool, and damped spring animations (lumen-mobile.apk).
+- **[desktop/](desktop/)** — Windows x64 browser using **Blood 0.0.26 + Direct2D 1.1 / DirectComposition / DirectWrite + WebView2** (`GL.exe`, **0 GDI+**).
+- **[mobile/](mobile/)** — Android browser using **Blood 0.0.26** (`arm64-v8a` `libgl_core.so`), seamless status bar RGB continuity, Space vector icons, drag-to-dismiss menu sheet, and minimal History-only New Tab (`GL.apk`).
 
-## Release v0.0.1
+## Release `v0.0.5`
 
-Download the prebuilt binaries from the [Releases](https://github.com/iaguito22/lumen/releases/tag/v0.0.1) page:
-- Lumen.exe — Windows x64 desktop browser (636 KB)
-- lumen-mobile.apk — Android APK (521 KB, real Blood 0.0.26 rm64-v8a core)
+Prebuilt binaries: [Releases (`v0.0.5`)](https://github.com/iaguito22/GL/releases/tag/v0.0.5)
+
+- **`GL.exe`** — Windows x64 desktop browser (`1,158,144` B / `1.10 MiB`)
+- **`GL.apk`** — Android APK (`668,518` B / `652.8 KiB`, `dev.gl.browser`, real Blood `arm64-v8a` core)
+
+## Build
+
+```powershell
+# Desktop
+powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\build.ps1
+
+# Mobile
+powershell -NoProfile -ExecutionPolicy Bypass -File .\mobile\build-apk.ps1 -KeystorePath path\to\debug.keystore
+```

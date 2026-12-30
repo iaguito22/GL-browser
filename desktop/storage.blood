@@ -1,4 +1,4 @@
-namespace lumen
+namespace gl
 
 pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.write_text(path, std.json.encode(s))?
@@ -13,6 +13,7 @@ priv fn valid_settings(st: Settings) -> bool {
        st.hibernate_secs > 300 ||
        st.adblock_level > 2 ||
        st.search_engine > 3 ||
+       st.tab_layout > 2 ||
        st.allowlist.len() > MAX_ALLOWLIST ||
        st.zooms.len() > MAX_ZOOMS ||
        st.night_shade_hosts.len() > MAX_NIGHT_SHADE {

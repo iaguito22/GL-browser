@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 // Zero-allocation damped harmonic spring matching Android Choreographer physics.
 @derive(Copy)

@@ -1,8 +1,8 @@
 /*
- * ABI-identical C shim matching core/lumen_mobile.h for x86_64 Android emulator (`oto10wh`).
+ * ABI-identical C shim matching core/gl_mobile.h for x86_64 Android emulator.
  * Mirrors the exact 381-domain reverse-suffix FNV-1a table + 19 Aggressive path tokens +
  * 347 B cosmetic CSS from mobile/core/adblock.blood.
- * On arm64-v8a real devices, build-apk.ps1 links the real compiled Blood 0.0.26 `liblumen_core.so`.
+ * On arm64-v8a real devices, build-apk.ps1 links the real compiled Blood 0.0.26 `libgl_core.so`.
  */
 #include <ctype.h>
 #include <math.h>
@@ -12,7 +12,7 @@
 #include <string.h>
 
 #include "adblock_tables.h"
-#include "lumen_mobile.h"
+#include "gl_mobile.h"
 
 typedef struct {
     int32_t blocked_total;
@@ -21,7 +21,7 @@ typedef struct {
     int32_t sleeping;
     char *sync_json;
     size_t sync_len;
-} LumenState;
+} GLState;
 
 static inline uint8_t ascii_lc(uint8_t b) {
     return (b >= 'A' && b <= 'Z') ? (uint8_t)(b + 32) : b;
@@ -183,51 +183,51 @@ static int write_out(const char *src, size_t n, uint8_t *out, size_t out_len) {
     return (int32_t)n;
 }
 
-uint64_t lm_create(void) {
-    LumenState *st = (LumenState *)calloc(1, sizeof(LumenState));
+uint64_t gl_create(void) {
+    GLState *st = (GLState *)calloc(1, sizeof(GLState));
     if (!st) return 0;
     st->blocking = 1;
     st->adblock_level = ADBLOCK_LEVEL_AGGRESSIVE;
     return (uint64_t)(uintptr_t)st;
 }
 
-uint64_t lm_load_json(const uint8_t *json, size_t json_len) {
+uint64_t gl_load_json(const uint8_t *json, size_t json_len) {
     (void)json; (void)json_len;
-    return lm_create();
+    return gl_create();
 }
 
-int32_t lm_destroy(uint64_t handle) {
-    if (!handle) return LM_ERR_INVALID_HANDLE;
-    LumenState *st = (LumenState *)(uintptr_t)handle;
+int32_t gl_destroy(uint64_t handle) {
+    if (!handle) return GL_ERR_INVALID_HANDLE;
+    GLState *st = (GLState *)(uintptr_t)handle;
     free(st->sync_json);
     free(st);
     return 0;
 }
 
-int32_t lm_save_json(uint64_t handle, uint8_t *out, size_t out_len) {
-    if (!handle) return LM_ERR_INVALID_HANDLE;
-    LumenState *st = (LumenState *)(uintptr_t)handle;
+int32_t gl_save_json(uint64_t handle, uint8_t *out, size_t out_len) {
+    if (!handle) return GL_ERR_INVALID_HANDLE;
+    GLState *st = (GLState *)(uintptr_t)handle;
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
                      "{\"blocking\":%s,\"adblock_level\":%d,\"blocked_total\":%d,\"sleeping\":%s,\"rules\":%d,\"backend\":\"shim\"}",
                      st->blocking ? "true" : "false", st->adblock_level, st->blocked_total,
                      st->sleeping ? "true" : "false", ADBLOCK_TOTAL_COUNT);
-    if (n < 0) return LM_ERR_BAD_INPUT;
+    if (n < 0) return GL_ERR_BAD_INPUT;
     return write_out(buf, (size_t)n, out, out_len);
 }
 
-int32_t lm_resolve_url(const uint8_t *input, size_t input_len, uint8_t *out, size_t out_len) {
-    if (!input) return LM_ERR_BAD_INPUT;
+int32_t gl_resolve_url(const uint8_t *input, size_t input_len, uint8_t *out, size_t out_len) {
+    if (!input) return GL_ERR_BAD_INPUT;
     while (input_len > 0 && isspace((unsigned char)input[0])) { input++; input_len--; }
     while (input_len > 0 && isspace((unsigned char)input[input_len - 1])) input_len--;
     if (input_len == 0) {
-        const char *home = "lumen://home";
+        const char *home = "gl://home";
         return write_out(home, strlen(home), out, out_len);
     }
     const char *s = (const char *)input;
     if ((input_len >= 7 && ascii_eq_ci(s, 7, "http://", 7)) ||
         (input_len >= 8 && ascii_eq_ci(s, 8, "https://", 8)) ||
-        (input_len >= 8 && ascii_eq_ci(s, 8, "lumen://", 8))) {
+        (input_len >= 5 && ascii_eq_ci(s, 5, "gl://", 5))) {
         return write_out(s, input_len, out, out_len);
     }
     int has_space = 0, has_dot = 0;
@@ -269,9 +269,9 @@ int32_t lm_resolve_url(const uint8_t *input, size_t input_len, uint8_t *out, siz
     return (int32_t)need;
 }
 
-int32_t lm_display_host(const uint8_t *url, size_t url_len, uint8_t *out, size_t out_len) {
+int32_t gl_display_host(const uint8_t *url, size_t url_len, uint8_t *out, size_t out_len) {
     if (!url || url_len == 0) return write_out("New Tab", 7, out, out_len);
-    if (url_len >= 12 && ascii_eq_ci((const char *)url, 12, "lumen://home", 12)) {
+    if (url_len >= 9 && ascii_eq_ci((const char *)url, 9, "gl://home", 9)) {
         return write_out("New Tab", 7, out, out_len);
     }
     const char *host = NULL;
@@ -287,13 +287,13 @@ int32_t lm_display_host(const uint8_t *url, size_t url_len, uint8_t *out, size_t
     return (int32_t)hlen;
 }
 
-int32_t lm_favicon_badge(const uint8_t *url, size_t url_len, uint32_t *out_argb, uint32_t *out_ch) {
-    if (!out_argb || !out_ch) return LM_ERR_BAD_INPUT;
+int32_t gl_favicon_badge(const uint8_t *url, size_t url_len, uint32_t *out_argb, uint32_t *out_ch) {
+    if (!out_argb || !out_ch) return GL_ERR_BAD_INPUT;
     const char *host = NULL;
     size_t hlen = 0;
     if (!extract_host(url, url_len, &host, &hlen)) {
         *out_argb = 0xFFE8253EU;
-        *out_ch = 'L';
+        *out_ch = 'G';
         return 0;
     }
     if (hlen > 5 && ascii_eq_ci(host, 5, "open.", 5)) { host += 5; hlen -= 5; }
@@ -309,10 +309,10 @@ int32_t lm_favicon_badge(const uint8_t *url, size_t url_len, uint32_t *out_argb,
     return 0;
 }
 
-int32_t lm_should_block(uint64_t handle, const uint8_t *url, size_t url_len, int32_t main_frame) {
-    if (!handle) return LM_ERR_INVALID_HANDLE;
+int32_t gl_should_block(uint64_t handle, const uint8_t *url, size_t url_len, int32_t main_frame) {
+    if (!handle) return GL_ERR_INVALID_HANDLE;
     if (main_frame != 0) return 0;
-    LumenState *st = (LumenState *)(uintptr_t)handle;
+    GLState *st = (GLState *)(uintptr_t)handle;
     if (!st->blocking || st->adblock_level <= ADBLOCK_LEVEL_OFF) return 0;
     size_t hs = 0, he = 0, ps = 0, pe = 0;
     if (!split_url_fast(url, url_len, &hs, &he, &ps, &pe)) return 0;
@@ -327,30 +327,30 @@ int32_t lm_should_block(uint64_t handle, const uint8_t *url, size_t url_len, int
     return 0;
 }
 
-int32_t lm_blocked_count(uint64_t handle) {
-    if (!handle) return LM_ERR_INVALID_HANDLE;
-    return ((LumenState *)(uintptr_t)handle)->blocked_total;
+int32_t gl_blocked_count(uint64_t handle) {
+    if (!handle) return GL_ERR_INVALID_HANDLE;
+    return ((GLState *)(uintptr_t)handle)->blocked_total;
 }
 
-int32_t lm_cosmetic_css(uint8_t *out, size_t out_len) {
+int32_t gl_cosmetic_css(uint8_t *out, size_t out_len) {
     return write_out(ADBLOCK_COSMETIC_CSS, sizeof(ADBLOCK_COSMETIC_CSS) - 1, out, out_len);
 }
 
-int32_t lm_dispatch(uint64_t handle, int32_t cmd, int64_t arg_i64,
+int32_t gl_dispatch(uint64_t handle, int32_t cmd, int64_t arg_i64,
                     const uint8_t *arg, size_t arg_len, uint8_t *out, size_t out_len) {
-    if (!handle) return LM_ERR_INVALID_HANDLE;
-    LumenState *st = (LumenState *)(uintptr_t)handle;
-    if (cmd == LM_CMD_EXPORT_SYNC) {
+    if (!handle) return GL_ERR_INVALID_HANDLE;
+    GLState *st = (GLState *)(uintptr_t)handle;
+    if (cmd == GL_CMD_EXPORT_SYNC) {
         if (st->sync_json && st->sync_len > 0) {
             return write_out(st->sync_json, st->sync_len, out, out_len);
         }
         const char *empty = "{\"version\":2,\"spaces\":[],\"favorites\":[],\"recent\":[],\"zooms\":[],\"night_shade_hosts\":[]}";
         return write_out(empty, strlen(empty), out, out_len);
     }
-    if (cmd == LM_CMD_IMPORT_SYNC) {
-        if (!arg || arg_len < 20 || arg[0] != '{') return LM_ERR_BAD_INPUT;
+    if (cmd == GL_CMD_IMPORT_SYNC) {
+        if (!arg || arg_len < 20 || arg[0] != '{') return GL_ERR_BAD_INPUT;
         char *tmp = (char *)malloc(arg_len + 1);
-        if (!tmp) return LM_ERR_BAD_INPUT;
+        if (!tmp) return GL_ERR_BAD_INPUT;
         memcpy(tmp, arg, arg_len);
         tmp[arg_len] = '\0';
         int valid = (strstr(tmp, "\"version\":1") != NULL || strstr(tmp, "\"version\": 1") != NULL ||
@@ -358,27 +358,27 @@ int32_t lm_dispatch(uint64_t handle, int32_t cmd, int64_t arg_i64,
                     strstr(tmp, "\"spaces\"") != NULL;
         if (!valid) {
             free(tmp);
-            return LM_ERR_BAD_INPUT;
+            return GL_ERR_BAD_INPUT;
         }
         free(st->sync_json);
         st->sync_json = tmp;
         st->sync_len = arg_len;
-        return lm_save_json(handle, out, out_len);
+        return gl_save_json(handle, out, out_len);
     }
-    if (cmd == LM_CMD_TOGGLE_BLOCKING) st->blocking = !st->blocking;
-    else if (cmd == LM_CMD_RESET_BLOCKED_COUNT) st->blocked_total = 0;
-    else if (cmd == LM_CMD_SET_SLEEPING) st->sleeping = (arg_i64 != 0);
-    else if (cmd == LM_CMD_SET_ADBLOCK_LEVEL) {
+    if (cmd == GL_CMD_TOGGLE_BLOCKING) st->blocking = !st->blocking;
+    else if (cmd == GL_CMD_RESET_BLOCKED_COUNT) st->blocked_total = 0;
+    else if (cmd == GL_CMD_SET_SLEEPING) st->sleeping = (arg_i64 != 0);
+    else if (cmd == GL_CMD_SET_ADBLOCK_LEVEL) {
         int32_t lv = (int32_t)arg_i64;
         if (lv < ADBLOCK_LEVEL_OFF) lv = ADBLOCK_LEVEL_OFF;
         if (lv > ADBLOCK_LEVEL_AGGRESSIVE) lv = ADBLOCK_LEVEL_AGGRESSIVE;
         st->adblock_level = lv;
         st->blocking = lv > ADBLOCK_LEVEL_OFF;
     }
-    return lm_save_json(handle, out, out_len);
+    return gl_save_json(handle, out, out_len);
 }
 
-int32_t lm_spring_step(double pos, double target, double vel,
+int32_t gl_spring_step(double pos, double target, double vel,
                        double stiffness, double damping, double dt,
                        double *out_pos, double *out_vel) {
     if (dt <= 0.0) dt = 1.0 / 60.0;

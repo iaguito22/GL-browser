@@ -1,4 +1,4 @@
-namespace lumen_mobile
+namespace gl_mobile
 
 test "resolve, display_host, favicon_badge and ad blocker rules" {
     assert resolve(" blood-lang.org ") == "https://blood-lang.org"
@@ -166,28 +166,28 @@ test "spring converges cleanly and settles" {
 }
 
 test "ffi handle lifecycle round trip" {
-    let h = lm_create()
+    let h = gl_create()
     assert h != 0
     let ad_url = std.bytes.of_str("https://ad.doubleclick.net/x")
-    assert lm_should_block(h, ad_url.view_of(), 0) == 1
+    assert gl_should_block(h, ad_url.view_of(), 0) == 1
     let path_url = std.bytes.of_str("https://example.org/fbevents.js")
-    assert lm_should_block(h, path_url.view_of(), 0) == 1
-    assert lm_blocked_count(h) == 2
+    assert gl_should_block(h, path_url.view_of(), 0) == 1
+    assert gl_blocked_count(h) == 2
     let css_buf: [u8; 512] = [0; 512]
-    assert lm_cosmetic_css(mut css_buf) == 347
+    assert gl_cosmetic_css(mut css_buf) == 347
     let buf: [u8; 8192] = [0; 8192]
     let open_arg = std.bytes.of_str("blood-lang.org")
-    let n = lm_dispatch(h, CMD_OPEN_TAB, 0, open_arg.view_of(), mut buf)
+    let n = gl_dispatch(h, CMD_OPEN_TAB, 0, open_arg.view_of(), mut buf)
     assert n > 0 && n <= 8192
-    let exp_n = lm_dispatch(h, CMD_EXPORT_SYNC, 0, std.bytes.of_str("").view_of(), mut buf)
+    let exp_n = gl_dispatch(h, CMD_EXPORT_SYNC, 0, std.bytes.of_str("").view_of(), mut buf)
     assert exp_n > 0 && exp_n <= 8192
     let bad_sync = std.bytes.of_str("{\"version\":99,\"spaces\":[]}")
-    assert lm_dispatch(h, CMD_IMPORT_SYNC, 0, bad_sync.view_of(), mut buf) == ERR_BAD_INPUT
+    assert gl_dispatch(h, CMD_IMPORT_SYNC, 0, bad_sync.view_of(), mut buf) == ERR_BAD_INPUT
     let desktop_sync = std.bytes.of_str("{\"version\":1,\"spaces\":[{\"name\":\"Desk\",\"accent\":1,\"tabs\":[{\"id\":7,\"page\":{\"url\":\"https://example.org\",\"title\":\"Ex\"},\"scroll\":42,\"pinned\":true,\"folder_id\":1}],\"folders\":[{\"id\":1,\"name\":\"Pinned\",\"folded\":false}],\"selected\":0,\"folded\":false}],\"favorites\":[{\"url\":\"https://github.com/\",\"title\":\"GitHub\"}],\"recent\":[{\"url\":\"https://blood-lang.org/\",\"title\":\"Blood\"}]}")
-    let imp_n = lm_dispatch(h, CMD_IMPORT_SYNC, 0, desktop_sync.view_of(), mut buf)
+    let imp_n = gl_dispatch(h, CMD_IMPORT_SYNC, 0, desktop_sync.view_of(), mut buf)
     assert imp_n > 0 && imp_n <= 8192
-    assert lm_destroy(h) == 0
-    assert lm_destroy(h) == ERR_INVALID_HANDLE
+    assert gl_destroy(h) == 0
+    assert gl_destroy(h) == ERR_INVALID_HANDLE
 }
 
 test "sync bundle desktop schema round trip" {
