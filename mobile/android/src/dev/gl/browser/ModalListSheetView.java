@@ -219,7 +219,7 @@ public final class ModalListSheetView extends FrameLayout {
         ToggleSwitchView bottomClearToggle = new ToggleSwitchView(ctx);
         bottomClearToggle.setChecked(state.avoidBottomOverlap, false);
         bottomClearToggle.setOnToggleListener(cb::onToggleAvoidBottomOverlap);
-        addSwitchRow(ntpCard, "Reserve Space for Bottom Bar", bottomClearToggle);
+        addSwitchRow(ntpCard, "Keep Page Controls Above Bar", bottomClearToggle);
 
         addSectionHeader("PRIVACY & RUNTIME");
         LinearLayout card = makeCard();

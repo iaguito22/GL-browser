@@ -508,6 +508,32 @@ public final class WebEngine {
         });
     }
 
+    /**
+     * The bottom bar floats over the page. Fixed and sticky controls that would sit under it are moved
+     * up by the covered fraction of the view. Reports true for an app-like page that cannot scroll and
+     * has other controls there, which only a shorter view can uncover.
+     */
+    public void liftBottomControls(float covered, java.util.function.Consumer<Boolean> needsSpace) {
+        if (BrowserState.START_URL.equals(currentUrl)) return;
+        String js = "(function(f){var W=innerWidth,H=innerHeight,N=Math.round(H*f);"
+                + "document.querySelectorAll('[data-gl-lift]').forEach(function(e){"
+                + "e.style.transform=e.getAttribute('data-gl-lift');e.removeAttribute('data-gl-lift');});"
+                + "if(N<=0)return false;var lift=[],loose=false;"
+                + "[0.08,0.3,0.5,0.7,0.92].forEach(function(x){[4,N/2,N-4].forEach(function(y){"
+                + "var t=document.elementFromPoint(W*x,H-y),e=t;"
+                + "while(e&&e!==document.body&&e!==document.documentElement){"
+                + "var p=getComputedStyle(e).position;if(p==='fixed'||p==='sticky'){"
+                + "if(e.getBoundingClientRect().height<H/2){if(lift.indexOf(e)<0)lift.push(e);return;}break;}"
+                + "e=e.parentElement;}"
+                + "if(t&&t.closest('a,button,input,textarea,select,[role=button],[contenteditable]'))loose=true;});});"
+                + "lift.forEach(function(e){if(lift.some(function(o){return o!==e&&o.contains(e);}))return;"
+                + "var c=getComputedStyle(e).transform;e.setAttribute('data-gl-lift',e.style.transform);"
+                + "e.style.transform='translateY(-'+N+'px)'+(c==='none'?'':' '+c);});"
+                + "var r=document.scrollingElement||document.documentElement;"
+                + "return loose&&r.scrollHeight<=H+2;})(" + covered + ");";
+        webView.evaluateJavascript(js, value -> needsSpace.accept("true".equals(value)));
+    }
+
     private void injectCosmeticIfAllowed() {
         if (!state.blocking || state.adblockLevel <= 0 || BrowserState.START_URL.equals(currentUrl)) return;
         String css = GLCore.cosmeticCss();

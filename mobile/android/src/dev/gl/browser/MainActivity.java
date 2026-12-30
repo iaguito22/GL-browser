@@ -118,7 +118,7 @@ public final class MainActivity extends Activity {
         bottomScrim = new View(this);
         bottomScrim.setClickable(false);
         bottomScrim.setFocusable(false);
-        bottomScrim.setAlpha(state.avoidBottomOverlap ? 0f : 1f);
+        bottomScrim.setAlpha(1f);
         FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 108), Gravity.BOTTOM);
         root.addView(bottomScrim, scrimLp);
@@ -473,6 +473,35 @@ public final class MainActivity extends Activity {
         return getBarBottomMarginPx() + bottomBar.getDesiredHeightPx();
     }
 
+    // Set for a page whose bottom controls cannot be lifted; kept until another page loads.
+    private boolean pageNeedsBottomSpace;
+    private String bottomSpaceUrl = "";
+
+    private boolean reservesBottomSpace() {
+        return state.avoidBottomOverlap && pageNeedsBottomSpace;
+    }
+
+    private void fitPageControls() {
+        String url = engine.getCurrentUrl();
+        if (!url.equals(bottomSpaceUrl)) {
+            bottomSpaceUrl = url;
+            if (pageNeedsBottomSpace) {
+                pageNeedsBottomSpace = false;
+                applyWebViewBottomLayout(false);
+            }
+        }
+        int height = engine.getView().getHeight();
+        if (pageNeedsBottomSpace || height <= 0) return;
+        boolean covering = state.avoidBottomOverlap && !bottomBar.isBarHidden();
+        float covered = covering ? Math.max(0, getBarClearancePx() - sysBottomInset) / (float) height : 0f;
+        engine.liftBottomControls(covered, needs -> {
+            if (needs && covering && !pageNeedsBottomSpace) {
+                pageNeedsBottomSpace = true;
+                applyWebViewBottomLayout(false);
+            }
+        });
+    }
+
     private void applyWebViewBottomLayout(boolean isDeferredExpand) {
         if (root == null || engine == null || bottomBar == null || navBarFill == null) return;
         if (!isDeferredExpand) {
@@ -487,7 +516,7 @@ public final class MainActivity extends Activity {
         if (keyboardOpen) {
             targetWebBottom = imeBottomInset;
             targetNavFillHeight = sysBottomInset;
-        } else if (state.avoidBottomOverlap && !bottomBar.isBarHidden()) {
+        } else if (reservesBottomSpace() && !bottomBar.isBarHidden()) {
             int clearance = getBarClearancePx();
             targetWebBottom = clearance;
             targetNavFillHeight = clearance;
@@ -523,10 +552,11 @@ public final class MainActivity extends Activity {
         }
 
         if (bottomScrim != null) {
-            float targetScrimAlpha = (state.avoidBottomOverlap || bottomBar.isBarHidden() || keyboardOpen) ? 0f : 1f;
+            float targetScrimAlpha = (reservesBottomSpace() || bottomBar.isBarHidden() || keyboardOpen) ? 0f : 1f;
             bottomScrim.animate().cancel();
             bottomScrim.setAlpha(targetScrimAlpha);
         }
+        engine.getView().post(this::fitPageControls);
     }
 
     private void updateBottomScrim(int pageRgb) {
@@ -679,20 +709,13 @@ public final class MainActivity extends Activity {
         }
         bottomBar.setHidden(hidden);
         if (hidden) {
-            if (bottomScrim != null && !state.avoidBottomOverlap) {
-                bottomScrim.animate().alpha(0f).setDuration(180).start();
-            }
-            if (state.avoidBottomOverlap) {
-                root.removeCallbacks(expandWebViewRunnable);
-                root.postDelayed(expandWebViewRunnable, 200);
-            }
+            if (bottomScrim != null) bottomScrim.animate().alpha(0f).setDuration(180).start();
+            root.removeCallbacks(expandWebViewRunnable);
+            root.postDelayed(expandWebViewRunnable, 200);
         } else {
             root.removeCallbacks(expandWebViewRunnable);
             applyWebViewBottomLayout(false);
             engine.probeThemeNow();
-            if (bottomScrim != null && !state.avoidBottomOverlap) {
-                bottomScrim.animate().alpha(1f).setDuration(180).start();
-            }
         }
     }
 
@@ -728,6 +751,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onThemeDetected(int bgColorRgb, boolean isLight, int bottomBgColorRgb, boolean bottomIsLight) {
             bottomBar.setPageBackground(bottomBgColorRgb, bottomIsLight, true);
+            fitPageControls();
             if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !omniboxSheet.isOpen() && !modalSheet.isOpen()) {
                 crossfadeSystemChrome(bgColorRgb, bottomBgColorRgb, true);
             }
@@ -827,7 +851,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onHideProgress(float hiddenFraction) {
             if (navBarFill == null) return;
-            if (state.avoidBottomOverlap && !barHiddenForIme) {
+            if (reservesBottomSpace() && !barHiddenForIme) {
                 float extra = Math.max(0f, getBarClearancePx() - sysBottomInset);
                 int h = navBarFill.getLayoutParams().height;
                 if (h > sysBottomInset) {
