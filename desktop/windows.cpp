@@ -233,7 +233,7 @@ struct PaneState {
     vector<int> shape;
 };
 static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float radius, bool flush,
-                      const vector<Hole> &holes, PaneState &state) {
+                      const vector<Hole> &holes, PaneState &state, bool clipToFrame = false) {
     if (!h)
         return;
     RECT at{px(r.X), px(r.Y), px(r.GetRight()), px(r.GetBottom())};
@@ -245,7 +245,15 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
             c->put_Bounds({0, 0, w, ht});
     }
     int d = px(radius * 2.f);
-    vector<int> shape{w, ht, d, flush ? settingsState.tabLayout + 1 : 0};
+    int winW = 0, winH = 0;
+    if (clipToFrame && win) {
+        RECT cr{};
+        GetClientRect(win, &cr);
+        winW = cr.right;
+        winH = cr.bottom;
+    }
+    vector<int> shape{w, ht, d, flush ? settingsState.tabLayout + 1 : 0, clipToFrame ? 1 : 0, winW, winH,
+                      int(at.left), int(at.top)};
     for (const auto &o : holes) {
         RectF cutout = o.rect;
         cutout.Intersect(r);
@@ -258,11 +266,13 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
         return;
     HRGN rgn = nullptr;
     auto combine = [&](HRGN part, int op) {
+        if (!part)
+            return;
         CombineRgn(rgn, rgn, part, op);
         DeleteObject(part);
     };
-    if (d > 0 || shape.size() > 4)
-        rgn = CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d);
+    if (d > 0 || clipToFrame || shape.size() > 9)
+        rgn = d > 0 ? CreateRoundRectRgn(0, 0, w + 1, ht + 1, d, d) : CreateRectRgn(0, 0, w, ht);
     if (flush && d > 0) {
         // Edge-to-edge pages only round the side that meets the chrome.
         int half = std::max(1, d / 2 + 2);
@@ -271,7 +281,15 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
                                    : CreateRectRgn(std::min(w, half), 0, w + 1, ht + 1),
                 RGN_OR);
     }
-    for (size_t i = 4; i + 4 < shape.size(); i += 5)
+    if (clipToFrame && winW > 2 && winH > 2) {
+        // Leave the outer 1 px and DWM's 8 DIP rounded corners uncovered so the native window border stays crisp.
+        // CreateRoundRectRgn treats its bottom-right edges like a 1-px-smaller box, hence winW/winH instead of -1.
+        int fd = px(15.f);
+        combine(CreateRoundRectRgn(1 - int(at.left), 1 - int(at.top), winW - int(at.left),
+                                   winH - int(at.top), fd, fd),
+                RGN_AND);
+    }
+    for (size_t i = 9; i + 4 < shape.size(); i += 5)
         combine(CreateRoundRectRgn(shape[i], shape[i + 1], shape[i + 2] + 1, shape[i + 3] + 1, shape[i + 4], shape[i + 4]),
                 RGN_DIFF);
     if (!SetWindowRgn(h, rgn, TRUE) && rgn)
@@ -285,22 +303,24 @@ static void layoutPanelOnly() {
         return;
     static PaneState states[3];
     RectF a = cardRect(), b;
-    const float radius = chromeShown() ? activeCornerRadius() : 0.f;
+    const bool windowRound = !IsZoomed(win) && !IsWindowArranged(win);
     laidOutSplit = splitActive();
+    const bool flush = chromeShown() && !laidOutSplit && activeCardPadding() <= 0.5f;
+    const float radius = chromeShown() ? activeCornerRadius() : (windowRound ? 7.f : 0.f);
     if (laidOutSplit) {
         splitPanes(cardRect(), a, b);
         splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
     }
     auto holes = chromeHoles();
-    placePane(panel, controller.Get(), a, radius, !laidOutSplit && activeCardPadding() <= 0.5f, holes, states[0]);
+    placePane(panel, controller.Get(), a, radius, flush, holes, states[0], windowRound);
     if (laidOutSplit)
-        placePane(splitPanel, splitController.Get(), b, radius, false, holes, states[1]);
+        placePane(splitPanel, splitController.Get(), b, radius, false, holes, states[1], windowRound);
     if (peekOpen) {
         RectF r = peekRect();
         if (!holes.empty())
             holes.erase(holes.begin()); // the Glance card itself
         placePane(peekPanel, peekController.Get(), {r.X, r.Y + 38.f, r.Width, r.Height - 38.f}, 9.f, false, holes,
-                  states[2]);
+                  states[2], windowRound);
     }
 }
 
