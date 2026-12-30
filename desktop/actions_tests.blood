@@ -25,10 +25,134 @@ test "stale web callbacks never replace another tab" (seed: u64, mut t: std.Tape
     assert valid(s)
 }
 
+test "closed tabs ring stack obeys MAX_CLOSED and LIFO order" {
+    let s = fresh()
+    for i in 0..20 {
+        open_tab(mut s, Page { url: "https://example.org/$i", title: "T$i" })
+    }
+    for _ in 0..20 {
+        apply(mut s, 21, 0, "")
+    }
+    assert s.spaces[0].tabs.is_empty()
+    assert s.closed.len() == MAX_CLOSED
+    assert s.closed[0].url == "https://example.org/15"
+    assert s.closed[15].url == "https://example.org/0"
+    apply(mut s, 23, 0, "")
+    assert s.spaces[0].tabs.len() == 1
+    assert s.spaces[0].tabs[0].page.url == "https://example.org/0"
+    assert s.closed.len() == MAX_CLOSED - 1
+    assert valid(s)
+}
+
+test "folders CRUD and drag-and-drop preserve active tab" {
+    let s = fresh()
+    apply(mut s, 10, 0, "a.example")
+    apply(mut s, 10, 0, "b.example")
+    apply(mut s, 10, 0, "c.example")
+    apply(mut s, 10, 0, "d.example")
+    apply(mut s, 1, 2, "")
+    let keep = active(s)
+    apply(mut s, 24, 0, "  Docs  ")
+    assert s.spaces[0].folders.len() == 1
+    let fid = s.spaces[0].folders[0].id
+    assert s.spaces[0].folders[0].name == "Docs"
+    apply(mut s, 25, fid, "Reference")
+    assert s.spaces[0].folders[0].name == "Reference"
+    apply(mut s, 26, fid, "")
+    assert s.spaces[0].folders[0].folded
+    // Move tab 0 ("a.example") to index 3, pinned, inside folder fid.
+    apply(mut s, 28, 0, "3,1,$fid")
+    assert active(s) == keep
+    assert s.spaces[0].tabs[3].page.url == "https://a.example"
+    assert s.spaces[0].tabs[3].pinned
+    assert s.spaces[0].tabs[3].folder_id == fid
+    assert !s.spaces[0].folders[0].folded
+    // Move tab 3 back to index 0, unpinned -> resets folder_id to 0.
+    apply(mut s, 28, 3, "0,0,$fid")
+    assert active(s) == keep
+    assert s.spaces[0].tabs[0].page.url == "https://a.example"
+    assert !s.spaces[0].tabs[0].pinned
+    assert s.spaces[0].tabs[0].folder_id == 0
+    // Assign back and delete folder -> moves tab cleanly to root (folder_id = 0).
+    apply(mut s, 28, 0, "0,1,$fid")
+    apply(mut s, 27, fid, "")
+    assert s.spaces[0].folders.is_empty()
+    assert s.spaces[0].tabs[0].folder_id == 0
+    assert valid(s)
+    // Cap folders at MAX_FOLDERS (12).
+    for i in 0..16 {
+        apply(mut s, 24, 0, "F$i")
+    }
+    assert s.spaces[0].folders.len() == MAX_FOLDERS
+    assert valid(s)
+}
+
+test "split view, accents, settings patch and allowlist" {
+    let s = fresh()
+    assert s.spaces[0].accent == 0 && s.spaces[1].accent == 1 && s.spaces[2].accent == 2
+    apply(mut s, 29, 14, "")
+    assert s.spaces[0].accent == 5
+    apply(mut s, 10, 0, "left.example")
+    apply(mut s, 10, 0, "right.example")
+    let right_id = active(s)
+    let left_id = s.spaces[0].tabs[0].id
+    // Cannot split with active tab itself.
+    apply(mut s, 35, 1, "")
+    assert s.split_tab == 0
+    apply(mut s, 35, 0, "")
+    assert s.split_tab == left_id
+    apply(mut s, 36, 10, "")
+    assert s.split_ratio == 25
+    apply(mut s, 36, 99, "")
+    assert s.split_ratio == 75
+    snapshot(mut s, left_id, 420)
+    assert s.spaces[0].tabs[0].scroll == 420
+    // Switching Spaces clears split_tab.
+    apply(mut s, 3, 1, "")
+    assert s.split_tab == 0
+    apply(mut s, 3, 0, "")
+    apply(mut s, 35, 0, "")
+    assert s.split_tab == left_id && active(s) == right_id
+    // Closing split_tab clears it cleanly.
+    apply(mut s, 2, 0, "")
+    assert s.split_tab == 0
+    // Settings key=value and clamping.
+    apply(mut s, 37, 0, "glass_opacity=10")
+    assert s.settings.glass_opacity == 25
+    apply(mut s, 37, 0, "sidebar_width=500")
+    assert s.settings.sidebar_width == 320
+    apply(mut s, 37, 0, "adblock_level=0")
+    assert s.settings.adblock_level == 0 && !s.blocking
+    apply(mut s, 9, 0, "")
+    assert s.blocking && s.settings.adblock_level == 2
+    // Partial JSON patch preserves untouched fields.
+    apply(mut s, 37, 0, "{\"corner_radius\":16,\"search_engine\":2,\"compact_tabs\":true}")
+    assert s.settings.corner_radius == 16
+    assert s.settings.search_engine == 2
+    assert s.settings.compact_tabs
+    assert s.settings.glass_opacity == 25
+    assert s.settings.sidebar_width == 320
+    // Allowlist normalize, subdomain match, toggle off.
+    apply(mut s, 38, 0, " .Example.ORG. ")
+    assert s.settings.allowlist.len() == 1
+    assert adblock_is_allowlisted("sub.example.org", s.settings.allowlist.view_of())
+    assert !adblock_is_allowlisted("notexample.org", s.settings.allowlist.view_of())
+    apply(mut s, 38, 0, "example.org")
+    assert s.settings.allowlist.is_empty()
+    assert valid(s)
+}
+
 test "arbitrary actions and invalid indices remain consistent" (seed: u64, mut t: std.Tape) {
     let s = fresh()
-    for _ in 0..60 {
-        apply(mut s, t.pick(23), t.pick(12), "example.org")
+    for _ in 0..80 {
+        let code = t.pick(40)
+        let data = match code {
+            28 => "0,1,1",
+            37 => "glass_opacity=70",
+            38 => "example.org",
+            _ => "example.org",
+        }
+        apply(mut s, code, t.pick(12), data)
         assert valid(s)
     }
 }

@@ -1,24 +1,46 @@
 namespace lumen
 
-priv fn focus_tab(mut w: Space, index: u64) {
-    w.selected = index
-    if w.tabs[index].pinned { w.folded = false }
+priv fn focus_tab(mut s: Session, index: u64) {
+    let w = s.current
+    s.spaces[w].selected = index
+    if s.spaces[w].tabs[index].pinned { s.spaces[w].folded = false }
+    if s.split_tab != 0 && s.split_tab == active(s) { s.split_tab = 0 }
 }
 
-// Actions 1..21 correspond to sidebar and palette rows. All indexes are
-// checked again here since a WebView callback can invalidate a pending row.
+priv fn parse_move_args(text: str) -> Option<(u64, bool, u64)> {
+    let parts = text.trim().split(",")
+    if parts.is_empty() { return .None }
+    let to = std.num.parse_u64(parts[0].trim()) ?? return .None
+    let pinned = false
+    let folder_id: u64 = 0
+    if parts.len() >= 2 {
+        let p = parts[1].trim()
+        pinned = p == "1" || std.text.eq_ignore_ascii_case(p, "true")
+    }
+    if parts.len() >= 3 {
+        folder_id = std.num.parse_u64(parts[2].trim()) ?? 0
+    }
+    .Some((to, pinned, folder_id))
+}
+
+// Actions 1..29 and 35..38 correspond to sidebar, palette, folder, split, and
+// settings controls. All indexes are checked again here since a WebView
+// callback can invalidate a pending row.
 pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
     let w = s.current
     let i = s.spaces[w].selected
     let n = s.spaces[w].tabs.len()
     match code {
-        1 => if index < n { focus_tab(mut s.spaces[w], index) },
-        2 => close_tab(mut s.spaces[w], index),
-        3 => if index < s.spaces.len() { s.current = index },
+        1 => if index < n { focus_tab(mut s, index) },
+        2 => close_tab_in_session(mut s, index),
+        3 => if index < s.spaces.len() {
+            if s.current != index { s.split_tab = 0 }
+            s.current = index
+        },
         4 => if index < s.favorites.len() {
             for j in 0..n {
                 if s.spaces[w].tabs[j].page.url == s.favorites[index].url {
-                    focus_tab(mut s.spaces[w], j)
+                    focus_tab(mut s, j)
                     return
                 }
             }
@@ -26,7 +48,9 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             open_tab(mut s, move page)
         },
         5 => if index < n {
-            s.spaces[w].tabs[index].pinned = !s.spaces[w].tabs[index].pinned
+            let next_pin = !s.spaces[w].tabs[index].pinned
+            s.spaces[w].tabs[index].pinned = next_pin
+            if !next_pin { s.spaces[w].tabs[index].folder_id = 0 }
             s.spaces[w].folded = false
         },
         6 => s.spaces[w].folded = !s.spaces[w].folded,
@@ -35,9 +59,13 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             let p = s.spaces[w].tabs[i].page.clone()
             toggle_favorite(mut s, p)
         },
-        9 => s.blocking = !s.blocking,
+        9 => {
+            s.blocking = !s.blocking
+            if !s.blocking { s.settings.adblock_level = 0 }
+            else if s.settings.adblock_level == 0 { s.settings.adblock_level = 2 }
+        },
         10 | 11 => {
-            let url = resolve(text)
+            let url = resolve_with_engine(text, s.settings.search_engine)
             if !url.is_empty() {
                 let page = Page { title: url.clone(), url: move url }
                 if code == 11 && n > 0 {
@@ -47,7 +75,10 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             }
         },
         12 => s.sidebar = !s.sidebar,
-        13 | 14 => cycle(mut s.spaces[w], code == 14),
+        13 | 14 => {
+            cycle(mut s.spaces[w], code == 14)
+            if s.split_tab != 0 && s.split_tab == active(s) { s.split_tab = 0 }
+        },
         17 => if index < s.recent.len() {
             let p = s.recent[index].clone()
             open_tab(mut s, move p)
@@ -58,7 +89,32 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             if !name.is_empty() && name.len() <= 80 { s.spaces[w].name = name.clone() }
         },
         20 => if index < s.favorites.len() { let _ = s.favorites.try_remove(index) },
-        21 => close_tab(mut s.spaces[w], i),
+        21 => close_tab_in_session(mut s, i),
+        23 => { let _ = reopen_closed(mut s) },
+        24 => { let _ = create_folder(mut s, text) },
+        25 => rename_folder(mut s, index, text),
+        26 => toggle_folder(mut s, index),
+        27 => delete_folder(mut s, index),
+        28 => if parse_move_args(text) is .Some((to, pinned, fid)) {
+            move_tab(mut s, index, to, pinned, fid)
+        },
+        29 => set_space_accent(mut s, index),
+        35 => toggle_split(mut s, index),
+        36 => set_split_ratio(mut s, index),
+        37 => {
+            let t = text.trim()
+            if t.starts_with("{") {
+                let _ = apply_settings_json(mut s, t)
+            } else {
+                let eq = t.find("=") ?? t.len()
+                if eq < t.len() {
+                    let key = t[0..eq]
+                    let val = t[(eq + 1)..t.len()]
+                    let _ = apply_setting_kv(mut s, key, val)
+                }
+            }
+        },
+        38 => { let _ = toggle_allowlist(mut s, text) },
         _ => {},
     }
 }
@@ -68,6 +124,11 @@ pub fn snapshot(mut s: Session, owner: u64, y: u64) {
         let w = s.current
         let i = s.spaces[w].selected
         s.spaces[w].tabs[i].scroll = y
+    } else if owner != 0 && s.split_tab == owner {
+        let w = s.current
+        if tab_index_by_id(s.spaces[w], owner) is .Some(si) {
+            s.spaces[w].tabs[si].scroll = y
+        }
     }
 }
 

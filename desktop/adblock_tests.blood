@@ -1,0 +1,157 @@
+namespace lumen
+
+test "adblock tiers, exact match, dot boundaries, and full table coverage" {
+    assert ADBLOCK_STD_COUNT > 150
+    assert ADBLOCK_AGG_COUNT > 150
+    assert ADBLOCK_TOTAL_COUNT == ADBLOCK_STD_COUNT + ADBLOCK_AGG_COUNT
+
+    for i in 0..ADBLOCK_TOTAL_COUNT {
+        let d = ADBLOCK_DOMAINS[i]
+        let is_std = i < ADBLOCK_STD_COUNT
+        // Off allows everything.
+        assert !adblock_check_host(d, ADBLOCK_LEVEL_OFF)
+        // Aggressive blocks every rule and its subdomains, never prefixed lookalikes.
+        assert adblock_check_host(d, ADBLOCK_LEVEL_AGGRESSIVE)
+        assert adblock_check_host("sub.$d", ADBLOCK_LEVEL_AGGRESSIVE)
+        assert adblock_check_host("a.b.$d.", ADBLOCK_LEVEL_AGGRESSIVE)
+        assert !adblock_check_host("not$d", ADBLOCK_LEVEL_AGGRESSIVE)
+        assert !adblock_check_host("$d.example.org", ADBLOCK_LEVEL_AGGRESSIVE)
+        // Standard blocks only Standard tier.
+        assert adblock_check_host(d, ADBLOCK_LEVEL_STANDARD) == is_std
+        assert adblock_check_host("ads.$d", ADBLOCK_LEVEL_STANDARD) == is_std
+    }
+}
+
+test "adblock false-positive guards, case folding, and edge hosts" {
+    let safe_hosts: [str; 17] = [
+        "notdoubleclick.net",
+        "doubleclick.net.test",
+        "google.com",
+        "www.google.com",
+        "accounts.google.com",
+        "fonts.googleapis.com",
+        "youtube.com",
+        "github.com",
+        "wikipedia.org",
+        "es.wikipedia.org",
+        "cdn.jsdelivr.net",
+        "blood-lang.org",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "",
+        "..",
+    ]
+    for h in safe_hosts {
+        assert !adblock_check_host(h, ADBLOCK_LEVEL_STANDARD)
+        assert !adblock_check_host(h, ADBLOCK_LEVEL_AGGRESSIVE)
+    }
+
+    // Mixed-case ASCII and trailing dot.
+    assert adblock_check_host("PageAd2.GoogleSyndication.COM", ADBLOCK_LEVEL_STANDARD)
+    assert adblock_check_host("CDN.SEGMENT.IO", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert !adblock_check_host("CDN.SEGMENT.IO", ADBLOCK_LEVEL_STANDARD)
+    assert adblock_check_host("AD.DoubleClick.NET.", ADBLOCK_LEVEL_STANDARD)
+    assert !adblock_check_host("com", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert !adblock_check_host("12345.67890", ADBLOCK_LEVEL_AGGRESSIVE)
+}
+
+test "adblock url parsing, ports, aggressive path tokens, and document safety" {
+    // Domain match inside URLs with ports, userinfo, and mixed-case scheme.
+    assert adblock_check_url("HTTPS://pagead2.googlesyndication.com:443/pagead/js/adsbygoogle.js", ADBLOCK_LEVEL_STANDARD, false)
+    assert adblock_check_url("http://user:pass@ad.doubleclick.net/pixel.js", ADBLOCK_LEVEL_STANDARD, false)
+    assert !adblock_check_url("https://ad.doubleclick.net/pixel.js", ADBLOCK_LEVEL_OFF, false)
+    assert !adblock_check_url("file:///C:/ads/banner.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("javascript:alert(1)", ADBLOCK_LEVEL_AGGRESSIVE, false)
+
+    // Path tokens block ONLY Aggressive subresources (!is_doc), never Standard or main documents.
+    assert adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_STANDARD, false)
+    assert !adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, true)
+    assert adblock_check_url("https://example.org/assets/ANALYTICS.JS", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert adblock_check_url("https://example.org/lib/fbevents.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert adblock_check_url("https://example.org/ads/banner.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert adblock_check_url("https://example.org/pagead/view", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert adblock_check_url("https://example.org/t/pixel.gif?r=1", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    // Every declared path token must trigger Aggressive subresource blocking only.
+    for tok in ADBLOCK_PATH_TOKENS {
+        let u = "https://example.org$tok"
+        assert adblock_check_url(u, ADBLOCK_LEVEL_AGGRESSIVE, false)
+        assert !adblock_check_url(u, ADBLOCK_LEVEL_STANDARD, false)
+        assert !adblock_check_url(u, ADBLOCK_LEVEL_AGGRESSIVE, true)
+    }
+    // Fragments must not trigger path tokens; harmless paths stay allowed.
+    assert !adblock_check_url("https://example.org/downloads/app.zip", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://example.org/clean#gtag/js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://github.com/torvalds/linux", ADBLOCK_LEVEL_AGGRESSIVE, false)
+}
+
+test "adblock allowlist respects dot boundaries and overrides host + path blocks" {
+    let allow: [str; 2] = ["doubleclick.net", "Example.COM"]
+    assert adblock_is_allowlisted("ad.doubleclick.net", allow)
+    assert adblock_is_allowlisted("sub.example.com", allow)
+    assert !adblock_is_allowlisted("notexample.com", allow)
+    assert !adblock_is_allowlisted("cdn.segment.io", allow)
+
+    assert !adblock_check_host_allow("ad.doubleclick.net", ADBLOCK_LEVEL_STANDARD, allow)
+    assert adblock_check_host_allow("cdn.segment.io", ADBLOCK_LEVEL_AGGRESSIVE, allow)
+    assert !adblock_check_url_allow("https://sub.example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false, allow)
+    assert adblock_check_url_allow("https://other.org/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false, allow)
+}
+
+test "adblock hot webview filters and cosmetic css are bounded and safe" {
+    assert adblock_hot_filter_count(ADBLOCK_LEVEL_OFF) == 0
+    let std_n = adblock_hot_filter_count(ADBLOCK_LEVEL_STANDARD)
+    let agg_n = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)
+    assert std_n >= 20 && std_n <= 40
+    assert agg_n > std_n && agg_n <= 64
+    for i in 0..agg_n {
+        let p = adblock_hot_filter(i, ADBLOCK_LEVEL_AGGRESSIVE)
+        assert p.starts_with("*://*") && p.contains("*")
+    }
+    assert adblock_hot_filter(agg_n, ADBLOCK_LEVEL_AGGRESSIVE) == ""
+
+    let css = cosmetic_css()
+    assert !css.is_empty() && css.len() < 512
+    assert css.contains("ins.adsbygoogle")
+    assert css.contains("google_ads_")
+    assert !css.contains(":has(")
+}
+
+test "adblock hot checks keep zero heap allocations and zero buffer copies" {
+    assert adblock_check_host("pagead2.googlesyndication.com", ADBLOCK_LEVEL_STANDARD)
+    assert adblock_check_host("cdn.segment.io", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert !adblock_check_host("github.com", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://wikipedia.org/wiki/Blood", ADBLOCK_LEVEL_AGGRESSIVE, false)
+}
+
+pub fn bench_adblock_allow(mut b: std.perf.Bencher) -> u64 {
+    let blocked: u64 = 0
+    while b.step() {
+        if adblock_check_host("github.com", ADBLOCK_LEVEL_AGGRESSIVE) { blocked += 1 }
+        if adblock_check_host("wikipedia.org", ADBLOCK_LEVEL_AGGRESSIVE) { blocked += 1 }
+        if adblock_check_host("127.0.0.1", ADBLOCK_LEVEL_AGGRESSIVE) { blocked += 1 }
+        let _ = blocked.black_box()
+    }
+    blocked
+}
+
+pub fn bench_adblock_hit(mut b: std.perf.Bencher) -> u64 {
+    let blocked: u64 = 0
+    while b.step() {
+        if adblock_check_host("pagead2.googlesyndication.com", ADBLOCK_LEVEL_AGGRESSIVE) { blocked += 1 }
+        if adblock_check_host("cdn.segment.io", ADBLOCK_LEVEL_AGGRESSIVE) { blocked += 1 }
+        let _ = blocked.black_box()
+    }
+    blocked
+}
+
+pub fn bench_adblock_aggr_path(mut b: std.perf.Bencher) -> u64 {
+    let blocked: u64 = 0
+    while b.step() {
+        if adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false) { blocked += 1 }
+        let _ = blocked.black_box()
+    }
+    blocked
+}

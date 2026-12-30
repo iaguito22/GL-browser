@@ -3,7 +3,12 @@ namespace lumen
 pub const MAX_SPACES: u64 = 9
 pub const MAX_FAVORITES: u64 = 8
 pub const MAX_RECENT: u64 = 48
-const HIBERNATE_NS: u64 = 15000000000
+pub const MAX_CLOSED: u64 = 16
+pub const MAX_FOLDERS: u64 = 12
+pub const MAX_ALLOWLIST: u64 = 64
+pub const MAX_ACCENTS: u64 = 9
+pub const HIBERNATE_NS: u64 = 15000000000
+const NS_PER_SEC: u64 = 1000000000
 
 @derive(std.Json)
 pub struct Page {
@@ -12,19 +17,44 @@ pub struct Page {
 }
 
 @derive(std.Json)
+pub struct Folder {
+    id: u64
+    name: str
+    folded: bool = false
+}
+
+@derive(std.Json)
 pub struct Tab {
     id: u64
     page: Page
     scroll: u64 = 0
     pinned: bool = false
+    folder_id: u64 = 0
 }
 
 @derive(std.Json)
 pub struct Space {
     name: str
+    accent: u64 = 0
     tabs: Vec<Tab> = []
+    folders: Vec<Folder> = []
     selected: u64 = 0
     folded: bool = false
+}
+
+@derive(std.Json)
+pub struct Settings {
+    glass_opacity: u64 = 68
+    sidebar_width: u64 = 236
+    sidebar_auto_reveal: bool = true
+    corner_radius: u64 = 11
+    hibernate_secs: u64 = 15
+    adblock_level: u64 = 2
+    cosmetic_filter: bool = true
+    search_engine: u64 = 0
+    compact_tabs: bool = false
+    reduced_motion: bool = false
+    allowlist: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -34,14 +64,30 @@ pub struct Session {
     serial: u64 = 0
     favorites: Vec<Page> = []
     recent: Vec<Page> = []
+    closed: Vec<Page> = []
     sidebar: bool = true
     blocking: bool = true
     sleeping: bool = false
+    split_tab: u64 = 0
+    split_ratio: u64 = 50
+    settings: Settings = Settings {}
+}
+
+@derive(std.Json)
+pub struct SyncBundle {
+    version: u64 = 1
+    spaces: Vec<Space> = []
+    favorites: Vec<Page> = []
+    recent: Vec<Page> = []
 }
 
 pub fn fresh() -> Session {
     Session {
-        spaces: [Space { name: "Personal" }, Space { name: "Work" }, Space { name: "Studio" }]
+        spaces: [
+            Space { name: "Personal", accent: 0 },
+            Space { name: "Work", accent: 1 },
+            Space { name: "Studio", accent: 2 },
+        ]
         favorites: [
             Page { url: "https://discord.com/app", title: "Discord" },
             Page { url: "https://open.spotify.com/", title: "Spotify" },
@@ -59,11 +105,28 @@ pub fn active(s: Session) -> u64 {
     s.spaces[w].tabs[s.spaces[w].selected].id
 }
 
+pub fn tab_index_by_id(w: Space, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..w.tabs.len() {
+        if w.tabs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn folder_index_by_id(w: Space, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..w.folders.len() {
+        if w.folders[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
 pub fn add_space(mut s: Session) {
     let n = s.spaces.len()
     if n < MAX_SPACES {
-        s.spaces.push(Space { name: "Space ${n + 1}" })
+        s.spaces.push(Space { name: "Space ${n + 1}", accent: n % MAX_ACCENTS })
         s.current = n
+        s.split_tab = 0
     }
 }
 
@@ -75,6 +138,14 @@ pub fn open_tab(mut s: Session, move page: Page) {
     s.spaces[w].selected = index
 }
 
+pub fn push_closed(mut s: Session, page: Page) {
+    if page.url.is_empty() || !web(page.url) { return }
+    if s.closed.len() >= MAX_CLOSED {
+        let _ = s.closed.try_remove(0)
+    }
+    s.closed.push(page.clone())
+}
+
 pub fn close_tab(mut w: Space, index: u64) {
     if index >= w.tabs.len() { return }
     let _ = w.tabs.try_remove(index)
@@ -83,12 +154,280 @@ pub fn close_tab(mut w: Space, index: u64) {
     }
 }
 
+pub fn close_tab_in_session(mut s: Session, index: u64) {
+    let w = s.current
+    if index >= s.spaces[w].tabs.len() { return }
+    let removed_id = s.spaces[w].tabs[index].id
+    let removed_page = s.spaces[w].tabs[index].page.clone()
+    push_closed(mut s, removed_page)
+    close_tab(mut s.spaces[w], index)
+    if s.split_tab == removed_id || (s.split_tab != 0 && s.split_tab == active(s)) {
+        s.split_tab = 0
+    }
+}
+
+pub fn reopen_closed(mut s: Session) -> bool {
+    let n = s.closed.len()
+    if n == 0 { return false }
+    let page = s.closed.try_remove(n - 1) ?? return false
+    open_tab(mut s, move page)
+    true
+}
+
 pub fn cycle(mut w: Space, reverse: bool) {
     let n = w.tabs.len()
     if n > 1 {
         w.selected = (w.selected + (if reverse { n - 1 } else { 1 })) % n
         if w.tabs[w.selected].pinned { w.folded = false }
     }
+}
+
+pub fn create_folder(mut s: Session, raw_name: str) -> u64 {
+    let name = raw_name.trim()
+    if name.is_empty() || name.len() > 80 { return 0 }
+    let w = s.current
+    if s.spaces[w].folders.len() >= MAX_FOLDERS { return 0 }
+    s.serial += 1
+    let id = s.serial
+    s.spaces[w].folders.push(Folder { id: id, name: name.clone(), folded: false })
+    id
+}
+
+pub fn rename_folder(mut s: Session, id: u64, raw_name: str) {
+    let name = raw_name.trim()
+    if name.is_empty() || name.len() > 80 { return }
+    let w = s.current
+    let .Some(i) = folder_index_by_id(s.spaces[w], id) else { return }
+    s.spaces[w].folders[i].name = name.clone()
+}
+
+pub fn toggle_folder(mut s: Session, id: u64) {
+    let w = s.current
+    let .Some(i) = folder_index_by_id(s.spaces[w], id) else { return }
+    s.spaces[w].folders[i].folded = !s.spaces[w].folders[i].folded
+}
+
+pub fn delete_folder(mut s: Session, id: u64) {
+    let w = s.current
+    let .Some(i) = folder_index_by_id(s.spaces[w], id) else { return }
+    let _ = s.spaces[w].folders.try_remove(i)
+    for t in 0..s.spaces[w].tabs.len() {
+        if s.spaces[w].tabs[t].folder_id == id {
+            s.spaces[w].tabs[t].folder_id = 0
+        }
+    }
+}
+
+pub fn move_tab(mut s: Session, from: u64, to: u64, target_pinned: bool, target_folder: u64) {
+    let w = s.current
+    let n = s.spaces[w].tabs.len()
+    if from >= n { return }
+    let active_id = active(s)
+    let dst = if to >= n { n - 1 } else { to }
+    let valid_folder: u64 = if target_pinned && target_folder > 0 && folder_index_by_id(s.spaces[w], target_folder).is_some() {
+        target_folder
+    } else {
+        0
+    }
+    s.spaces[w].tabs[from].pinned = target_pinned
+    s.spaces[w].tabs[from].folder_id = valid_folder
+    let cur = from
+    while cur < dst {
+        let tmp = s.spaces[w].tabs[cur].clone()
+        s.spaces[w].tabs[cur] = s.spaces[w].tabs[cur + 1].clone()
+        s.spaces[w].tabs[cur + 1] = move tmp
+        cur += 1
+    }
+    while cur > dst {
+        let tmp = s.spaces[w].tabs[cur].clone()
+        s.spaces[w].tabs[cur] = s.spaces[w].tabs[cur - 1].clone()
+        s.spaces[w].tabs[cur - 1] = move tmp
+        cur -= 1
+    }
+    if target_pinned {
+        s.spaces[w].folded = false
+        if valid_folder > 0 {
+            if folder_index_by_id(s.spaces[w], valid_folder) is .Some(fi) {
+                s.spaces[w].folders[fi].folded = false
+            }
+        }
+    }
+    if tab_index_by_id(s.spaces[w], active_id) is .Some(ni) {
+        s.spaces[w].selected = ni
+    }
+}
+
+pub fn set_space_accent(mut s: Session, accent: u64) {
+    let w = s.current
+    s.spaces[w].accent = accent % MAX_ACCENTS
+}
+
+pub fn toggle_split(mut s: Session, index: u64) {
+    let w = s.current
+    let n = s.spaces[w].tabs.len()
+    if index >= n {
+        s.split_tab = 0
+        return
+    }
+    let tid = s.spaces[w].tabs[index].id
+    if tid == active(s) || tid == s.split_tab {
+        s.split_tab = 0
+    } else {
+        s.split_tab = tid
+    }
+}
+
+pub fn set_split_ratio(mut s: Session, ratio: u64) {
+    s.split_ratio = std.num.clamp(ratio, 25u64, 75u64)
+}
+
+pub fn clamp_settings(mut st: Settings) {
+    st.glass_opacity = std.num.clamp(st.glass_opacity, 25u64, 95u64)
+    st.sidebar_width = std.num.clamp(st.sidebar_width, 200u64, 320u64)
+    st.corner_radius = std.num.clamp(st.corner_radius, 0u64, 20u64)
+    st.hibernate_secs = std.num.clamp(st.hibernate_secs, 0u64, 300u64)
+    st.adblock_level = std.num.clamp(st.adblock_level, 0u64, 2u64)
+    st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
+    while st.allowlist.len() > MAX_ALLOWLIST {
+        let _ = st.allowlist.try_remove(st.allowlist.len() - 1)
+    }
+}
+
+priv fn parse_bool_val(raw: str) -> Option<bool> {
+    let v = raw.trim()
+    if v == "1" || std.text.eq_ignore_ascii_case(v, "true") || std.text.eq_ignore_ascii_case(v, "on") {
+        return .Some(true)
+    }
+    if v == "0" || std.text.eq_ignore_ascii_case(v, "false") || std.text.eq_ignore_ascii_case(v, "off") {
+        return .Some(false)
+    }
+    .None
+}
+
+pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
+    let k = key.trim()
+    let v = raw_val.trim()
+    match k {
+        "glass_opacity" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.glass_opacity = std.num.clamp(n, 25u64, 95u64)
+        },
+        "sidebar_width" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.sidebar_width = std.num.clamp(n, 200u64, 320u64)
+        },
+        "sidebar_auto_reveal" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.sidebar_auto_reveal = b
+        },
+        "corner_radius" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.corner_radius = std.num.clamp(n, 0u64, 20u64)
+        },
+        "hibernate_secs" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.hibernate_secs = std.num.clamp(n, 0u64, 300u64)
+        },
+        "adblock_level" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.adblock_level = std.num.clamp(n, 0u64, 2u64)
+            s.blocking = s.settings.adblock_level > 0
+        },
+        "cosmetic_filter" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.cosmetic_filter = b
+        },
+        "search_engine" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.search_engine = std.num.clamp(n, 0u64, 3u64)
+        },
+        "compact_tabs" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.compact_tabs = b
+        },
+        "reduced_motion" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.reduced_motion = b
+        },
+        _ => return false,
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct SettingsPatch {
+    glass_opacity: Option<u64> = .None
+    sidebar_width: Option<u64> = .None
+    sidebar_auto_reveal: Option<bool> = .None
+    corner_radius: Option<u64> = .None
+    hibernate_secs: Option<u64> = .None
+    adblock_level: Option<u64> = .None
+    cosmetic_filter: Option<bool> = .None
+    search_engine: Option<u64> = .None
+    compact_tabs: Option<bool> = .None
+    reduced_motion: Option<bool> = .None
+    allowlist: Option<Vec<str>> = .None
+}
+
+pub fn apply_settings_json(mut s: Session, text: str) -> bool {
+    let patch = std.json.decode<SettingsPatch>(text) ?? return false
+    if patch.glass_opacity is .Some(v) { s.settings.glass_opacity = v }
+    if patch.sidebar_width is .Some(v) { s.settings.sidebar_width = v }
+    if patch.sidebar_auto_reveal is .Some(v) { s.settings.sidebar_auto_reveal = v }
+    if patch.corner_radius is .Some(v) { s.settings.corner_radius = v }
+    if patch.hibernate_secs is .Some(v) { s.settings.hibernate_secs = v }
+    if patch.adblock_level is .Some(v) {
+        s.settings.adblock_level = v
+        s.blocking = std.num.clamp(v, 0u64, 2u64) > 0
+    }
+    if patch.cosmetic_filter is .Some(v) { s.settings.cosmetic_filter = v }
+    if patch.search_engine is .Some(v) { s.settings.search_engine = v }
+    if patch.compact_tabs is .Some(v) { s.settings.compact_tabs = v }
+    if patch.reduced_motion is .Some(v) { s.settings.reduced_motion = v }
+    if patch.allowlist is .Some(list) {
+        let cleaned = Vec.new<str>()
+        for raw in list {
+            let dom = normalize_domain(raw)
+            if !dom.is_empty() && !cleaned.contains(dom) && cleaned.len() < MAX_ALLOWLIST {
+                cleaned.push(move dom)
+            }
+        }
+        s.settings.allowlist = move cleaned
+    }
+    clamp_settings(mut s.settings)
+    true
+}
+
+pub fn normalize_domain(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > 253 { return "" }
+    let b = std.bytes.Bytes.with_capacity(trimmed.len())
+    let start: u64 = 0
+    let end = trimmed.len()
+    while start < end && trimmed.byte(start) == 46 { start += 1 }
+    while end > start && trimmed.byte(end - 1) == 46 { end -= 1 }
+    if start >= end { return "" }
+    for i in start..end {
+        let ch = std.text.ascii_lower(trimmed.byte(i))
+        let ok = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 46 || ch == 45
+        if !ok { return "" }
+        b.push_byte(ch)
+    }
+    b.to_str() ?? ""
+}
+
+pub fn toggle_allowlist(mut s: Session, raw: str) -> bool {
+    let dom = normalize_domain(raw)
+    if dom.is_empty() { return false }
+    for i in 0..s.settings.allowlist.len() {
+        if s.settings.allowlist[i] == dom {
+            let _ = s.settings.allowlist.try_remove(i)
+            return true
+        }
+    }
+    if s.settings.allowlist.len() >= MAX_ALLOWLIST { return false }
+    s.settings.allowlist.push(move dom)
+    true
 }
 
 // A lease belongs to exactly one tab. A zero id reserves no renderer.
@@ -103,9 +442,14 @@ pub fn visibility(mut lease: Lease, hidden: bool) needs { std.sys.Clock } {
     else if lease.hidden_since.is_none() { lease.hidden_since = .Some(std.sys.Clock.now()) }
 }
 
-pub fn expired(lease: Lease) -> bool needs { std.sys.Clock } {
+pub fn expired_after(lease: Lease, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+    if timeout_ns == 0 { return false }
     let .Some(since) = lease.hidden_since else { return false }
-    lease.owner != 0 && std.sys.Clock.now() - since >= HIBERNATE_NS
+    lease.owner != 0 && std.sys.Clock.now() - since >= timeout_ns
+}
+
+pub fn hibernate_timeout_ns(s: Session) -> u64 {
+    s.settings.hibernate_secs * NS_PER_SEC
 }
 
 pub fn reconcile(mut lease: Lease, target: u64) -> bool {
@@ -114,4 +458,3 @@ pub fn reconcile(mut lease: Lease, target: u64) -> bool {
     lease.hidden_since = .None
     true
 }
-

@@ -7,12 +7,13 @@
 #include <wrl.h>
 #include <WebView2.h>
 #include <algorithm>
-#include <deque>
-#include <vector>
-#include <string>
-#include <memory>
 #include <cmath>
 #include <cstdint>
+#include <cwctype>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
 
 using namespace Microsoft::WRL;
 using namespace Gdiplus;
@@ -20,7 +21,10 @@ using std::vector;
 using std::wstring;
 using U = uint64_t;
 using Bytes = const unsigned char *;
+
 extern "C" bool lumen_blocked(Bytes, size_t);
+extern "C" bool lumen_blocked_url(Bytes, size_t, U, bool);
+extern "C" U lumen_cosmetic_css(unsigned char *, size_t);
 
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
@@ -28,7 +32,21 @@ constexpr UINT_PTR TIMER_SAVE = 31;
 constexpr UINT_PTR TIMER_SLEEP = 34;
 constexpr UINT_PTR TIMER_BLUR = 35;
 constexpr UINT_PTR TIMER_ANIM = 36;
+constexpr UINT_PTR TIMER_AUTOREVEAL_HIDE = 37;
+constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
+constexpr UINT WM_LUMEN_LAN_IMPORT = WM_APP + 42;
+
+constexpr U FLAG_SIDEBAR = 1;
+constexpr U FLAG_BLOCKING = 2;
+constexpr U FLAG_FOLDED = 4;
+constexpr U FLAG_PAUSED = 8;
+constexpr U FLAG_REUSE = 16;
+constexpr U FLAG_TITLE_UPDATE = 32;
+constexpr U FLAG_SPLIT = 64;
+constexpr U FLAG_COMPACT = 128;
+constexpr U FLAG_REDUCED_MOTION = 256;
+constexpr U FLAG_AUTO_REVEAL = 512;
 
 struct Spring {
     float pos = 0.f, vel = 0.f, target = 0.f;
@@ -66,16 +84,27 @@ static wstring wide(Bytes b, size_t n) {
     if (!n)
         return {};
     auto p = reinterpret_cast<const char *>(b);
-    wstring s(MultiByteToWideChar(CP_UTF8, 0, p, int(n), nullptr, 0), 0);
-    MultiByteToWideChar(CP_UTF8, 0, p, int(n), s.data(), int(s.size()));
+    int len = MultiByteToWideChar(CP_UTF8, 0, p, int(n), nullptr, 0);
+    if (len <= 0)
+        return {};
+    wstring s(size_t(len), 0);
+    MultiByteToWideChar(CP_UTF8, 0, p, int(n), s.data(), len);
     return s;
 }
 static std::string utf8(const wstring &s) {
     if (s.empty())
         return {};
-    std::string b(WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr), 0);
-    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), b.data(), int(b.size()), nullptr, nullptr);
+    int len = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0)
+        return {};
+    std::string b(size_t(len), 0);
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), b.data(), len, nullptr, nullptr);
     return b;
+}
+static wstring lowerW(wstring s) {
+    for (auto &ch : s)
+        ch = wchar_t(std::towlower(ch));
+    return s;
 }
 static wstring domain(const wstring &url) {
     wchar_t host[1024] = {};
@@ -93,10 +122,66 @@ static bool allowed(const wstring &url) {
     return (url.rfind(L"https://", 0) == 0 || url.rfind(L"http://", 0) == 0) && !domain(url).empty() &&
            url.substr(0, url.find_first_of(L"/?#", 8)).find(L'@') == wstring::npos;
 }
+static U fnv1a64(const std::string &s) {
+    U h = 14695981039346656037ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static bool parseU64(const std::string &s, size_t &pos, U &out) {
+    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t'))
+        ++pos;
+    size_t start = pos;
+    U val = 0;
+    while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+        val = val * 10 + U(s[pos] - '0');
+        ++pos;
+    }
+    if (pos == start)
+        return false;
+    out = val;
+    return true;
+}
+static void splitComma(const std::string &s, vector<std::string> &out) {
+    out.clear();
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t comma = s.find(',', start);
+        if (comma == std::string::npos) {
+            out.push_back(s.substr(start));
+            break;
+        }
+        out.push_back(s.substr(start, comma - start));
+        start = comma + 1;
+    }
+}
 
+struct FolderItem {
+    U id = 0;
+    wstring name;
+    bool folded = false;
+};
 struct Page {
     wstring name, url, host;
     bool pinned = false;
+    U id = 0;
+    U folderId = 0;
+    int accent = 0;
+};
+struct SettingsState {
+    int glassOpacity = 68;
+    int sidebarWidth = 236;
+    bool sidebarAutoReveal = true;
+    int cornerRadius = 11;
+    int hibernateSecs = 15;
+    int adblockLevel = 2;
+    bool cosmeticFilter = true;
+    int searchEngine = 0;
+    bool compactTabs = false;
+    bool reducedMotion = false;
+    vector<wstring> allowlist;
 };
 struct Event {
     U code = 0, index = 0, owner = 0, y = UINT64_MAX;
@@ -107,26 +192,82 @@ struct Hit {
     RectF rect;
     int action, index;
 };
+struct ContextItem {
+    int action = 0;
+    int index = 0;
+    wstring label;
+    wstring extra;
+    const wchar_t *icon = nullptr;
+    bool danger = false;
+};
 
-static HWND win, panel, edit;
-static HFONT editFont;
-static ULONG_PTR token;
+static HWND win = nullptr, panel = nullptr, edit = nullptr;
+static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr;
+static HFONT editFont = nullptr, findFont = nullptr;
+static ULONG_PTR token = 0;
 static float dpi = 1.f, width = 0.f, height = 0.f, side = SIDE_W, offset = 0.f, limit = 0.f;
 static int space = 0, selected = -1, mode = 0, choice = 0, hover = -1, mx = -1, my = -1;
 static bool sidebar = true, blocking = true, folded = false, paused = false;
 static bool loading = false, canBack = false, canForward = false, failed = false;
 static bool glass = false, minimized = false;
 static vector<Page> tabs, favs, spaces, recent;
+static vector<FolderItem> folders;
 static vector<Hit> hits;
 static std::deque<Event> queue;
 static wstring folder, address, errorText;
 static U owner = 0, epoch = 0, restoreY = 0, blockedCount = 0;
+static bool flagSplit = false, flagCompact = false, flagReducedMotion = false, flagAutoReveal = true;
+static SettingsState settingsState;
+static U splitTabId = 0, splitEpoch = 0, splitScrollY = 0;
+static int splitRatio = 50, closedCount = 0;
+static wstring splitUrl;
+static bool cosmeticMeta = true;
+
+// Popover / overlay states.
+static bool shieldOpen = false;
+static bool findOpen = false;
+static int findMatchCur = 0, findMatchTotal = 0;
+static wstring findLastQuery;
+static bool peekOpen = false;
+static wstring peekUrl, peekTitle, peekHost;
+static U peekEpoch = 0;
+static bool contextOpen = false;
+static RectF contextRect{};
+static vector<ContextItem> contextItems;
+static int contextHover = -1;
+
+// Settings UI state.
+static int settingsCat = 0;
+static int activeSlider = -1;
+static RectF settingsRect{};
+static RectF settingsSliderRects[4] = {};
+
+// Sidebar auto-reveal overlay when collapsed.
+static bool autoRevealing = false;
+static bool autoRevealTimerArmed = false;
+
+// Drag-and-drop tab reordering state.
+static bool dragPending = false, draggingTab = false;
+static int dragFromIdx = -1;
+static int dragStartX = 0, dragStartY = 0;
+static int dragDropTo = -1;
+static bool dragDropPinned = false;
+static U dragDropFolder = 0;
+static float dragInsertY = -1.f;
+static wstring dragLabel, dragHost;
+
+// Split View divider dragging state.
+static bool draggingSplit = false;
+static float splitDividerX = 0.f;
+
 static ComPtr<ICoreWebView2Environment> env;
-static ComPtr<ICoreWebView2Controller> controller;
-static ComPtr<ICoreWebView2> web;
+static ComPtr<ICoreWebView2Controller> controller, splitController, peekController;
+static ComPtr<ICoreWebView2> web, splitWeb, peekWeb;
 static std::unique_ptr<Bitmap> preview, wall;
-static bool creating = false, initializing = false, pendingBlur = false, reveal = true;
+static bool creating = false, creatingSplit = false, creatingPeek = false;
+static bool initializing = false, pendingBlur = false, reveal = true;
 static U blurToken = 0;
+static bool isViewSuspended = false;
 
 // High-refresh QPC animation state (0% idle CPU when settled).
 static LARGE_INTEGER qpcFreq{};
@@ -145,6 +286,8 @@ static float breathPhase = 0.f;
 static bool caretOn = true;
 static double caretEpoch = 0.0;
 static int lastPanelW = -1, lastPanelH = -1;
+static int lastSplitW = -1, lastSplitH = -1;
+static int lastPeekW = -1, lastPeekH = -1;
 static float lastPanelDpi = -1.f;
 static int lastWallSpace = -1, lastWallPrev = -1;
 static bool lastWallMode = false;
@@ -159,7 +302,55 @@ static double nowSec() {
 }
 static int px(float n) { return int(std::round(n * dpi)); }
 static bool current() { return selected >= 0 && selected < int(tabs.size()); }
-static void redraw() { InvalidateRect(win, nullptr, FALSE); }
+static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion && !flagReducedMotion; }
+static float activeSidebarWidth() { return float(std::clamp(settingsState.sidebarWidth, 200, 320)); }
+static float activeCornerRadius() { return float(std::clamp(settingsState.cornerRadius, 0, 20)); }
+static const wchar_t *searchEngineName(int e) {
+    switch (e) {
+    case 1:
+        return L"DuckDuckGo";
+    case 2:
+        return L"Brave";
+    case 3:
+        return L"Kagi";
+    default:
+        return L"Google";
+    }
+}
+static bool isAllowlisted(const wstring &rawHost) {
+    if (rawHost.empty() || settingsState.allowlist.empty())
+        return false;
+    wstring h = lowerW(rawHost);
+    if (h.rfind(L"www.", 0) == 0)
+        h = h.substr(4);
+    while (!h.empty() && h.back() == L'.')
+        h.pop_back();
+    for (const auto &entry : settingsState.allowlist) {
+        wstring a = lowerW(entry);
+        if (a.rfind(L"www.", 0) == 0)
+            a = a.substr(4);
+        while (!a.empty() && a.back() == L'.')
+            a.pop_back();
+        if (a.empty())
+            continue;
+        if (h == a)
+            return true;
+        if (h.size() > a.size() && h[h.size() - a.size() - 1] == L'.' &&
+            h.compare(h.size() - a.size(), a.size(), a) == 0)
+            return true;
+    }
+    return false;
+}
+static bool currentPageAllowlisted() {
+    return current() && isAllowlisted(tabs[selected].host);
+}
+static bool splitActive() {
+    return flagSplit && splitTabId != 0 && !splitUrl.empty() && current() && tabs[selected].id != splitTabId;
+}
+static void redraw() {
+    if (win)
+        InvalidateRect(win, nullptr, FALSE);
+}
 static void enqueue(Event e) { queue.push_back(std::move(e)); }
 static void trimWorkingSet() {
     SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
@@ -169,12 +360,169 @@ static void updateAnimPref() {
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &b, 0);
     animEnabled = b != FALSE;
 }
+
+// Lightweight zero-dep JSON parser for Blood's Settings object (row kind 45).
+static void skipWs(const std::string &j, size_t &i) {
+    while (i < j.size() && (j[i] == ' ' || j[i] == '\t' || j[i] == '\n' || j[i] == '\r'))
+        ++i;
+}
+static bool readJsonStr(const std::string &j, size_t &i, std::string &out) {
+    skipWs(j, i);
+    if (i >= j.size() || j[i] != '"')
+        return false;
+    ++i;
+    out.clear();
+    while (i < j.size() && j[i] != '"') {
+        if (j[i] == '\\' && i + 1 < j.size()) {
+            ++i;
+            char c = j[i++];
+            out.push_back(c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c);
+        } else {
+            out.push_back(j[i++]);
+        }
+    }
+    if (i < j.size() && j[i] == '"')
+        ++i;
+    return true;
+}
+static bool readJsonBool(const std::string &j, size_t &i, bool &out) {
+    skipWs(j, i);
+    if (j.compare(i, 4, "true") == 0) {
+        out = true;
+        i += 4;
+        return true;
+    }
+    if (j.compare(i, 5, "false") == 0) {
+        out = false;
+        i += 5;
+        return true;
+    }
+    return false;
+}
+static bool readJsonInt(const std::string &j, size_t &i, int &out) {
+    skipWs(j, i);
+    bool neg = false;
+    if (i < j.size() && j[i] == '-') {
+        neg = true;
+        ++i;
+    }
+    U v = 0;
+    if (!parseU64(j, i, v))
+        return false;
+    int iv = int(std::min<U>(v, 1000000));
+    out = neg ? -iv : iv;
+    return true;
+}
+static void skipJsonVal(const std::string &j, size_t &i) {
+    skipWs(j, i);
+    if (i >= j.size())
+        return;
+    if (j[i] == '"') {
+        std::string tmp;
+        readJsonStr(j, i, tmp);
+    } else if (j[i] == '[' || j[i] == '{') {
+        char open = j[i++], close = open == '[' ? ']' : '}';
+        int depth = 1;
+        while (i < j.size() && depth > 0) {
+            if (j[i] == '"') {
+                std::string tmp;
+                readJsonStr(j, i, tmp);
+                continue;
+            }
+            if (j[i] == open)
+                ++depth;
+            else if (j[i] == close)
+                --depth;
+            ++i;
+        }
+    } else {
+        while (i < j.size() && j[i] != ',' && j[i] != '}' && j[i] != ']')
+            ++i;
+    }
+}
+static void parseSettingsJson(const std::string &j) {
+    size_t i = 0;
+    skipWs(j, i);
+    if (i >= j.size() || j[i] != '{')
+        return;
+    ++i;
+    while (i < j.size()) {
+        skipWs(j, i);
+        if (i >= j.size() || j[i] == '}')
+            break;
+        std::string key;
+        if (!readJsonStr(j, i, key))
+            break;
+        skipWs(j, i);
+        if (i >= j.size() || j[i] != ':')
+            break;
+        ++i;
+        int iv = 0;
+        bool bv = false;
+        if (key == "glass_opacity" && readJsonInt(j, i, iv))
+            settingsState.glassOpacity = std::clamp(iv, 25, 95);
+        else if (key == "sidebar_width" && readJsonInt(j, i, iv))
+            settingsState.sidebarWidth = std::clamp(iv, 200, 320);
+        else if (key == "sidebar_auto_reveal" && readJsonBool(j, i, bv))
+            settingsState.sidebarAutoReveal = bv;
+        else if (key == "corner_radius" && readJsonInt(j, i, iv))
+            settingsState.cornerRadius = std::clamp(iv, 0, 20);
+        else if (key == "hibernate_secs" && readJsonInt(j, i, iv))
+            settingsState.hibernateSecs = std::clamp(iv, 0, 300);
+        else if (key == "adblock_level" && readJsonInt(j, i, iv))
+            settingsState.adblockLevel = std::clamp(iv, 0, 2);
+        else if (key == "cosmetic_filter" && readJsonBool(j, i, bv))
+            settingsState.cosmeticFilter = bv;
+        else if (key == "search_engine" && readJsonInt(j, i, iv))
+            settingsState.searchEngine = std::clamp(iv, 0, 3);
+        else if (key == "compact_tabs" && readJsonBool(j, i, bv))
+            settingsState.compactTabs = bv;
+        else if (key == "reduced_motion" && readJsonBool(j, i, bv))
+            settingsState.reducedMotion = bv;
+        else if (key == "allowlist") {
+            skipWs(j, i);
+            if (i < j.size() && j[i] == '[') {
+                ++i;
+                settingsState.allowlist.clear();
+                while (i < j.size()) {
+                    skipWs(j, i);
+                    if (i >= j.size() || j[i] == ']') {
+                        if (i < j.size())
+                            ++i;
+                        break;
+                    }
+                    std::string item;
+                    if (readJsonStr(j, i, item) && !item.empty())
+                        settingsState.allowlist.push_back(wide(reinterpret_cast<Bytes>(item.data()), item.size()));
+                    skipWs(j, i);
+                    if (i < j.size() && j[i] == ',')
+                        ++i;
+                }
+            } else {
+                skipJsonVal(j, i);
+            }
+        } else {
+            skipJsonVal(j, i);
+        }
+        skipWs(j, i);
+        if (i < j.size() && j[i] == ',')
+            ++i;
+    }
+}
+
 static void layout();
 static void layoutPanelOnly();
 static void palette(int kind);
 static void suggestions();
 static void updateView();
 static void targetView();
+static void targetSplitView();
+static void releaseSplitView();
+static void openPeek(const wstring &url, const wstring &title = L"");
+static void closePeek();
+static void openFind();
+static void closeFind();
+static void runFind(bool forward = true, bool reset = false);
 static void blurPage();
 static void paint(HWND);
 static void kickAnim();
@@ -183,18 +531,25 @@ static void invalidateModalHeader();
 static void resetModalShadow();
 static void releaseDrawCache();
 static void syncMemoryTarget();
+static void openContextMenu(float x, float y, vector<ContextItem> items);
+static void closeContextMenu();
+static void sendSetting(const wstring &kv);
+static bool promptSaveSyncFile(wstring &outPath);
+static bool promptOpenSyncFile(wstring &outPath);
 static void keyEvent(UINT key) {
     bool shift = GetKeyState(VK_SHIFT) < 0;
     enqueue(Event(40, key + (shift ? 256 : 0)));
 }
 static bool accelerator(UINT k) {
-    return GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 &&
-           (k == 9 || (k >= 49 && k <= 57) || wcschr(L"TLWSRDH", wchar_t(k)));
+    if (GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0)
+        return false;
+    return k == 9 || (k >= 49 && k <= 57) || k == VK_OEM_COMMA || wcschr(L"TLWSRDHFP", wchar_t(k));
 }
 static void report(const wchar_t *message) {
     failed = true;
     loading = false;
     errorText = message;
-    ShowWindow(panel, SW_HIDE);
+    if (panel)
+        ShowWindow(panel, SW_HIDE);
     redraw();
 }

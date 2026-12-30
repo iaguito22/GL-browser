@@ -6,7 +6,16 @@ pub fn web(url: str) -> bool {
         !v.host.is_empty() && v.userinfo.is_empty()
 }
 
-pub fn resolve(input: str) -> str {
+pub fn search_prefix(engine: u64) -> str {
+    match engine {
+        1 => "https://duckduckgo.com/?q=",
+        2 => "https://search.brave.com/search?q=",
+        3 => "https://kagi.com/search?q=",
+        _ => "https://www.google.com/search?q=",
+    }
+}
+
+pub fn resolve_with_engine(input: str, engine: u64) -> str {
     let q = input.trim()
     if q.is_empty() { return "" }
     if web(q) { return q }
@@ -20,46 +29,20 @@ pub fn resolve(input: str) -> str {
             if web(addr) { return addr }
         }
     }
-    let out = "https://www.google.com/search?q="
+    let out = search_prefix(engine)
     std.url.encode_component(mut out, q)
     out
 }
 
-pub const BLOCK_RULES: [str; 24] = [
-    "doubleclick.net", "googlesyndication.com", "google-analytics.com",
-    "googletagmanager.com", "googletagservices.com", "googleadservices.com",
-    "adservice.google.com", "adnxs.com", "scorecardresearch.com", "adsrvr.org",
-    "taboola.com", "outbrain.com", "hotjar.com", "criteo.com", "criteo.net",
-    "pubmatic.com", "rubiconproject.com", "openx.net", "amazon-adsystem.com",
-    "moatads.com", "quantserve.com", "adroll.com", "connect.facebook.net",
-    "ads-twitter.com",
-]
-
-priv fn host_matches(host: str, domain: str) -> bool {
-    let hlen = host.len()
-    let dlen = domain.len()
-    if hlen < dlen { return false }
-    let start = hlen - dlen
-    if start > 0 && host.byte(start - 1) != 46 { return false }
-    for i in 0..dlen {
-        if std.text.ascii_lower(host.byte(start + i)) != domain.byte(i) { return false }
-    }
-    true
-}
-
 pub fn blocked_host(host: str) -> bool {
-    if host.is_empty() { return false }
-    for domain in BLOCK_RULES {
-        if host_matches(host, domain) { return true }
-    }
-    false
+    adblock_check_host(host, ADBLOCK_LEVEL_AGGRESSIVE)
 }
 
 // The native adapter sends virtual key codes only when the primary modifier is down.
 pub fn shortcut(key: u64, shift: bool) -> u64 {
     if key >= 49 && key <= 57 { return 100 + key - 49 }
     match key {
-        84 => 10,
+        84 => if shift { 23 } else { 10 },
         76 => 11,
         83 => 12,
         87 => 21,

@@ -7,9 +7,13 @@ test "random tab and space transitions preserve selection and single lease" (see
         let w = s.current
         match t.pick(6) {
             0 => add_space(mut s),
-            1 => s.current = t.pick(s.spaces.len()),
+            1 => {
+                let next = t.pick(s.spaces.len())
+                if s.current != next { s.split_tab = 0 }
+                s.current = next
+            },
             2 => open_tab(mut s, Page { url: "https://example.org", title: "Example" }),
-            3 => close_tab(mut s.spaces[w], t.pick(12)),
+            3 => close_tab_in_session(mut s, t.pick(12)),
             4 => cycle(mut s.spaces[w], false),
             _ => cycle(mut s.spaces[w], true),
         }
@@ -24,15 +28,17 @@ test "random tab and space transitions preserve selection and single lease" (see
     }
 }
 
-test "background timeout is cancelled on restore" (seed: u64, mut t: std.Tape) {
+test "background timeout is cancelled on restore and respects hibernate_secs" (seed: u64, mut t: std.Tape) {
     provide { std.sys.Clock.Test } {
         let l = Lease { owner: 42 }
         visibility(mut l, true)
         let ms = t.pick(30000)
         std.sys.Clock.Test.advance(std.time.millis(ms.to_i64()))
-        assert expired(l) == (ms >= 15000)
+        assert expired_after(l, HIBERNATE_NS) == (ms >= 15000)
+        assert !expired_after(l, 0)
+        assert expired_after(l, 10000000000) == (ms >= 10000)
         visibility(mut l, false)
-        assert !expired(l)
+        assert !expired_after(l, HIBERNATE_NS)
         assert reconcile(mut l, 0)
         assert !reconcile(mut l, 0)
     }

@@ -21,11 +21,37 @@ const FLAG_FOLDED: u64 = 4
 const FLAG_PAUSED: u64 = 8
 const FLAG_REUSE: u64 = 16
 const FLAG_TITLE_UPDATE: u64 = 32
+const FLAG_SPLIT: u64 = 64
+const FLAG_COMPACT: u64 = 128
+const FLAG_REDUCED_MOTION: u64 = 256
+const FLAG_AUTO_REVEAL: u64 = 512
 
 @export("lumen_blocked")
 pub fn filter(host: [u8]) -> bool {
     let name = std.text.from_utf8_slice(host) ?? return false
-    blocked_host(name)
+    adblock_check_host(name, ADBLOCK_LEVEL_AGGRESSIVE)
+}
+
+@export("lumen_blocked_url")
+pub fn filter_url(url: [u8], level: u64, is_doc: bool) -> bool {
+    if level == ADBLOCK_LEVEL_OFF { return false }
+    let raw = std.text.from_utf8_slice(url) ?? return false
+    adblock_check_url(raw, level, is_doc)
+}
+
+@export("lumen_cosmetic_css")
+pub fn get_cosmetic_css(mut out: [u8]) -> u64 {
+    let css = cosmetic_css()
+    let n = css.len()
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = css.byte(i) }
+    n
+}
+
+priv fn strip_filter_glob(glob: str) -> str {
+    let start: u64 = if glob.starts_with("*://*") { 5 } else { 0 }
+    let end: u64 = if glob.ends_with("/*") && glob.len() >= start + 2 { glob.len() - 2 } else { glob.len() }
+    glob[start..end]
 }
 
 // Selection, flags and visibility changes reuse the existing native rows.
@@ -36,8 +62,12 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     if s.blocking { flags += FLAG_BLOCKING }
     if s.spaces[w].folded { flags += FLAG_FOLDED }
     if paused { flags += FLAG_PAUSED }
+    if s.split_tab != 0 { flags += FLAG_SPLIT }
+    if s.settings.compact_tabs { flags += FLAG_COMPACT }
+    if s.settings.reduced_motion { flags += FLAG_REDUCED_MOTION }
+    if s.settings.sidebar_auto_reveal { flags += FLAG_AUTO_REVEAL }
     let reuse = match code {
-        1 | 6 | 9 | 12 | 13 | 14 | 15 | 16 | 33 | 34 => true,
+        1 | 6 | 12 | 13 | 14 | 15 | 16 | 33 | 34 => true,
         _ => false,
     }
     if reuse { flags += FLAG_REUSE }
@@ -51,12 +81,26 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
         Desktop.present()
         return
     }
-    for space in s.spaces { Desktop.row(3, space.name, "") }
+    for space in s.spaces { Desktop.row(3, space.name, "${space.accent}") }
+    for f in s.spaces[w].folders {
+        let folded_bit = if f.folded { "1" } else { "0" }
+        Desktop.row(41, f.name, "${f.id},${folded_bit}")
+    }
     for p in s.favorites { Desktop.row(4, p.title, p.url) }
     for tab in s.spaces[w].tabs {
         Desktop.row(if tab.pinned { 5 } else { 1 }, tab.page.title, tab.page.url)
+        Desktop.row(44, "${tab.id}", "${tab.folder_id}")
     }
     for p in s.recent { Desktop.row(17, p.title, p.url) }
+    let cosmetic = if s.settings.cosmetic_filter { "1" } else { "0" }
+    Desktop.row(42, "${s.split_tab},${s.split_ratio},${s.closed.len()}", cosmetic)
+    if s.split_tab != 0 {
+        if tab_index_by_id(s.spaces[w], s.split_tab) is .Some(si) {
+            let st = s.spaces[w].tabs[si].clone()
+            Desktop.row(43, "${st.scroll}", st.page.url)
+        }
+    }
+    Desktop.row(45, "settings", std.json.encode(s.settings))
     Desktop.present()
 }
 
@@ -121,19 +165,36 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
             if code >= 100 { index = code - 100; code = 3 }
         }
         let previous = active(s)
+        let prev_split = s.split_tab
         if code == 32 || code == 33 {
             hidden = code == 32
             visibility(mut lease, hidden)
             if hidden { continue }
         } else if code == 34 {
-            if !hidden || !expired(lease) { continue }
+            let timeout = hibernate_timeout_ns(s)
+            if !hidden || !expired_after(lease, timeout) { continue }
         } else if code == 15 { paused = !paused && previous != 0 }
-        else {
+        else if code == 41 {
+            let dest = unpack(data)
+            if !dest.is_empty() {
+                std.sys.write_text(dest, export_sync_json(s)) catch { std.sys.IoError { .. } => Desktop.control(99) }
+            }
+            continue
+        } else if code == 42 {
+            let src = unpack(data)
+            if !src.is_empty() {
+                let raw = std.sys.Fs.read_text(src) ?? ""
+                if raw.is_empty() || !import_sync_json(mut s, raw) {
+                    Desktop.control(99)
+                }
+            }
+        } else {
             apply(mut s, code, index, unpack(data))
-            if previous != active(s) || code == 1 || code == 4 || code == 11 || code == 16 { paused = false }
+            if previous != active(s) || code == 1 || code == 4 || code == 11 || code == 16 || code == 23 { paused = false }
         }
         s.sleeping = paused
-        publish(s, paused, code)
+        let pub_code = if prev_split != s.split_tab { 0u64 } else { code }
+        publish(s, paused, pub_code)
         let target = if paused || hidden { 0 } else { active(s) }
         sync_view(s, mut lease, target, code == 11)
         Desktop.control(31)
@@ -148,7 +209,11 @@ pub fn main() -> u8 {
         let base = std.sys.Env.var("LUMEN_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Lumen")
         std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
         if !Desktop.start(base) { return 2 }
-        for domain in BLOCK_RULES { Desktop.block_rule(domain) }
+        let filter_count = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)
+        for i in 0..filter_count {
+            let domain = strip_filter_glob(adblock_hot_filter(i, ADBLOCK_LEVEL_AGGRESSIVE))
+            if !domain.is_empty() { Desktop.block_rule(domain) }
+        }
         run(base)
         Desktop.finish()
         0

@@ -1,16 +1,57 @@
 #pragma once
-#include "drawing.hpp"
+#include "settings_ui.hpp"
+
+// Extra native chrome action IDs (150..199 range).
+constexpr int ACT_SHIELD_TOGGLE = 150;
+constexpr int ACT_SHIELD_LEVEL = 151;
+constexpr int ACT_SHIELD_COSMETIC = 152;
+constexpr int ACT_SHIELD_ALLOW = 153;
+constexpr int ACT_FIND_PREV = 154;
+constexpr int ACT_FIND_NEXT = 155;
+constexpr int ACT_FIND_CLOSE = 156;
+constexpr int ACT_PEEK_EXPAND = 157;
+constexpr int ACT_PEEK_CLOSE = 158;
+constexpr int ACT_SPLIT_CLOSE = 159;
+constexpr int ACT_TAB_SPLIT = 160;
+constexpr int ACT_FOLDER_MENU = 161;
+constexpr int ACT_CTX_ITEM = 170;
+constexpr int ACT_OPEN_SETTINGS = 171;
+constexpr int ACT_OPEN_NEW_FOLDER = 172;
+constexpr int ACT_OPEN_RENAME_FOLDER = 173;
+constexpr int ACT_TAB_PEEK = 174;
+constexpr int ACT_TAB_MOVE_FOLDER = 175;
+constexpr int ACT_TAB_CTX_OPEN = 176;
+
+static U renameFolderId = 0;
 
 struct Suggestion {
     int code, index;
     wstring name, detail, host;
     const wchar_t *icon;
 };
+struct TabLayoutSlot {
+    int tabIdx = -1;
+    float y = 0.f;
+    float h = 37.f;
+    bool pinned = false;
+    U folderId = 0;
+};
+struct FolderSlot {
+    int folderVecIdx = -1;
+    U folderId = 0;
+    float y = 0.f;
+};
 static vector<Suggestion> rows;
+static vector<TabLayoutSlot> lastTabSlots;
+static vector<FolderSlot> lastFolderSlots;
+static float lastRootPinnedY = -1.f;
+static float lastTodayStartY = -1.f;
 static RectF modal;
 static int modalVisualMode = 10;
 
 static wstring input() {
+    if (!edit)
+        return {};
     int len = GetWindowTextLengthW(edit);
     if (len <= 0)
         return {};
@@ -29,7 +70,7 @@ static void selectChoice(int i) {
         return;
     choice = i;
     rowSpring.target = float(i);
-    if (!animEnabled) {
+    if (!effectiveAnim()) {
         rowSpring.snap(float(i));
         RECT dirty{px(modal.X + 4), px(modal.Y + 60), px(modal.GetRight() - 4), px(modal.GetBottom() - 2)};
         InvalidateRect(win, &dirty, FALSE);
@@ -43,7 +84,6 @@ static void ensureModalShadow(int w, int h) {
     shadowKeyW = w;
     shadowKeyH = h;
     constexpr int pad = 28;
-    // Quarter-resolution cached shadow (~85 KB max) upscales ultra-softly with zero aliasing!
     int bw = std::max(4, (w + pad * 2) / 4);
     int bh = std::max(4, (h + pad * 2) / 4);
     modalShadowBmp = std::make_unique<Bitmap>(bw, bh, PixelFormat32bppPARGB);
@@ -60,23 +100,63 @@ static void ensureModalShadow(int w, int h) {
         box(g, sr, (13.f + d * 0.72f) * 0.25f, (a << 24));
     }
 }
+static void closeContextMenu() {
+    if (!contextOpen)
+        return;
+    contextOpen = false;
+    contextItems.clear();
+    contextHover = -1;
+    redraw();
+}
+static void openContextMenu(float x, float y, vector<ContextItem> items) {
+    if (items.empty())
+        return;
+    float menuW = std::min(206.f, std::max(168.f, side - 16.f));
+    float menuH = 12.f + float(items.size()) * 31.f;
+    float mx0 = std::clamp(x, 8.f, std::max(8.f, side - menuW - 8.f));
+    float my0 = std::clamp(y, 8.f, std::max(8.f, height - menuH - 12.f));
+    contextRect = {mx0, my0, menuW, menuH};
+    contextItems = std::move(items);
+    contextHover = -1;
+    contextOpen = true;
+    shieldOpen = false;
+    redraw();
+}
 static void suggestions() {
+    if (mode == 91) {
+        // Settings modal manages its own layout; ensure edit hidden.
+        float mw = std::min(width - 48.f, 840.f);
+        float mh = std::min(height - 52.f, 584.f);
+        settingsRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
+        ensureModalShadow(int(std::round(mw)), int(std::round(mh)));
+        redraw();
+        return;
+    }
     rows.clear();
     auto q = input();
+    wstring eng = searchEngineName(settingsState.searchEngine);
     auto add = [&](int code, int i, wstring title, wstring desc, const wchar_t *icon,
                    const wstring &host = L"") {
         if (rows.size() >= 7)
             return;
-        if (!q.empty() && code != 10 && code != 11 && code != 19 && !StrStrIW(title.c_str(), q.c_str()) &&
-            !StrStrIW(desc.c_str(), q.c_str()))
+        if (!q.empty() && code != 10 && code != 11 && code != 19 && code != 24 && code != 25 &&
+            !StrStrIW(title.c_str(), q.c_str()) && !StrStrIW(desc.c_str(), q.c_str()))
             return;
         rows.push_back({code, i, std::move(title), std::move(desc), host, icon});
     };
-    if (mode == 19)
+    if (mode == 19) {
         add(19, 0, q.empty() ? L"Name this space" : q, L"Rename space", L"\uE70F");
-    else {
+    } else if (mode == 92) {
+        add(24, 0, q.empty() ? L"New folder name" : q, L"Create pinned folder", L"\uE8F4");
+    } else if (mode == 93) {
+        add(25, int(renameFolderId), q.empty() ? L"Rename folder" : q, L"Update folder name", L"\uE8AC");
+    } else {
         if (!q.empty())
-            add(mode == 11 ? 11 : 10, 0, q, L"Search Google or go to address", L"\uE721");
+            add(mode == 11 ? 11 : 10, 0, q, L"Search " + eng + L" or go to address", L"\uE721");
+        if (closedCount > 0 && mode != 11) {
+            add(23, 0, L"Reopen closed tab (" + std::to_wstring(closedCount) + L")", L"Ctrl + Shift + T",
+                L"\uE7A7");
+        }
         if (mode != 90) {
             for (int i = 0; i < int(tabs.size()) && rows.size() < 7; i++)
                 add(1, i, tabs[i].name, L"Switch to tab  ·  " + tabs[i].host, nullptr, tabs[i].host);
@@ -104,10 +184,24 @@ static void suggestions() {
                 std::any_of(favs.begin(), favs.end(), [](auto &p) { return p.url == tabs[selected].url; });
             if (saved || favs.size() < 8)
                 add(8, 0, saved ? L"Remove favorite" : L"Add favorite", L"Ctrl + D", L"\uE734");
+            if (mode == 90 || !q.empty()) {
+                for (int i = 0; i < int(tabs.size()); i++) {
+                    if (i != selected && rows.size() < 7) {
+                        add(35, i,
+                            splitActive() && tabs[i].id == splitTabId ? L"Close Split View"
+                                                                      : (L"Split View · " + tabs[i].name),
+                            L"Side-by-side preview", L"\uE740");
+                        break;
+                    }
+                }
+                add(ACT_TAB_PEEK, selected, L"Open in Peek Preview", L"Shift + Click links", L"\uE8A7");
+            }
         }
         if (mode == 90) {
+            add(ACT_OPEN_SETTINGS, 0, L"Settings", L"Ctrl + ,  ·  Appearance, Adblock, RAM, Sync", L"\uE713");
             add(9, 0, blocking ? L"Disable content blocking" : L"Enable content blocking",
                 std::to_wstring(blockedCount) + L" requests blocked this session", L"\uEA18");
+            add(ACT_OPEN_NEW_FOLDER, 0, L"New pinned folder", L"Organize pinned tabs", L"\uE8F4");
             add(19, 0, L"Rename space", spaces[space].name, L"\uE70F");
             add(18, 0, L"Clear recent history", L"Lumen suggestions", L"\uE74D");
             add(12, 0, sidebar ? L"Hide sidebar" : L"Show sidebar", L"Ctrl + S", L"\uE700");
@@ -136,8 +230,13 @@ static void suggestions() {
 }
 static void palette(int kind) {
     updateAnimPref();
-    if (kind && !mode)
+    shieldOpen = false;
+    closeContextMenu();
+    if (kind && !mode) {
+        if (findOpen)
+            closeFind();
         blurPage();
+    }
     POINT pos;
     GetCursorPos(&pos);
     ScreenToClient(win, &pos);
@@ -147,12 +246,13 @@ static void palette(int kind) {
     mode = kind;
     choice = 0;
     hover = -1;
+    activeSlider = -1;
     if (!mode) {
         ShowWindow(edit, SW_HIDE);
         pendingBlur = false;
         ++blurToken;
         KillTimer(win, TIMER_BLUR);
-        if (animEnabled && modalSpring.pos > 0.04f && wasOpen) {
+        if (effectiveAnim() && modalSpring.pos > 0.04f && wasOpen) {
             modalClosing = true;
             modalSpring.stiffness = 680.f;
             modalSpring.damping = 52.f;
@@ -175,7 +275,7 @@ static void palette(int kind) {
         modalSpring.stiffness = 480.f;
         modalSpring.damping = 38.f;
         if (!wasOpen) {
-            if (animEnabled) {
+            if (effectiveAnim()) {
                 modalSpring.pos = 0.0f;
                 modalSpring.vel = 0.0f;
                 modalSpring.target = 1.0f;
@@ -187,22 +287,36 @@ static void palette(int kind) {
             modalSpring.target = 1.f;
         }
         updateView();
-        SetWindowTextW(edit, kind == 11 && current() ? tabs[selected].url.c_str()
-                             : kind == 19            ? spaces[space].name.c_str()
-                                                     : L"");
-        suggestions();
-        caretEpoch = nowSec();
-        caretOn = true;
-        ShowWindow(edit, SW_SHOW);
-        SetFocus(edit);
-        SendMessageW(edit, EM_SETSEL, 0, -1);
-        if (animEnabled)
+        if (kind == 91) {
+            ShowWindow(edit, SW_HIDE);
+            SetFocus(win);
+            suggestions();
+        } else {
+            wstring initText = L"";
+            if (kind == 11 && current())
+                initText = tabs[selected].url;
+            else if (kind == 19 && space >= 0 && space < int(spaces.size()))
+                initText = spaces[space].name;
+            else if (kind == 93) {
+                for (auto &f : folders)
+                    if (f.id == renameFolderId)
+                        initText = f.name;
+            }
+            SetWindowTextW(edit, initText.c_str());
+            suggestions();
+            caretEpoch = nowSec();
+            caretOn = true;
+            ShowWindow(edit, SW_SHOW);
+            SetFocus(edit);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+        }
+        if (effectiveAnim())
             kickAnim();
     }
     redraw();
 }
 static void hit(RectF r, int a, int i = 0) { hits.push_back({r, a, i}); }
-static bool over(RectF r) { return !mode && r.Contains(mx / dpi, my / dpi); }
+static bool over(RectF r) { return !mode && !contextOpen && r.Contains(mx / dpi, my / dpi); }
 static void button(Graphics &g, float x, float y, const wchar_t *icon, int a, bool enabled = true) {
     RectF r{x - 14.f, y - 14.f, 28.f, 28.f};
     if (enabled) {
@@ -221,7 +335,6 @@ static float measurePrefix(Graphics &g, const wstring &text, size_t len, Font *f
     return bound.Width;
 }
 
-// Seamless owner-drawn transparent input text directly on frosted glass!
 static void drawModalInput(Graphics &g, const RectF &m, float alpha) {
     float ix = m.X + 52.f;
     float iy = m.Y + 14.f;
@@ -235,11 +348,14 @@ static void drawModalInput(Graphics &g, const RectF &m, float alpha) {
     auto state = g.Save();
     g.SetClip(clipRect, CombineModeIntersect);
     if (text.empty()) {
-        const wchar_t *ph = modalVisualMode == 90 ? L"Search actions"
-                            : modalVisualMode == 19 ? L"Space name"
-                                                    : L"Search with Google or enter address";
+        wstring eng = searchEngineName(settingsState.searchEngine);
+        wstring ph = modalVisualMode == 90   ? L"Search actions"
+                     : modalVisualMode == 19 ? L"Space name"
+                     : modalVisualMode == 92 ? L"New pinned folder name"
+                     : modalVisualMode == 93 ? L"Rename pinned folder"
+                                             : (L"Search with " + eng + L" or enter address");
         SolidBrush pb(scaleAlpha(0xffd9d7e4, 0.56f * alpha));
-        g.DrawString(ph, -1, font, RectF(ix + 1.f, iy, iw, ih), cachedFormat(false), &pb);
+        g.DrawString(ph.c_str(), -1, font, RectF(ix + 1.f, iy, iw, ih), cachedFormat(false), &pb);
         if (focused && caretOn) {
             box(g, {ix + 0.5f, iy + 7.f, 1.6f, 20.f}, 0.8f, scaleAlpha(0xfff6f5fa, alpha));
         }
@@ -275,13 +391,16 @@ static void drawModal(Graphics &g) {
     float alpha = std::clamp(modalSpring.pos, 0.f, 1.f);
     if (alpha <= 0.004f)
         return;
+    if (modalVisualMode == 91) {
+        drawSettingsModal(g, alpha);
+        return;
+    }
     float ease = 1.f - (1.f - alpha) * (1.f - alpha);
     float dy = (1.f - ease) * 14.f;
     float inset = (1.f - ease) * 10.f;
     RectF m{modal.X + inset, modal.Y + dy + inset * 0.35f, std::max(40.f, modal.Width - inset * 2.f),
             std::max(40.f, modal.Height - inset * 0.7f)};
 
-    // Soft cached ambient drop shadow (zero per-frame GraphicsPath churn!).
     int sw = int(std::round(modal.Width)), sh = int(std::round(modal.Height));
     ensureModalShadow(sw, sh);
     if (modalShadowBmp) {
@@ -298,18 +417,17 @@ static void drawModal(Graphics &g) {
                     float(modalShadowBmp->GetHeight()), UnitPixel, &ia);
     }
 
-    // Translucent frosted glass modal surface (both header & body let desktop/backdrop glow through!).
+    // Translucent frosted glass modal surface scaled by user Glass Opacity (exact match at 68!).
     GraphicsPath outline;
     rounded(outline, m, 14.f);
-    LinearGradientBrush surface(PointF(0.f, m.Y), PointF(0.f, m.GetBottom()),
-                                Color(scaleAlpha(0x96141118, alpha)),
-                                Color(scaleAlpha(0x820c0a0f, alpha)));
-    Color tones[]{Color(scaleAlpha(0x96141118, alpha)), Color(scaleAlpha(0x8e100d14, alpha)),
-                  Color(scaleAlpha(0x820c0a0f, alpha))};
+    DWORD cTop = glassScaled(0x96141118, alpha);
+    DWORD cMid = glassScaled(0x8e100d14, alpha);
+    DWORD cBot = glassScaled(0x820c0a0f, alpha);
+    LinearGradientBrush surface(PointF(0.f, m.Y), PointF(0.f, m.GetBottom()), Color(cTop), Color(cBot));
+    Color tones[]{Color(cTop), Color(cMid), Color(cBot)};
     float locations[]{0.f, std::min(0.9f, 60.f / m.Height), 1.f};
     surface.SetInterpolationColors(tones, locations, 3);
     g.FillPath(&surface, &outline);
-    // Crisp frosted top inner sheen & outer hairline glass border.
     topSheen(g, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, 12.f, scaleAlpha(0x26ffffff, alpha));
     Pen border(scaleAlpha(0x36ffffff, alpha), 1.f);
     g.DrawPath(&border, &outline);
@@ -333,6 +451,7 @@ static void drawModal(Graphics &g) {
         box(g, selRect, 10.f, scaleAlpha(0x1dffffff, alpha), scaleAlpha(0x12ffffff, alpha));
         topSheen(g, selRect, 10.f, scaleAlpha(0x14ffffff, alpha));
     }
+    DWORD accCol = activeAccentColor();
     for (int i = 0; i < int(rows.size()); i++) {
         auto &p = rows[i];
         float top = y + 66.f + 58.f * float(i);
@@ -341,7 +460,6 @@ static void drawModal(Graphics &g) {
             hit(r, 80, i);
         auto iconState = g.Save();
         if (alpha < 0.99f) {
-            // Subtle crisp fade on row labels; icons scale slightly on modal entry.
             float cx = x + 32.f, cy = top + 27.5f;
             float s = 0.92f + 0.08f * ease;
             g.TranslateTransform(cx, cy);
@@ -349,9 +467,9 @@ static void drawModal(Graphics &g) {
             g.TranslateTransform(-cx, -cy);
         }
         if (!p.host.empty())
-            brand(g, p.host, x + 32.f, top + 27.5f, 19.f);
+            drawFaviconOrBrand(g, p.host, x + 32.f, top + 27.5f, 19.f);
         else
-            glyph(g, p.icon ? p.icon : L"\uE774", x + 32.f, top + 27.5f, 17.f, scaleAlpha(accent, alpha));
+            glyph(g, p.icon ? p.icon : L"\uE774", x + 32.f, top + 27.5f, 17.f, scaleAlpha(accCol, alpha));
         g.Restore(iconState);
         label(g, p.name, {x + 57.f, top + 4.f, m.Width - 115.f, 24.f}, 14.5f, scaleAlpha(white, alpha), true);
         label(g, p.detail, {x + 57.f, top + 27.f, m.Width - 110.f, 22.f}, 13.f, scaleAlpha(muted, alpha));
@@ -360,13 +478,165 @@ static void drawModal(Graphics &g) {
     }
 }
 
+static void drawShieldPopover(Graphics &g) {
+    if (!shieldOpen || mode || side < 160.f)
+        return;
+    DWORD accCol = activeAccentColor();
+    RectF pop{10.f, 92.f, std::max(176.f, side - 20.f), 192.f};
+    box(g, pop, 12.f, 0xf514121b, 0x38ffffff);
+    topSheen(g, pop, 12.f, 0x22ffffff);
+
+    glyph(g, L"\uEA18", pop.X + 20.f, pop.Y + 21.f, 15.f,
+          settingsState.adblockLevel > 0 ? accCol : dim);
+    label(g, L"Shields", {pop.X + 35.f, pop.Y + 8.f, 90.f, 24.f}, 13.5f, white, true);
+    wstring cnt = std::to_wstring(blockedCount) + L" blocked";
+    label(g, cnt, {pop.GetRight() - 88.f, pop.Y + 9.f, 78.f, 22.f}, 11.f, accCol, true, true);
+
+    // Off / Std / Agg segmented buttons.
+    static const wchar_t *lvls[3] = {L"Off", L"Std", L"Agg"};
+    float sg = 5.f, sw = (pop.Width - 20.f - sg * 2.f) / 3.f;
+    for (int i = 0; i < 3; i++) {
+        RectF br{pop.X + 10.f + float(i) * (sw + sg), pop.Y + 40.f, sw, 28.f};
+        hit(br, ACT_SHIELD_LEVEL, i);
+        bool on = settingsState.adblockLevel == i;
+        box(g, br, 7.f, on ? lerpColor(0x28ffffff, accCol, 0.30f) : 0x12ffffff,
+            on ? accCol : 0x1effffff);
+        label(g, lvls[i], br, 11.5f, on ? white : muted, on, true);
+    }
+
+    // Cosmetic filter toggle row.
+    RectF cosRow{pop.X + 10.f, pop.Y + 78.f, pop.Width - 20.f, 34.f};
+    hit(cosRow, ACT_SHIELD_COSMETIC);
+    box(g, cosRow, 8.f, cosRow.Contains(mx / dpi, my / dpi) ? 0x1cffffff : 0x10ffffff, 0x16ffffff);
+    label(g, L"Cosmetic hiding", {cosRow.X + 10.f, cosRow.Y, cosRow.Width - 54.f, 34.f}, 11.5f, white);
+    drawToggleSwitch(g, {cosRow.GetRight() - 42.f, cosRow.Y + 8.f, 34.f, 18.f}, settingsState.cosmeticFilter,
+                     accCol, 1.f);
+
+    // Current site allowlist button.
+    bool curOk = current();
+    bool isAl = curOk && currentPageAllowlisted();
+    RectF alRow{pop.X + 10.f, pop.Y + 120.f, pop.Width - 20.f, 32.f};
+    if (curOk)
+        hit(alRow, ACT_SHIELD_ALLOW);
+    box(g, alRow, 8.f, isAl ? 0x36ff6b6b : 0x16ffffff, isAl ? 0x60ff6b6b : 0x22ffffff);
+    wstring alText = !curOk ? L"No active site" : (isAl ? L"Allowlisted (click to shield)" : L"Allowlist this site");
+    label(g, alText, alRow, 11.f, curOk ? white : dim, curOk, true);
+
+    // Quick link to full Adblock settings.
+    RectF fullBtn{pop.X + 10.f, pop.Y + 158.f, pop.Width - 20.f, 24.f};
+    hit(fullBtn, ACT_OPEN_SETTINGS, 1);
+    label(g, L"Open Adblock Settings →", fullBtn, 10.5f, accCol, true, true);
+}
+
+static void drawFindBar(Graphics &g) {
+    if (!findOpen || mode)
+        return;
+    DWORD accCol = activeAccentColor();
+    float bx = side;
+    float bw = std::max(220.f, width - side - 8.f);
+    RectF bar{bx, 8.f, bw, 36.f};
+    box(g, bar, 9.f, 0xd8181620, 0x2affffff);
+    topSheen(g, bar, 9.f, 0x1effffff);
+
+    glyph(g, L"\uE721", bar.X + 18.f, bar.Y + 18.f, 13.f, muted);
+    wstring fq;
+    if (findEdit) {
+        int len = GetWindowTextLengthW(findEdit);
+        if (len > 0) {
+            fq.resize(size_t(len));
+            GetWindowTextW(findEdit, fq.data(), len + 1);
+        }
+    }
+    RectF inputBox{bar.X + 34.f, bar.Y + 5.f, std::max(80.f, bw - 210.f), 26.f};
+    box(g, inputBox, 6.f, 0x28000000, 0x18ffffff);
+    label(g, fq.empty() ? L"Find on page…" : fq, {inputBox.X + 8.f, inputBox.Y, inputBox.Width - 16.f, 25.f},
+          12.5f, fq.empty() ? dim : white);
+
+    wchar_t cntBuf[32] = {};
+    if (!fq.empty())
+        swprintf_s(cntBuf, L"%d / %d", findMatchCur, findMatchTotal);
+    else
+        wcscpy_s(cntBuf, L"0 / 0");
+    label(g, cntBuf, {bar.GetRight() - 168.f, bar.Y, 64.f, 36.f}, 11.5f,
+          findMatchTotal > 0 ? accCol : dim, true, true);
+
+    RectF prevB{bar.GetRight() - 102.f, bar.Y + 5.f, 28.f, 26.f};
+    RectF nextB{bar.GetRight() - 70.f, bar.Y + 5.f, 28.f, 26.f};
+    RectF closeB{bar.GetRight() - 38.f, bar.Y + 5.f, 28.f, 26.f};
+    hit(prevB, ACT_FIND_PREV);
+    hit(nextB, ACT_FIND_NEXT);
+    hit(closeB, ACT_FIND_CLOSE);
+    box(g, prevB, 6.f, prevB.Contains(mx / dpi, my / dpi) ? 0x28ffffff : 0x12ffffff);
+    box(g, nextB, 6.f, nextB.Contains(mx / dpi, my / dpi) ? 0x28ffffff : 0x12ffffff);
+    box(g, closeB, 6.f, closeB.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x12ffffff);
+    glyph(g, L"\uE70E", prevB.X + 14.f, prevB.Y + 13.f, 11.f, white);
+    glyph(g, L"\uE70D", nextB.X + 14.f, nextB.Y + 13.f, 11.f, white);
+    glyph(g, L"\uE711", closeB.X + 14.f, closeB.Y + 13.f, 10.5f, white);
+}
+
+static void drawPeekHeader(Graphics &g) {
+    if (!peekOpen || mode)
+        return;
+    DWORD accCol = activeAccentColor();
+    float cardW = std::max(300.f, width - side - 8.f);
+    float cardH = std::max(260.f, height - 16.f);
+    float pw = std::min(cardW - 44.f, 820.f);
+    float ph = std::min(cardH - 44.f, 560.f);
+    float px0 = side + (cardW - pw) * 0.5f;
+    float py0 = 8.f + (cardH - ph) * 0.5f;
+
+    // Frosted frame header sitting right above peekPanel!
+    RectF frame{px0 - 6.f, py0 - 6.f, pw + 12.f, ph + 12.f};
+    box(g, frame, 16.f, 0xe815131d, 0x3cffffff);
+    topSheen(g, frame, 16.f, 0x2affffff);
+
+    drawFaviconOrBrand(g, peekHost, px0 + 16.f, py0 + 19.f, 18.f);
+    label(g, peekTitle, {px0 + 32.f, py0 + 3.f, std::max(40.f, pw - 220.f), 19.f}, 12.5f, white, true);
+    label(g, peekHost, {px0 + 32.f, py0 + 21.f, std::max(40.f, pw - 220.f), 14.f}, 10.5f, muted);
+
+    RectF expBtn{px0 + pw - 164.f, py0 + 6.f, 122.f, 26.f};
+    RectF clsBtn{px0 + pw - 34.f, py0 + 6.f, 28.f, 26.f};
+    hit(expBtn, ACT_PEEK_EXPAND);
+    hit(clsBtn, ACT_PEEK_CLOSE);
+    box(g, expBtn, 7.f, lerpColor(0x20ffffff, accCol, 0.25f), scaleAlpha(accCol, 0.5f));
+    label(g, L"Expand to Tab", expBtn, 11.5f, white, true, true);
+    box(g, clsBtn, 7.f, clsBtn.Contains(mx / dpi, my / dpi) ? 0x44ff5f57 : 0x1affffff);
+    glyph(g, L"\uE711", clsBtn.X + 14.f, clsBtn.Y + 13.f, 10.5f, white);
+}
+
+static void drawContextMenu(Graphics &g) {
+    if (!contextOpen || contextItems.empty())
+        return;
+    box(g, {contextRect.X + 1.f, contextRect.Y + 4.f, contextRect.Width, contextRect.Height}, 11.f,
+        0x50000000);
+    box(g, contextRect, 11.f, 0xee191722, 0x36ffffff);
+    topSheen(g, contextRect, 11.f, 0x22ffffff);
+    for (int i = 0; i < int(contextItems.size()); i++) {
+        auto &it = contextItems[i];
+        RectF r{contextRect.X + 6.f, contextRect.Y + 6.f + float(i) * 31.f, contextRect.Width - 12.f, 29.f};
+        hit(r, ACT_CTX_ITEM, i);
+        bool hot = r.Contains(mx / dpi, my / dpi);
+        if (hot)
+            box(g, r, 7.f, it.danger ? 0x36ff5f57 : 0x22ffffff);
+        if (it.icon)
+            glyph(g, it.icon, r.X + 15.f, r.Y + 14.5f, 12.5f, it.danger ? 0xffff8f8a : muted);
+        label(g, it.label, {r.X + (it.icon ? 30.f : 10.f), r.Y, r.Width - 36.f, 29.f}, 12.f,
+              it.danger ? 0xffff9b97 : white);
+    }
+}
+
 static void sidebarPaint(Graphics &g) {
     if (side <= 16.f)
         return;
     auto clipState = g.Save();
     g.SetClip(RectF(0.f, 0.f, side, height), CombineModeIntersect);
+    DWORD accCol = activeAccentColor();
+    float curSideW = side;
+    bool compact = settingsState.compactTabs || flagCompact;
+    float rowH = compact ? 30.f : 37.f;
+    float rowPitch = compact ? 33.f : 41.f;
 
-    // Subtle dark translucent traffic lights that bloom smoothly to red/amber/green on hover!
+    // Traffic lights.
     RectF trafficZone{8.f, 12.f, 64.f, 28.f};
     bool tHot = over(trafficZone);
     static const DWORD tColors[3] = {0xffff5f57, 0xffffbd2e, 0xff28c840};
@@ -383,14 +653,15 @@ static void sidebarPaint(Graphics &g) {
                   true, true);
     }
 
-    // Navigation controls (kept aligned with smoke.py hit areas: back 148, fwd 181!).
+    // Navigation controls (exact smoke.py coordinates: back 140, fwd 172, reload 206!).
     button(g, 96.f, 26.f, L"\uE700", 12);
     button(g, 140.f, 26.f, L"\uE72B", 53, canBack);
     button(g, 172.f, 26.f, L"\uE72A", 54, canForward);
     button(g, 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
 
-    // Recessed subtle dark-glass URL pill.
-    RectF bar{10.f, 49.f, std::max(40.f, side - 20.f), 38.f};
+    // Recessed subtle dark-glass URL pill + clickable live Shield icon!
+    RectF bar{10.f, 49.f, std::max(40.f, curSideW - 20.f), 38.f};
+    RectF shieldBtn{curSideW - 44.f, 52.f, 32.f, 32.f};
     hit(bar, 11);
     bool barHot = over(bar);
     box(g, bar, 10.f, barHot ? 0x24ffffff : 0x200c090e, barHot ? 0x22ffffff : 0x16ffffff);
@@ -398,13 +669,22 @@ static void sidebarPaint(Graphics &g) {
     glyph(g, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           27.f, 68.f, 13.5f, current() ? muted : 0x99d0ceda);
     label(g, current() ? tabs[selected].host : L"Search or enter address",
-          {41.f, 49.f, std::max(10.f, side - 77.f), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
-    if (current())
-        glyph(g, L"\uEA18", side - 28.f, 68.f, 13.5f, blocking ? accent : dim);
+          {41.f, 49.f, std::max(10.f, curSideW - 86.f), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
+    // Shield icon on URL pill (clickable popover toggle!).
+    hit(shieldBtn, ACT_SHIELD_TOGGLE);
+    if (shieldOpen || over(shieldBtn))
+        box(g, shieldBtn, 7.f, shieldOpen ? 0x2affffff : 0x1cffffff);
+    DWORD shCol = (!blocking || settingsState.adblockLevel == 0 || currentPageAllowlisted()) ? dim
+                  : settingsState.adblockLevel == 1 ? 0xffffbd72
+                                                    : accCol;
+    glyph(g, L"\uEA18", curSideW - 28.f, 68.f, 13.5f, shCol);
+    if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0) {
+        dot(g, curSideW - 19.f, 59.f, 3.2f, accCol);
+    }
 
-    // Favorites 3x2 grid with warm glass sheen & smooth 1.045x micro-pop hover!
+    // Favorites 3x2 grid.
     int cols = favs.size() > 6 ? 4 : 3;
-    float fw = (side - 20.f - 7.f * float(cols - 1)) / float(cols);
+    float fw = (curSideW - 20.f - 7.f * float(cols - 1)) / float(cols);
     for (int i = 0; i < int(favs.size()); i++) {
         RectF r{10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
         hit(r, 4, i);
@@ -421,150 +701,236 @@ static void sidebarPaint(Graphics &g) {
         DWORD edge = lerpColor(0x12ffffff, 0x2affffff, hv);
         box(g, r, 11.f, fill, edge);
         topSheen(g, r, 11.f, lerpColor(0x16ffffff, 0x30ffffff, hv));
-        brand(g, favs[i].host, r.X + fw * 0.5f, r.Y + 26.f, 20.f);
+        drawFaviconOrBrand(g, favs[i].host, r.X + fw * 0.5f, r.Y + 26.f, 20.f);
         g.Restore(tState);
     }
 
-    // Space header (• Personal).
+    // Space header (• Personal) + tiny Split View / Closed badge when active!
     float top = 107.f + 59.f * float((favs.size() + cols - 1) / cols);
-    dot(g, 21.f, top + 14.f, 5.2f, spaceAccentColor(space));
-    label(g, spaces[space].name, {34.f, top, std::max(10.f, side - 48.f), 27.f}, 14.f, 0xfff0eef6, true);
+    dot(g, 21.f, top + 14.f, 5.2f, accCol);
+    label(g, spaces[space].name, {34.f, top, std::max(10.f, curSideW - 92.f), 27.f}, 14.f, 0xfff0eef6, true);
+    if (closedCount > 0) {
+        RectF reBtn{curSideW - 56.f, top + 3.f, 44.f, 21.f};
+        hit(reBtn, 23);
+        box(g, reBtn, 6.f, over(reBtn) ? 0x2affffff : 0x16ffffff, 0x1cffffff);
+        label(g, L"↺ " + std::to_wstring(closedCount), reBtn, 10.f, muted, true, true);
+    }
     top += 34.f;
     float bottom = height - 54.f;
 
     bool hasPinned = std::any_of(tabs.begin(), tabs.end(), [](const Page &p) { return p.pinned; });
+    bool hasFolders = !folders.empty();
+
     if (reveal && current()) {
-        bool pin = tabs[selected].pinned;
-        float start = hasPinned ? (pin ? 57.f : 108.f) : 61.f;
-        for (int i = 0; i < int(tabs.size()); i++) {
-            if (tabs[i].pinned && !folded && (!pin || i < selected))
-                start += 41.f;
-            if (!pin && !tabs[i].pinned && i < selected)
-                start += 41.f;
-        }
-        if (!pin || !folded)
-            offset = std::min(start, std::max(offset, start + 44.f - (bottom - top)));
+        // Keep active tab visible on switch without disturbing default offset 0.
         reveal = false;
     }
 
     auto listState = g.Save();
-    g.SetClip(RectF(0.f, top, side, std::max(1.f, bottom - top)), CombineModeIntersect);
+    g.SetClip(RectF(0.f, top, curSideW, std::max(1.f, bottom - top)), CombineModeIntersect);
     float y = top - offset;
+    lastTabSlots.clear();
+    lastFolderSlots.clear();
+    lastRootPinnedY = -1.f;
+    float targetPillY = -1.f;
 
-    // Pinned section: ultra-minimal chip when empty, full collapsible folder when tabs are pinned!
-    if (!hasPinned) {
-        RectF chip{10.f, y + 2.f, std::max(40.f, side - 20.f), 24.f};
+    // Pinned section + custom folders! (Exact smoke.py geometry when !hasPinned && !hasFolders!)
+    if (!hasPinned && !hasFolders) {
+        RectF chip{10.f, y + 2.f, std::max(40.f, curSideW - 20.f), 24.f};
+        lastRootPinnedY = y + 2.f;
         if (chip.Y >= top - 4.f && chip.GetBottom() <= bottom + 4.f)
             hit(chip, 6);
         if (over(chip))
             box(g, chip, 6.f, 0x10ffffff);
         glyph(g, folded ? L"\uE76C" : L"\uE70D", 20.f, chip.Y + 12.f, 8.5f, dim);
-        label(g, L"PINNED", {30.f, chip.Y, std::max(10.f, side - 48.f), 24.f}, 10.f, dim, true);
-        line(g, 14.f, y + 31.f, side - 14.f, y + 31.f, 0x18ffffff);
+        label(g, L"PINNED", {30.f, chip.Y, std::max(10.f, curSideW - 72.f), 24.f}, 10.f, dim, true);
+        // Tiny "+" button to create a custom pinned folder!
+        RectF fAdd{curSideW - 32.f, chip.Y + 2.f, 20.f, 20.f};
+        if (chip.Y >= top - 4.f && chip.GetBottom() <= bottom + 4.f)
+            hit(fAdd, ACT_OPEN_NEW_FOLDER);
+        if (over(fAdd))
+            box(g, fAdd, 5.f, 0x22ffffff);
+        glyph(g, L"\uE710", fAdd.X + 10.f, fAdd.Y + 10.f, 9.5f, dim);
+        line(g, 14.f, y + 31.f, curSideW - 14.f, y + 31.f, 0x18ffffff);
         y += 38.f;
     } else {
-        label(g, L"PINNED", {14.f, y, side - 28.f, 20.f}, 10.f, dim, true);
+        label(g, L"PINNED", {14.f, y, curSideW - 56.f, 20.f}, 10.f, dim, true);
+        RectF fAdd{curSideW - 32.f, y, 20.f, 20.f};
+        if (y >= top - 4.f && y + 20.f <= bottom + 4.f)
+            hit(fAdd, ACT_OPEN_NEW_FOLDER);
+        if (over(fAdd))
+            box(g, fAdd, 5.f, 0x22ffffff);
+        glyph(g, L"\uE710", fAdd.X + 10.f, fAdd.Y + 10.f, 9.5f, muted);
         y += 22.f;
-        RectF group{10.f, y, side - 20.f, 32.f};
-        if (group.Y >= top && group.GetBottom() <= bottom)
-            hit(group, 6);
-        if (over(group))
-            box(g, group, 8.f, 0x12ffffff);
-        glyph(g, folded ? L"\uE76C" : L"\uE70D", 20.f, y + 16.f, 9.5f, muted);
-        box(g, {33.f, y + 10.f, 7.f, 5.f}, 1.5f, accent);
-        box(g, {33.f, y + 12.f, 15.f, 10.5f}, 2.f, 0xff484358, accent);
-        label(g, spaces[space].name, {54.f, y, side - 80.f, 31.f}, 13.f, 0xffcfced9);
-        y += 35.f;
-        if (!folded) {
-            for (int i = 0; i < int(tabs.size()); i++) {
-                if (!tabs[i].pinned)
-                    continue;
-                y += 41.f;
+        lastRootPinnedY = y;
+
+        // Custom folders.
+        for (int fi = 0; fi < int(folders.size()); fi++) {
+            auto &f = folders[fi];
+            RectF fg{10.f, y, curSideW - 20.f, 30.f};
+            lastFolderSlots.push_back({fi, f.id, y});
+            if (fg.GetBottom() > top && fg.Y < bottom) {
+                hit(fg, 26, int(f.id));
+                if (over(fg) || (draggingTab && dragDropPinned && dragDropFolder == f.id))
+                    box(g, fg, 8.f,
+                        draggingTab && dragDropFolder == f.id ? scaleAlpha(accCol, 0.24f) : 0x14ffffff);
+                glyph(g, f.folded ? L"\uE76C" : L"\uE70D", 20.f, y + 15.f, 9.f, muted);
+                box(g, {33.f, y + 9.f, 7.f, 4.5f}, 1.5f, accCol);
+                box(g, {33.f, y + 11.f, 14.f, 9.5f}, 2.f, 0xff423d52, accCol);
+                label(g, f.name, {53.f, y, std::max(10.f, curSideW - 88.f), 29.f}, 12.5f, 0xffdcdbe6, true);
+                if (over(fg)) {
+                    RectF mr{curSideW - 32.f, y + 5.f, 20.f, 20.f};
+                    hit(mr, ACT_FOLDER_MENU, fi);
+                    glyph(g, L"\uE712", mr.X + 10.f, mr.Y + 10.f, 11.f, muted);
+                }
+            }
+            y += 32.f;
+            if (!f.folded) {
+                for (int i = 0; i < int(tabs.size()); i++) {
+                    if (!tabs[i].pinned || tabs[i].folderId != f.id)
+                        continue;
+                    lastTabSlots.push_back({i, y, rowH, true, f.id});
+                    if (i == selected)
+                        targetPillY = y;
+                    y += rowPitch;
+                }
             }
         }
-        line(g, 14.f, y + 6.f, side - 14.f, y + 6.f, 0x1cffffff);
+
+        // Root pinned tabs (folderId == 0 or orphan).
+        bool anyRootPinned = std::any_of(tabs.begin(), tabs.end(), [](const Page &p) {
+            if (!p.pinned)
+                return false;
+            if (p.folderId == 0)
+                return true;
+            return std::none_of(folders.begin(), folders.end(),
+                                [&](const FolderItem &f) { return f.id == p.folderId; });
+        });
+        if (anyRootPinned) {
+            if (!hasFolders) {
+                RectF group{10.f, y, curSideW - 20.f, 32.f};
+                if (group.Y >= top && group.GetBottom() <= bottom)
+                    hit(group, 6);
+                if (over(group))
+                    box(g, group, 8.f, 0x12ffffff);
+                glyph(g, folded ? L"\uE76C" : L"\uE70D", 20.f, y + 16.f, 9.5f, muted);
+                box(g, {33.f, y + 10.f, 7.f, 5.f}, 1.5f, accCol);
+                box(g, {33.f, y + 12.f, 15.f, 10.5f}, 2.f, 0xff484358, accCol);
+                label(g, spaces[space].name, {54.f, y, curSideW - 80.f, 31.f}, 13.f, 0xffcfced9);
+                y += 35.f;
+            }
+            if (!folded || hasFolders) {
+                for (int i = 0; i < int(tabs.size()); i++) {
+                    if (!tabs[i].pinned)
+                        continue;
+                    bool inKnownFolder =
+                        tabs[i].folderId != 0 &&
+                        std::any_of(folders.begin(), folders.end(),
+                                    [&](const FolderItem &f) { return f.id == tabs[i].folderId; });
+                    if (inKnownFolder)
+                        continue;
+                    lastTabSlots.push_back({i, y, rowH, true, 0});
+                    if (i == selected)
+                        targetPillY = y;
+                    y += rowPitch;
+                }
+            }
+        }
+        line(g, 14.f, y + 6.f, curSideW - 14.f, y + 6.f, 0x1cffffff);
         y += 16.f;
     }
 
-    // Recompute exact tab row Y positions and draw gliding active tab pill first!
-    float listStartY = top - offset + (hasPinned ? 22.f + 35.f : 38.f);
-    float targetPillY = -1.f;
-    vector<std::pair<int, float>> tabPositions;
-    tabPositions.reserve(tabs.size());
-    float curY = top - offset + (hasPinned ? 22.f + 35.f : 0.f);
-    if (hasPinned && !folded) {
-        for (int i = 0; i < int(tabs.size()); i++) {
-            if (!tabs[i].pinned)
-                continue;
-            tabPositions.push_back({i, curY});
-            if (i == selected)
-                targetPillY = curY;
-            curY += 41.f;
-        }
-    }
-    float todayHeaderY = hasPinned ? (curY + 16.f) : listStartY;
-    label(g, L"TODAY", {14.f, todayHeaderY, side - 28.f, 20.f}, 10.f, dim, true);
+    // TODAY section (exact y = 297 -> header 20 + 3 = 320 when no pinned/folders!).
+    float todayHeaderY = y;
+    lastTodayStartY = todayHeaderY + 23.f;
+    label(g, L"TODAY", {14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, dim, true);
     float unpinnedY = todayHeaderY + 23.f;
     for (int i = 0; i < int(tabs.size()); i++) {
         if (tabs[i].pinned)
             continue;
-        tabPositions.push_back({i, unpinnedY});
+        lastTabSlots.push_back({i, unpinnedY, rowH, false, 0});
         if (i == selected)
             targetPillY = unpinnedY;
-        unpinnedY += 41.f;
+        unpinnedY += rowPitch;
     }
 
+    // Gliding active tab pill.
     if (targetPillY >= 0.f) {
-        if (!tabPillValid || !animEnabled) {
+        if (!tabPillValid || !effectiveAnim()) {
             tabPillSpring.snap(targetPillY);
             tabPillValid = true;
         } else if (std::abs(tabPillSpring.target - targetPillY) > 0.5f) {
             tabPillSpring.target = targetPillY;
             kickAnim();
         }
-        RectF pill{10.f, tabPillSpring.pos, std::max(40.f, side - 20.f), 37.f};
-        box(g, pill, 10.f, 0x26ffffff, 0x16ffffff);
-        topSheen(g, pill, 10.f, 0x1cffffff);
+        RectF pill{10.f, tabPillSpring.pos, std::max(40.f, curSideW - 20.f), rowH};
+        box(g, pill, compact ? 8.f : 10.f, 0x26ffffff, 0x16ffffff);
+        topSheen(g, pill, compact ? 8.f : 10.f, 0x1cffffff);
     } else {
         tabPillValid = false;
     }
 
-    for (auto &[i, ty] : tabPositions) {
+    // Draw tab rows.
+    for (auto &slot : lastTabSlots) {
+        int i = slot.tabIdx;
         auto &p = tabs[i];
-        RectF r{10.f, ty, std::max(40.f, side - 20.f), 37.f};
+        float indent = slot.folderId != 0 ? 14.f : 0.f;
+        RectF r{10.f + indent, slot.y, std::max(40.f, curSideW - 20.f - indent), slot.h};
         if (r.GetBottom() <= top || r.Y >= bottom)
             continue;
-        bool hot = over(r) && (my / dpi) >= top && (my / dpi) < bottom;
+        bool isSplitPartner = splitActive() && p.id == splitTabId;
+        bool hot = over(r) && !draggingTab && (my / dpi) >= top && (my / dpi) < bottom;
         RectF area = r;
-        area.Intersect({0.f, top, side, std::max(1.f, bottom - top)});
+        area.Intersect({0.f, top, curSideW, std::max(1.f, bottom - top)});
         hit(area, 1, i);
-        if (hot && i != selected)
-            box(g, r, 10.f, 0x14ffffff);
-        brand(g, p.host, 28.f, r.Y + 18.5f, 17.f);
-        label(g, p.name, {45.f, r.Y, std::max(10.f, side - (hot ? 112.f : 68.f)), 36.f}, 13.5f,
-              i == selected ? white : 0xffcccad6);
+        if (draggingTab && dragFromIdx == i) {
+            box(g, r, compact ? 8.f : 10.f, 0x0cffffff, 0x22ffffff);
+        } else if (hot && i != selected) {
+            box(g, r, compact ? 8.f : 10.f, 0x14ffffff);
+        } else if (isSplitPartner) {
+            box(g, r, compact ? 8.f : 10.f, scaleAlpha(accCol, 0.14f), scaleAlpha(accCol, 0.35f));
+        }
+        float alphaMul = (draggingTab && dragFromIdx == i) ? 0.4f : 1.f;
+        drawFaviconOrBrand(g, p.host, 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
+        label(g, p.name,
+              {45.f + indent, r.Y, std::max(10.f, curSideW - indent - (hot ? 130.f : 68.f)), slot.h - 1.f},
+              compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : 0xffcccad6, alphaMul));
         if (hot) {
-            glyph(g, L"\uE718", side - 52.f, r.Y + 18.5f, 12.5f, muted);
-            hit({side - 64.f, r.Y + 4.f, 24.f, 28.f}, 5, i);
-            glyph(g, L"\uE711", side - 27.f, r.Y + 18.5f, 11.5f);
-            hit({side - 39.f, r.Y + 4.f, 25.f, 28.f}, 2, i);
+            // Split View quick button on hover!
+            if (i != selected) {
+                glyph(g, L"\uE740", curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
+                      isSplitPartner ? accCol : muted);
+                hit({curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
+            }
+            glyph(g, L"\uE718", curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
+            hit({curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
+            glyph(g, L"\uE711", curSideW - 27.f, r.Y + slot.h * 0.5f, 11.f);
+            hit({curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
         } else if (i == selected && paused) {
             float pulse = 0.55f + 0.45f * (0.5f + 0.5f * sinf(breathPhase));
-            glyph(g, L"\uE708", side - 27.f, r.Y + 18.5f, 13.f, scaleAlpha(accent, pulse));
+            glyph(g, L"\uE708", curSideW - 27.f, r.Y + slot.h * 0.5f, 13.f, scaleAlpha(accCol, pulse));
+        } else if (isSplitPartner) {
+            dot(g, curSideW - 24.f, r.Y + slot.h * 0.5f, 3.2f, accCol);
         }
     }
 
-    // Signature Zen frosted rounded "+ New Tab" pill right below the tabs!
+    // Drag-and-drop insertion indicator line!
+    if (draggingTab && dragInsertY >= top - 4.f && dragInsertY <= bottom + 4.f) {
+        line(g, 14.f, dragInsertY, curSideW - 14.f, dragInsertY, accCol, 2.2f);
+        dot(g, 14.f, dragInsertY, 3.6f, accCol);
+    }
+
+    // Signature "+ New Tab" pill.
     float addY = unpinnedY + 3.f;
-    RectF add{10.f, addY, std::max(40.f, side - 20.f), 39.f};
+    RectF add{10.f, addY, std::max(40.f, curSideW - 20.f), compact ? 33.f : 39.f};
     if (add.Y >= top && add.GetBottom() <= bottom)
         hit(add, 10);
     bool addHot = over(add) || mode == 10;
     box(g, add, 10.f, addHot ? 0x2effffff : 0x1dffffff, addHot ? 0x24ffffff : 0x16ffffff);
     topSheen(g, add, 10.f, addHot ? 0x24ffffff : 0x18ffffff);
-    glyph(g, L"\uE710", 28.f, addY + 19.5f, 13.5f, addHot ? white : 0xffdad8e4);
-    label(g, L"New Tab", {44.f, addY, std::max(10.f, side - 72.f), 38.f}, 13.5f,
-          addHot ? white : 0xffe4e2ec, addHot);
+    glyph(g, L"\uE710", 28.f, addY + add.Height * 0.5f, 13.5f, addHot ? white : 0xffdad8e4);
+    label(g, L"New Tab", {44.f, addY, std::max(10.f, curSideW - 72.f), add.Height - 1.f},
+          compact ? 12.5f : 13.5f, addHot ? white : 0xffe4e2ec, addHot);
 
     limit = std::max(0.f, addY + 44.f + offset - bottom);
     g.Restore(listState);
@@ -575,18 +941,18 @@ static void sidebarPaint(Graphics &g) {
     }
     if (limit > 0.f) {
         float track = bottom - top, len = track * track / (limit + track);
-        box(g, {side - 5.f, top + (track - len) * offset / limit, 2.f, len}, 1.f, 0x4affffff);
+        box(g, {curSideW - 5.f, top + (track - len) * offset / limit, 2.f, len}, 1.f, 0x4affffff);
     }
 
-    // Footer: gear left, minimal glowing Space dots center, + button right.
+    // Footer: gear left (opens Settings UI!), glowing Space dots center, + button right.
     float fy = height - 27.f;
-    button(g, 25.f, fy, L"\uE713", 90);
+    button(g, 25.f, fy, L"\uE713", ACT_OPEN_SETTINGS);
     float step = std::min(28.f, 144.f / std::max(1, int(spaces.size())));
     for (int i = 0; i < int(spaces.size()); i++) {
-        float x = side * 0.5f + (float(i) - (float(spaces.size()) - 1.f) * 0.5f) * step;
+        float x = curSideW * 0.5f + (float(i) - (float(spaces.size()) - 1.f) * 0.5f) * step;
         RectF r{x - step * 0.5f, fy - 14.f, step, 28.f};
         hit(r, 3, i);
-        DWORD col = spaceAccentColor(i);
+        DWORD col = spaceAccentColor(spaceAccentIndex(i));
         if (i == space) {
             dot(g, x, fy, std::min(11.f, step * 0.44f), scaleAlpha(col, 0.20f));
             Pen ring(scaleAlpha(col, 0.50f), 1.f);
@@ -596,8 +962,40 @@ static void sidebarPaint(Graphics &g) {
         }
         dot(g, x, fy, i == space ? 4.8f : 3.4f, i == space || over(r) ? col : (col & 0x77ffffff));
     }
-    button(g, side - 25.f, fy, L"\uE710", 7, spaces.size() < 9);
+    button(g, curSideW - 25.f, fy, L"\uE710", 7, spaces.size() < 9);
+
+    // Floating drag ghost preview card!
+    if (draggingTab) {
+        float gy = std::clamp(my / dpi - 18.f, 8.f, height - 46.f);
+        RectF ghost{12.f, gy, std::max(60.f, curSideW - 24.f), 34.f};
+        box(g, ghost, 9.f, 0xdc1e1b28, scaleAlpha(accCol, 0.8f));
+        drawFaviconOrBrand(g, dragHost, ghost.X + 18.f, ghost.Y + 17.f, 15.f);
+        label(g, dragLabel, {ghost.X + 34.f, ghost.Y, ghost.Width - 44.f, 34.f}, 12.f, white, true);
+    }
+
+    drawShieldPopover(g);
+    drawContextMenu(g);
     g.Restore(clipState);
+}
+
+static void drawSplitDivider(Graphics &g) {
+    if (!splitActive() || mode || !IsWindowVisible(panel))
+        return;
+    DWORD accCol = activeAccentColor();
+    float top = findOpen ? 48.f : 8.f;
+    float h = std::max(20.f, height - top - 8.f);
+    RectF track{splitDividerX - 4.f, top, 8.f, h};
+    bool hot = draggingSplit || track.Contains(mx / dpi, my / dpi);
+    box(g, {splitDividerX - 1.5f, top + 24.f, 3.f, std::max(20.f, h - 48.f)}, 1.5f,
+        hot ? accCol : 0x30ffffff);
+    // Pill grip handle centered on divider.
+    RectF grip{splitDividerX - 3.f, top + h * 0.5f - 24.f, 6.f, 48.f};
+    box(g, grip, 3.f, hot ? accCol : 0x60ffffff);
+    // Small close button at top of divider.
+    RectF cls{splitDividerX - 10.f, top + 4.f, 20.f, 20.f};
+    hit(cls, ACT_SPLIT_CLOSE);
+    box(g, cls, 10.f, cls.Contains(mx / dpi, my / dpi) ? 0xccff5f57 : 0x99201e2a, 0x30ffffff);
+    glyph(g, L"\uE711", splitDividerX, top + 14.f, 8.5f, white);
 }
 
 static void paint(HWND hwnd) {
@@ -613,21 +1011,23 @@ static void paint(HWND hwnd) {
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             g.TranslateTransform(float(-dirty.left), float(-dirty.top));
             g.ScaleTransform(dpi, dpi);
-            // Premultiplied SourceCopy keeps the glass backdrop crisp across repaints.
             g.SetCompositingMode(CompositingModeSourceCopy);
             SpacePalette pal = blendedPalette();
+            auto sStop = [&](int idx) -> Color {
+                DWORD c = pal.sideStops[idx];
+                return Color(glass ? glassScaled(c) : (0xff000000 | (c & 0x00ffffff)));
+            };
             LinearGradientBrush bg(PointF(0, 0), PointF(0.f, height), Color(0xff242430), Color(0xff1a1a22));
-            Color colors[] = {
-                Color(glass ? pal.sideStops[0] : (0xff000000 | (pal.sideStops[0] & 0x00ffffff))),
-                Color(glass ? pal.sideStops[1] : (0xff000000 | (pal.sideStops[1] & 0x00ffffff))),
-                Color(glass ? pal.sideStops[2] : (0xff000000 | (pal.sideStops[2] & 0x00ffffff)))};
+            Color colors[] = {sStop(0), sStop(1), sStop(2)};
             float stops[] = {0.f, 0.54f, 1.f};
             bg.SetInterpolationColors(colors, stops, 3);
             g.FillRectangle(&bg, 0.f, 0.f, width, height);
             g.SetCompositingMode(CompositingModeSourceOver);
 
             hits.clear();
-            RectF card{side, 8.f, std::max(1.f, width - side - 8.f), std::max(1.f, height - 16.f)};
+            float cardTop = findOpen && !mode ? 48.f : 8.f;
+            RectF card{side, cardTop, std::max(1.f, width - side - 8.f),
+                       std::max(1.f, height - cardTop - 8.f)};
             if (!IsWindowVisible(panel)) {
                 if (dirty.right > px(side))
                     backdrop(g, card);
@@ -638,7 +1038,8 @@ static void paint(HWND hwnd) {
                     topSheen(g, action, 14.f, 0x1cffffff);
                     hit(action, failed ? 61 : paused ? 16 : 10);
                     float pulse = paused ? (0.65f + 0.35f * (0.5f + 0.5f * sinf(breathPhase))) : 1.f;
-                    glyph(g, paused ? L"\uE708" : L"\uE721", cx - 101.f, cy, 17.f, scaleAlpha(accent, pulse));
+                    DWORD accCol = activeAccentColor();
+                    glyph(g, paused ? L"\uE708" : L"\uE721", cx - 101.f, cy, 17.f, scaleAlpha(accCol, pulse));
                     label(g,
                           failed   ? L"Retry"
                           : paused ? L"Wake tab"
@@ -648,8 +1049,13 @@ static void paint(HWND hwnd) {
                         label(g, errorText, {cx - 200.f, cy - 70.f, 400.f, 40.f}, 16.5f, white, true, true);
                 }
             }
+            if (findOpen && !mode)
+                drawFindBar(g);
+            if (splitActive() && !mode)
+                drawSplitDivider(g);
+            if (peekOpen && !mode)
+                drawPeekHeader(g);
             sidebarPaint(g);
-            // Crisp subtle outer window rim echoing Zen's glass frame.
             Pen winRim(0x22ffffff, 1.f);
             g.DrawRectangle(&winRim, 0.5f, 0.5f, width - 1.f, height - 1.f);
             if (mode || modalSpring.pos > 0.004f) {

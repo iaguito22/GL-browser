@@ -1,23 +1,27 @@
 namespace lumen
 
 test "address resolution and domain boundaries" {
-    assert resolve(" example.org/a ") == "https://example.org/a"
-    assert resolve("localhost:8080") == "http://localhost:8080"
-    assert resolve("a b&c") == "https://www.google.com/search?q=a%20b%26c"
-    assert resolve("javascript:alert(1)").starts_with("https://www.google.com/")
+    assert resolve_with_engine(" example.org/a ", 0) == "https://example.org/a"
+    assert resolve_with_engine("localhost:8080", 0) == "http://localhost:8080"
+    assert resolve_with_engine("a b&c", 0) == "https://www.google.com/search?q=a%20b%26c"
+    assert resolve_with_engine("lumen browser", 0).starts_with("https://www.google.com/search?q=")
+    assert resolve_with_engine("lumen browser", 1).starts_with("https://duckduckgo.com/?q=")
+    assert resolve_with_engine("lumen browser", 2).starts_with("https://search.brave.com/search?q=")
+    assert resolve_with_engine("lumen browser", 3).starts_with("https://kagi.com/search?q=")
+    assert resolve_with_engine("javascript:alert(1)", 0).starts_with("https://www.google.com/")
     assert !web("file:///C:/test")
     assert !web("https://evil@site.com")
-    assert resolve("https://user:pass@example.org") == ""
+    assert resolve_with_engine("https://user:pass@example.org", 0) == ""
     assert blocked_host("ad.doubleclick.net")
     assert blocked_host("AD.DoubleClick.NET")
     assert !blocked_host("nondoubleclick.net")
     assert !blocked_host("doubleclick.net.test")
     assert !blocked_host("")
-    for host in BLOCK_RULES {
-        assert blocked_host(host)
-        assert blocked_host("ads.$host")
-        assert !blocked_host("other$host")
-    }
+    assert blocked_host("pagead2.googlesyndication.com")
+    assert blocked_host("cdn.segment.io")
+    assert !blocked_host("github.com")
+    assert !blocked_host("wikipedia.org")
+    assert !blocked_host("127.0.0.1")
 }
 
 test "only digit shortcuts address spaces" (seed: u64, mut t: std.Tape) {
@@ -25,8 +29,56 @@ test "only digit shortcuts address spaces" (seed: u64, mut t: std.Tape) {
     let code = shortcut(key, t.pick(2) == 1)
     assert (code >= 100) == (key >= 49 && key <= 57)
     assert shortcut(9, true) == 14 && shortcut(9, false) == 13
-    assert shortcut(84, false) == 10 && shortcut(76, false) == 11
+    assert shortcut(84, false) == 10 && shortcut(84, true) == 23
+    assert shortcut(76, false) == 11
     assert shortcut(83, false) == 12 && shortcut(87, false) == 21
+}
+
+test "legacy v1 session.json loads with safe defaults" {
+    provide { std.sys.MemFs } {
+        let legacy = "{\"spaces\":[{\"name\":\"Personal\",\"tabs\":[{\"id\":1,\"page\":{\"url\":\"https://blood-lang.org\",\"title\":\"Blood\"},\"scroll\":320,\"pinned\":true}],\"selected\":0,\"folded\":false}],\"current\":0,\"serial\":1,\"favorites\":[],\"recent\":[],\"sidebar\":true,\"blocking\":true,\"sleeping\":false}"
+        std.sys.write_text("legacy.json", legacy)?
+        let s = load("legacy.json")
+        assert s.spaces.len() == 1
+        assert s.spaces[0].tabs[0].page.url == "https://blood-lang.org"
+        assert s.spaces[0].tabs[0].scroll == 320
+        assert s.spaces[0].tabs[0].folder_id == 0
+        assert s.spaces[0].folders.is_empty()
+        assert s.spaces[0].accent == 0
+        assert s.closed.is_empty()
+        assert s.split_tab == 0 && s.split_ratio == 50
+        assert s.settings.glass_opacity == 68
+        assert s.settings.sidebar_width == 236
+        assert s.settings.hibernate_secs == 15
+        assert s.settings.adblock_level == 2
+        assert s.settings.cosmetic_filter
+        assert s.settings.sidebar_auto_reveal
+        assert valid(s)
+    }
+}
+
+test "sync bundle export and import preserves state safely" {
+    let src = fresh()
+    open_tab(mut src, Page { url: "https://blood-lang.org", title: "Blood" })
+    let fid = create_folder(mut src, "Langs")
+    move_tab(mut src, 0, 0, true, fid)
+    set_space_accent(mut src, 4)
+    remember(mut src, Page { url: "https://es.wikipedia.org/", title: "Wiki" })
+    let json = export_sync_json(src)
+
+    let dst = fresh()
+    dst.sleeping = true
+    dst.settings.glass_opacity = 45
+    assert import_sync_json(mut dst, json)
+    assert dst.sleeping
+    assert dst.settings.glass_opacity == 45
+    assert dst.split_tab == 0
+    assert dst.spaces[0].accent == 4
+    assert dst.spaces[0].folders.len() == 1
+    assert dst.spaces[0].tabs[0].folder_id == fid
+    assert dst.recent.len() == 1
+    assert valid(dst)
+    assert !import_sync_json(mut dst, "{\"version\":99,\"spaces\":[]}")
 }
 
 test "mock file round trip keeps pinned scroll, spaces and recent pages" (seed: u64, mut t: std.Tape) {

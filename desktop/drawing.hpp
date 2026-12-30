@@ -1,5 +1,5 @@
 #pragma once
-#include "host.hpp"
+#include "favicon_cache.hpp"
 
 constexpr DWORD white = 0xfff6f5fa, muted = 0xffb3b1c0, dim = 0xff8a8899, accent = 0xffc7b9ff;
 
@@ -34,11 +34,12 @@ static Font *cachedFont(int familyId, float sz, bool bold) {
     }
     const wchar_t *name = familyId == 1   ? L"Segoe MDL2 Assets"
                           : familyId == 2 ? L"Georgia"
+                          : familyId == 3 ? L"Consolas"
                                           : L"Segoe UI";
     auto f = std::make_unique<Font>(name, float(key) * 0.25f, bold ? FontStyleBold : FontStyleRegular,
                                     UnitPixel);
     auto *raw = f.get();
-    if (fontCache.size() < 20)
+    if (fontCache.size() < 28)
         fontCache.push_back({familyId, key, bold, std::move(f)});
     else {
         fontCache[0] = {familyId, key, bold, std::move(f)};
@@ -87,6 +88,11 @@ static DWORD lerpColor(DWORD a, DWORD b, float t) {
 static DWORD scaleAlpha(DWORD c, float k) {
     DWORD a = DWORD(std::clamp(int(std::round(float((c >> 24) & 0xff) * k)), 0, 255));
     return (a << 24) | (c & 0x00ffffff);
+}
+// Scales base translucent colors smoothly with user's Glass Opacity setting (68 = exact reference look!).
+static DWORD glassScaled(DWORD c, float extra = 1.f) {
+    float k = (float(std::clamp(settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
+    return scaleAlpha(c, k);
 }
 static void rounded(GraphicsPath &p, RectF r, float k) {
     float d = std::min({2.f * k, r.Width, r.Height});
@@ -213,7 +219,6 @@ static void brand(Graphics &g, const wstring &h, float x, float y, float size = 
             g.RotateTransform(60);
         }
     } else if (hostIs(h, L"blood-lang.org")) {
-        // Crisp crimson Blood drop emblem.
         GraphicsPath drop;
         drop.AddBezier(0.f, -11.5f, 2.f, -7.2f, 8.8f, -1.8f, 8.8f, 3.2f);
         drop.AddArc(-8.8f, -5.6f, 17.6f, 17.6f, 0.f, 180.f);
@@ -238,6 +243,44 @@ static void brand(Graphics &g, const wstring &h, float x, float y, float size = 
     g.Restore(state);
 }
 
+static bool isBuiltInBrand(const wstring &h) {
+    return hostIs(h, L"youtube.com") || hostIs(h, L"github.com") || hostIs(h, L"spotify.com") ||
+           hostIs(h, L"discord.com") || hostIs(h, L"reddit.com") || hostIs(h, L"chatgpt.com") ||
+           hostIs(h, L"blood-lang.org") || hostIs(h, L"wikipedia.org");
+}
+
+static void drawFaviconOrBrand(Graphics &g, const wstring &h, float x, float y, float size = 20.f) {
+    if (!isBuiltInBrand(h)) {
+        if (auto *bmp = lookupFavicon(h)) {
+            float half = size * 0.5f;
+            RectF dst{x - half, y - half, size, size};
+            GraphicsPath clip;
+            rounded(clip, dst, std::max(3.f, size * 0.22f));
+            auto st = g.Save();
+            g.SetClip(&clip, CombineModeIntersect);
+            g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+            g.DrawImage(bmp, dst, 0.f, 0.f, float(bmp->GetWidth()), float(bmp->GetHeight()), UnitPixel);
+            g.Restore(st);
+            return;
+        }
+    }
+    brand(g, h, x, y, size);
+}
+
+static DWORD spaceAccentColor(int i) {
+    static const DWORD colors[] = {0xffffbd72, 0xff76c8d6, 0xffb5a0fe, 0xffec96ac, 0xff96c2ff,
+                                   0xff94d2ac, 0xfffab185, 0xffda9ada, 0xffbecee1};
+    return colors[std::clamp(i, 0, 8)];
+}
+static int spaceAccentIndex(int s) {
+    if (s >= 0 && s < int(spaces.size()))
+        return std::clamp(spaces[s].accent, 0, 8);
+    return ((s % 9) + 9) % 9;
+}
+static DWORD activeAccentColor() {
+    return spaceAccentColor(spaceAccentIndex(space));
+}
+
 struct SpacePalette {
     float top[3];    // Upper edge mist
     float mid[3];    // Smoky horizon band
@@ -247,24 +290,42 @@ struct SpacePalette {
     DWORD sideStops[3];
 };
 
-static const SpacePalette &paletteForSpace(int s) {
-    static const SpacePalette palettes[3] = {
-        // Space 0: Warm smoky plum / amber / cool slate mist (Zen reference photo).
+static const SpacePalette &paletteForAccent(int acc) {
+    static const SpacePalette palettes[9] = {
+        // 0: Warm smoky plum / amber / cool slate mist (Zen reference photo).
         {{118, 108, 118}, {132, 112, 112}, {104, 88, 86}, {78, 34, 8}, {18, 44, 78},
          {0x9c261d1c, 0x924a3023, 0x9f1c1d23}},
-        // Space 1: Cool slate / midnight indigo / soft mist.
+        // 1: Cool slate / midnight indigo / soft mist.
         {{96, 112, 134}, {112, 118, 136}, {84, 92, 108}, {18, 48, 86}, {46, 26, 76},
          {0x9c18212c, 0x92273a50, 0x9f151b24}},
-        // Space 2: Dusk lavender / soft rose / deep plum.
+        // 2: Dusk lavender / soft rose / deep plum.
         {{120, 104, 130}, {136, 106, 120}, {96, 82, 106}, {68, 22, 46}, {26, 40, 86},
          {0x9c221b28, 0x92452b3b, 0x9f1a1824}},
+        // 3: Rose quartz / dusky coral / velvet plum.
+        {{130, 102, 112}, {140, 106, 116}, {98, 78, 88}, {82, 28, 42}, {42, 32, 68},
+         {0x9c2a1a22, 0x924c2a36, 0x9f1d1720}},
+        // 4: Oceanic azure / twilight steel.
+        {{94, 112, 138}, {108, 122, 144}, {78, 94, 116}, {16, 46, 92}, {32, 56, 86},
+         {0x9c152030, 0x92223856, 0x9f141a24}},
+        // 5: Sage forest / deep pine mist.
+        {{98, 118, 110}, {110, 126, 116}, {80, 96, 88}, {22, 64, 46}, {18, 46, 62},
+         {0x9c16241f, 0x92233f34, 0x9f141d1b}},
+        // 6: Terracotta sunset / burnt sienna mist.
+        {{128, 104, 96}, {138, 106, 92}, {102, 78, 72}, {86, 42, 18}, {38, 32, 62},
+         {0x9c2a1c17, 0x92503122, 0x9f1e1817}},
+        // 7: Orchid dusk / royal violet haze.
+        {{118, 98, 128}, {132, 102, 130}, {94, 76, 104}, {64, 24, 68}, {34, 34, 82},
+         {0x9c24192a, 0x9243284b, 0x9f1b1622}},
+        // 8: Silver fog / graphite minimalism.
+        {{112, 116, 124}, {122, 126, 134}, {90, 94, 102}, {36, 42, 54}, {40, 48, 62},
+         {0x9c1d2026, 0x92333842, 0x9f181a1f}},
     };
-    return palettes[((s % 3) + 3) % 3];
+    return palettes[std::clamp(acc, 0, 8)];
 }
 
 static SpacePalette blendedPalette() {
-    const auto &a = paletteForSpace(prevColorSpace);
-    const auto &b = paletteForSpace(space);
+    const auto &a = paletteForAccent(spaceAccentIndex(prevColorSpace));
+    const auto &b = paletteForAccent(spaceAccentIndex(space));
     float t = std::clamp(spaceBlend, 0.f, 1.f);
     if (t >= 0.999f)
         return b;
@@ -280,7 +341,7 @@ static SpacePalette blendedPalette() {
     return out;
 }
 
-// 24x18 bilinear atmospheric gradient mesh (~1.7 KB — replaces 1.27 MB mountain bitmap!).
+// 24x18 bilinear atmospheric gradient mesh (~1.7 KB).
 static void sky(bool modalActive) {
     constexpr int W = 24, H = 18;
     if (!wall || wall->GetWidth() != W || wall->GetHeight() != H)
@@ -296,7 +357,6 @@ static void sky(bool modalActive) {
         float v = float(y) / float(H - 1);
         for (int x = 0; x < W; x++) {
             float u = float(x) / float(W - 1);
-            // Smooth radial atmospheric blooms echoing Zen's smoky amber/slate canvas.
             float amber = expf(-((u - 0.34f) * (u - 0.34f) * 4.8f + (v - 0.82f) * (v - 0.82f) * 6.5f));
             float warmRight = expf(-((u - 0.78f) * (u - 0.78f) * 6.0f + (v - 0.86f) * (v - 0.86f) * 7.5f));
             float cool = expf(-((u - 0.72f) * (u - 0.72f) * 4.5f + (v - 0.18f) * (v - 0.18f) * 6.8f));
@@ -316,19 +376,21 @@ static void sky(bool modalActive) {
         }
     }
     wall->UnlockBits(&pixels);
-    lastWallSpace = space;
-    lastWallPrev = prevColorSpace;
+    lastWallSpace = spaceAccentIndex(space);
+    lastWallPrev = spaceAccentIndex(prevColorSpace);
     lastWallMode = modalActive;
     lastWallBlend = spaceBlend;
 }
 
 static void backdrop(Graphics &g, RectF r) {
     bool modalActive = mode != 0 || modalSpring.pos > 0.01f;
+    float rad = activeCornerRadius();
     GraphicsPath clip;
-    rounded(clip, r, 11.f);
+    rounded(clip, r, rad);
     auto state = g.Save();
     g.SetClip(&clip, CombineModeIntersect);
-    if (!preview && (!wall || lastWallSpace != space || lastWallPrev != prevColorSpace ||
+    int curAcc = spaceAccentIndex(space), prevAcc = spaceAccentIndex(prevColorSpace);
+    if (!preview && (!wall || lastWallSpace != curAcc || lastWallPrev != prevAcc ||
                      lastWallMode != modalActive || std::abs(lastWallBlend - spaceBlend) > 0.005f)) {
         sky(modalActive);
     }
@@ -336,13 +398,12 @@ static void backdrop(Graphics &g, RectF r) {
     auto image = preview ? preview.get() : wall.get();
     ImageAttributes edges;
     edges.SetWrapMode(WrapModeTileFlipXY);
-    // Let the real DWM desktop backdrop bleed delicately through the empty smoky card
-    // (no corner fringe via SourceOver over the translucent glass base!).
     if (!preview && glass) {
+        float cardAlpha = std::clamp(0.36f * (float(settingsState.glassOpacity) / 68.f), 0.14f, 0.78f);
         ColorMatrix cm = {{{1, 0, 0, 0, 0},
                            {0, 1, 0, 0, 0},
                            {0, 0, 1, 0, 0},
-                           {0, 0, 0, 0.36f, 0},
+                           {0, 0, 0, cardAlpha, 0},
                            {0, 0, 0, 0, 1}}};
         edges.SetColorMatrix(&cm);
     }
@@ -354,13 +415,6 @@ static void backdrop(Graphics &g, RectF r) {
         g.FillRectangle(&dimmer, r);
     }
     g.Restore(state);
-    // Crisp subtle inner card rim echoing Zen's glass frame.
     Pen rim(0x20ffffff, 1.f);
     g.DrawPath(&rim, &clip);
-}
-
-static DWORD spaceAccentColor(int i) {
-    static const DWORD colors[] = {0xffffbd72, 0xff76c8d6, 0xffb5a0fe, 0xffec96ac, 0xff96c2ff,
-                                   0xff94d2ac, 0xfffab185, 0xffda9ada, 0xffbecee1};
-    return colors[std::clamp(i, 0, 8)];
 }
