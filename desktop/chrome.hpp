@@ -1324,24 +1324,22 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     x += 8.f;
 
     // Tabs rest as 32 px icons. With the pointer on the strip they open so their titles can be read.
-    float stripRight = rightStart - 38.f;
+    float stripRight = rightStart - 41.f;
     float availW = std::max(60.f, stripRight - x);
     int n = int(tabs.size());
-    lastHTabSlots.clear();
     if (n > 0) {
         constexpr float kGap = 4.f;
         constexpr float kIconW = 32.f;
-        constexpr float kExpandMax = 180.f;
         float totalGap = float(std::max(0, n - 1)) * kGap;
         bool barHover = !mode && !contextOpen && mx >= 0 && my >= 0 && (my / dpi) <= barH + 8.f &&
                         (mx / dpi) >= x - 16.f && (mx / dpi) <= stripRight + 24.f;
         float mxDip = mx / dpi;
-        // They stay open a moment after the pointer leaves, so a small slip does not close them.
+        // A short grace period, so a small slip off the strip does not close them.
         static double openUntil = 0.0;
         static int focus = -1;
         static float focusX = -1.f;
         if (barHover) {
-            openUntil = nowSec() + 1.2;
+            openUntil = nowSec() + 0.25;
             // Only a pointer that moves picks another tab: tabs sliding under a still one must not.
             if (std::abs(mxDip - focusX) > 6.f)
                 for (const auto &sl : lastHTabSlots)
@@ -1372,22 +1370,21 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
         }
 
         const float activeW = (n == 1) ? std::min(availW, 320.f) : std::clamp(availW * 0.3f, 168.f, 260.f);
-        const float share = n > 1 ? std::min(kExpandMax, (availW - totalGap - activeW) / float(n - 1)) : 0.f;
-        // Too many tabs to open them all: the one under the pointer and its two neighbours open fully.
-        const bool crowded = share < 110.f && focus >= 0 && focus < n;
-        int wide = 0;
-        for (int i = 0; crowded && i < n; i++)
-            wide += i != selected && std::abs(i - focus) <= 1;
+        // Only the tab under the pointer and the one after it open. Nothing to the left of the pointer
+        // changes width, and all open tabs are equally wide, so the tab being aimed at stays under it.
+        const bool pick = open && focus >= 0 && focus < n;
+        const auto opens = [&](int i) { return pick && i != selected && (i == focus || i == focus + 1); };
+        const int wide = int(opens(focus)) + int(opens(focus + 1));
         const float rest = (availW - totalGap - activeW - float(wide) * 170.f) / float(std::max(1, n - 1 - wide));
         vector<float> tgtW(size_t(n), kIconW);
         float sumTgt = 0.f;
         for (int i = 0; i < n; i++) {
             if (i == selected)
                 tgtW[size_t(i)] = activeW;
-            else if (open)
-                tgtW[size_t(i)] = !crowded                     ? std::max(kIconW, share)
-                                  : std::abs(i - focus) <= 1 ? 170.f
-                                                             : std::clamp(rest, 24.f, kIconW);
+            else if (opens(i))
+                tgtW[size_t(i)] = 170.f;
+            else if (pick)
+                tgtW[size_t(i)] = std::clamp(rest, 24.f, kIconW);
             sumTgt += tgtW[size_t(i)];
         }
         float maxSum = std::max(float(n) * 24.f, availW - totalGap);
@@ -1410,6 +1407,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
         if (anyNeedKick)
             kickAnim();
 
+        lastHTabSlots.clear(); // kept until here: the pointer is matched against the last frame
         float tx = x;
         float activeTargetX = -1.f, activeTargetW = 0.f;
         for (int i = 0; i < n; i++) {
