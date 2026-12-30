@@ -954,7 +954,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             drawFaviconOrBrand(ctx, favs[i].host, r.X + fw * 0.5f, r.Y + 26.f, 20.f);
             if (current() && favs[i].host == tabs[selected].host && (audioPlaying || audioMuted)) {
                 RectF ab{r.GetRight() - 19.f, r.Y + 3.f, 16.f, 16.f};
-                hit(ab, ACT_TAB_MUTE);
+                hit(ab, ACT_TAB_MUTE, selected);
                 dot(ctx, ab.X + 8.f, ab.Y + 8.f, 7.5f, audioMuted ? 0xccff5f57 : scaleAlpha(accCol, 0.85f));
                 glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ab.X + 8.f, ab.Y + 8.f, 8.f, 0xff121018);
             }
@@ -1167,21 +1167,22 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         if (lit > 0.f)
             box(ctx, r, compact ? 8.f : 10.f, scaleAlpha(0x12ffffff, lit));
         float alphaMul = (draggingTab && dragFromIdx == i) ? 0.4f : 1.f;
-        bool showAudio = (i == selected && (audioPlaying || audioMuted));
+        const TabAudio audio = tabAudio(i);
+        const bool showAudio = bool(audio);
         drawFaviconOrBrand(ctx, p.host, ox + 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
         float textRightPad = hot ? 130.f : (showAudio ? 88.f : 68.f);
         label(ctx, p.name,
               {ox + 45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
               compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : soft, alphaMul));
         if (hot) {
-            if (i != selected) {
+            if (i != selected && !showAudio) {
                 glyph(ctx, L"\uE740", ox + curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
                       isSplitPartner ? accCol : muted);
                 hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
             } else if (showAudio) {
-                glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ox + curSideW - 76.f, r.Y + slot.h * 0.5f,
-                      12.f, audioMuted ? 0xffff8f8a : accCol);
-                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE);
+                glyph(ctx, audio.muted ? L"\uE74F" : L"\uE767", ox + curSideW - 76.f, r.Y + slot.h * 0.5f,
+                      12.f, audio.muted ? 0xffff8f8a : accCol);
+                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE, i);
             }
             glyph(ctx, L"\uE718", ox + curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
             hit({ox + curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
@@ -1189,9 +1190,9 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             hit({ox + curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
         } else if (showAudio) {
             RectF ab{ox + curSideW - 38.f, r.Y + 3.f, 24.f, slot.h - 6.f};
-            hit(ab, ACT_TAB_MUTE);
-            glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ab.X + 12.f, ab.Y + ab.Height * 0.5f, 12.f,
-                  audioMuted ? 0xffff8f8a : accCol);
+            hit(ab, ACT_TAB_MUTE, i);
+            glyph(ctx, audio.muted ? L"\uE74F" : L"\uE767", ab.X + 12.f, ab.Y + ab.Height * 0.5f, 12.f,
+                  audio.muted ? 0xffff8f8a : accCol);
         } else if (i == selected && paused) {
             float pulse = 0.55f + 0.45f * (0.5f + 0.5f * sinf(breathPhase));
             glyph(ctx, L"\uE708", ox + curSideW - 27.f, r.Y + slot.h * 0.5f, 13.f, scaleAlpha(accCol, pulse));
@@ -1452,7 +1453,12 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             // The icon moves from the centre to the left as the tab widens.
             float expandT = std::clamp((sl.w - 34.f) / 34.f, 0.f, 1.f);
             float iconX = tr.X + tr.Width * 0.5f * (1.f - expandT) + 14.f * expandT;
-            drawFaviconOrBrand(ctx, p.host, iconX, cy, 15.f);
+            if (const TabAudio audio = tabAudio(i)) {
+                hit({iconX - 11.f, tr.Y, 22.f, tr.Height}, ACT_TAB_MUTE, i);
+                glyph(ctx, audio.muted ? L"\uE74F" : L"\uE767", iconX, cy, 12.f, audio.muted ? 0xffff8f8a : accCol);
+            } else {
+                drawFaviconOrBrand(ctx, p.host, iconX, cy, 15.f);
+            }
 
             if (expandT > 0.08f) {
                 bool showZoom = isAct && currentZoomPct != 100 && sl.w > 130.f;
@@ -1594,7 +1600,11 @@ static void renderChromeOnce() {
         settingsRect = card;
         drawSettingsPage(ctx);
     } else if (!IsWindowVisible(panel)) {
-        backdrop(ctx, card);
+        RectF page = card, other;
+        if (covering && splitActive())
+            splitPanes(card, page, other);
+        if (!covering || mode || !drawCover(ctx, page, cardRadius()))
+            backdrop(ctx, card);
         if (!mode && !peekOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
             const float cx = card.X + card.Width * 0.5f, cy = card.Y + card.Height * 0.5f;
             const wchar_t *text = failed ? L"Retry" : paused ? L"Wake tab" : L"New tab";

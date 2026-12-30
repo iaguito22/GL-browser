@@ -699,6 +699,22 @@ static void fillBitmap(ID2D1DeviceContext *ctx, const RectF &r, float rad, ID2D1
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
 }
 
+// The picture of a page that is opening again, as wide as the page itself.
+static bool drawCover(ID2D1DeviceContext *ctx, const RectF &r, float rad) {
+    if (!coverData.empty()) {
+        gpu.uploadBitmap(gpu.coverBmp.Get(), coverData.w, coverData.h, coverData.pixels.data(), gpu.coverBmp);
+        coverData.reset();
+        coverData.pixels.shrink_to_fit();
+    }
+    auto *br = gpu.coverBmp ? gpu.getBitmapBrush(gpu.cardBrush, gpu.coverBmp.Get(), 1.f) : nullptr;
+    if (!br)
+        return false;
+    const float scale = r.Width / float(std::max<UINT32>(1, gpu.coverBmp->GetPixelSize().width));
+    br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
+    return true;
+}
+
 static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
     bool modalActive = mode != 0 || modalSpring.pos > 0.01f;
     float rad = activeCornerRadius();

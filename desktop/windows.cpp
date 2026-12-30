@@ -229,11 +229,6 @@ static void applyGlass(HWND window) {
     InvalidateRect(window, nullptr, FALSE);
 }
 
-// Position, rounding and holes of one page window. WebView2 relayouts are expensive, so only changes are applied.
-struct PaneState {
-    RECT at{};
-    vector<int> shape;
-};
 static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float radius, bool flush,
                       const vector<Hole> &holes, PaneState &state, bool clipToFrame = false) {
     if (!h)
@@ -303,7 +298,7 @@ static bool laidOutSplit = false;
 static void layoutPanelOnly() {
     if (!panel || IsIconic(win))
         return;
-    static PaneState states[3];
+    static PaneState splitState, peekState;
     RectF a = cardRect(), b;
     const bool windowRound = windowFloating();
     laidOutSplit = splitActive();
@@ -314,15 +309,15 @@ static void layoutPanelOnly() {
         splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
     }
     auto holes = chromeHoles();
-    placePane(panel, controller.Get(), a, radius, flush, holes, states[0], windowRound);
+    placePane(panel, controller.Get(), a, radius, flush, holes, panelState, windowRound);
     if (laidOutSplit)
-        placePane(splitPanel, splitController.Get(), b, radius, false, holes, states[1], windowRound);
+        placePane(splitPanel, splitController.Get(), b, radius, false, holes, splitState, windowRound);
     if (peekOpen) {
         RectF r = peekRect();
         if (!holes.empty())
             holes.erase(holes.begin()); // the Glance card itself
         placePane(peekPanel, peekController.Get(), {r.X, r.Y + 38.f, r.Width, r.Height - 38.f}, 9.f, false, holes,
-                  states[2], windowRound);
+                  peekState, windowRound);
     }
 }
 
@@ -632,9 +627,9 @@ static void nav(int k) {
     if (!web)
         return;
     if (k == 53)
-        web->GoBack();
+        goHistory(-1);
     else if (k == 54)
-        web->GoForward();
+        goHistory(1);
     else if (loading)
         web->Stop();
     else
@@ -741,9 +736,9 @@ static void openTabContextMenu(int tabIdx, float x, float y) {
     items.push_back({5, tabIdx, t.pinned ? L"Unpin tab" : L"Pin tab", L"", L"\uE718", false});
     items.push_back({ACT_TAB_DUP, tabIdx, L"Duplicate tab", L"", L"\uE8C8", false});
     items.push_back({ACT_TAB_COPY_URL, tabIdx, L"Copy URL", L"", L"\uE71B", false});
-    if (tabIdx == selected && (audioPlaying || audioMuted))
-        items.push_back({ACT_TAB_MUTE, tabIdx, audioMuted ? L"Unmute tab" : L"Mute tab", L"",
-                         audioMuted ? L"\uE767" : L"\uE74F", false});
+    if (const TabAudio audio = tabAudio(tabIdx))
+        items.push_back({ACT_TAB_MUTE, tabIdx, audio.muted ? L"Unmute tab" : L"Mute tab", L"",
+                         audio.muted ? L"\uE767" : L"\uE74F", false});
     bool nsOn = isNightShadeHost(t.host);
     items.push_back({ACT_SHIELD_NIGHT, tabIdx, nsOn ? L"Disable Night Shade" : L"Enable Night Shade", L"",
                      L"\uE708", false});
@@ -833,6 +828,7 @@ static void click(int a, int i) {
         break;
     case 61:
         releaseView();
+        closeAllKept();
         env.Reset();
         targetView();
         break;
@@ -893,7 +889,7 @@ static void click(int a, int i) {
         break;
     }
     case ACT_TAB_MUTE:
-        toggleAudioMute();
+        toggleAudioMute(i);
         break;
     case ACT_TAB_DUP:
         if (i >= 0 && i < int(tabs.size()))
@@ -1675,6 +1671,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         }
+        if (w == TIMER_KEEP) {
+            keepTick();
+            return 0;
+        }
+        if (w == TIMER_RESTORE) {
+            restoreTick();
+            return 0;
+        }
+        if (w == TIMER_SLEEP && pagesBusy()) { // music keeps playing while minimised; sleep when it ends
+            SetTimer(h, TIMER_SLEEP, 15000, nullptr);
+            return 0;
+        }
         KillTimer(h, w);
         if (w == TIMER_SAVE || w == TIMER_SLEEP)
             enqueue(Event(w));
@@ -1695,8 +1703,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_GL_LAN_IMPORT: {
         auto path = lan::getImportPath();
-        if (!path.empty())
+        if (!path.empty()) {
+            closeAllKept(); // the tabs it brings may reuse their numbers
+            memories.clear();
             enqueue(Event(42, 0, path));
+        }
         return 0;
     }
     case WM_CLOSE:
@@ -1827,6 +1838,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEWHEEL: {
         float wheelDelta = float(GET_WHEEL_DELTA_WPARAM(w));
         double tNow = nowSec();
+        if (covering && cardRect().Contains(mx / dpi, my / dpi))
+            endCover();
         if (mode == MODE_HISTORY) {
             historyScrollTarget = std::clamp(historyScrollTarget - wheelDelta * 0.55f, 0.f, historyLimit);
             historyScrollLastSec = tNow;
@@ -1881,6 +1894,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
+        if (covering && cardRect().Contains(x / dpi, y / dpi))
+            endCover();
         mx = x;
         my = y;
         kbFocus = {};
@@ -2058,12 +2073,9 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     applyGlass(win);
     if (!gpu.init(win, w, h, dpi))
         return false;
-    panel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, win,
-                            nullptr, instance, nullptr);
-    splitPanel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
-                                 win, nullptr, instance, nullptr);
-    peekPanel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0,
-                                win, nullptr, instance, nullptr);
+    panel = makePane();
+    splitPanel = makePane();
+    peekPanel = makePane();
     edit = makeField();
     fonts();
     restorePlacement();
@@ -2181,6 +2193,7 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
 }
 
 extern "C" void gl_present() {
+    pruneKept();
     SetWindowTextW(win, current() ? (tabs[selected].name + L" · GL-browser").c_str() : L"GL-browser");
     if (splitActive())
         targetSplitView();
@@ -2305,30 +2318,55 @@ static void pump() {
     DispatchMessageW(&msg);
 }
 
-static U captureScroll() {
-    if (!web || loading || failed)
+// Reads the live page: returns its scroll, and leaves the rest in leftState and leftHold.
+static U captureState(U patience = 180) {
+    leftState.clear();
+    leftHold = HOLD_NONE;
+    if (!web || loading || failed || restoring)
         return UINT64_MAX;
     struct Capture {
         bool ready = false;
         U y = UINT64_MAX;
+        int hold = HOLD_NONE;
+        wstring state;
     };
     auto result = std::make_shared<Capture>();
     auto hr = web->ExecuteScript(
-        L"Math.max(0,Math.round(window.scrollY))",
+        kStateScript,
         Callback<ICoreWebView2ExecuteScriptCompletedHandler>([result](HRESULT hr, LPCWSTR json) -> HRESULT {
-            if (SUCCEEDED(hr) && json && iswdigit(json[0]))
-                result->y = _wcstoui64(json, nullptr, 10);
+            if (SUCCEEDED(hr) && json && json[0] == L'[' && iswdigit(json[1])) { // [scroll,hold,{state}]
+                wchar_t *end = nullptr;
+                result->y = _wcstoui64(json + 1, &end, 10);
+                result->hold = *end == L',' ? int(wcstol(end + 1, &end, 10)) : HOLD_NONE;
+                if (*end == L',')
+                    result->state.assign(end + 1, wcslen(end + 1) - 1);
+            }
             result->ready = true;
             return S_OK;
         }).Get());
     if (FAILED(hr))
         return UINT64_MAX;
-    auto deadline = GetTickCount64() + 180;
-    SetTimer(win, TIMER_SCROLL_GUARD, 180, nullptr);
+    auto deadline = GetTickCount64() + patience;
+    SetTimer(win, TIMER_SCROLL_GUARD, UINT(patience), nullptr);
     while (!result->ready && GetTickCount64() < deadline)
         pump();
     KillTimer(win, TIMER_SCROLL_GUARD);
+    leftState = std::move(result->state);
+    leftHold = result->hold;
     return result->y;
+}
+
+// The whole window is going to sleep: keep a picture of the page to wake up to.
+static void shootLive() {
+    rememberPage();
+    auto done = std::make_shared<bool>(false);
+    if (!takeShot(web.Get(), controller.Get(), owner, [done] { *done = true; }))
+        return;
+    const auto deadline = GetTickCount64() + 400;
+    SetTimer(win, TIMER_SCROLL_GUARD, 400, nullptr);
+    while (!*done && GetTickCount64() < deadline)
+        pump();
+    KillTimer(win, TIMER_SCROLL_GUARD);
 }
 
 extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsigned char *title,
@@ -2341,7 +2379,14 @@ extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsig
         e.code == 15 || e.code == 17 || e.code == 34 ||
         (e.code == 40 && ((e.index % 256) == 9 || e.index == 'H' || (e.index >= 49 && e.index <= 57)))) {
         e.owner = owner;
-        e.y = captureScroll();
+        const bool sleeping = e.code == 34 || (e.code == 15 && !paused);
+        if (ComPtr<ICoreWebView2_3> v3; sleeping && web && SUCCEEDED(web.As(&v3))) {
+            v3->Resume(); // a suspended page cannot answer
+            controller->put_IsVisible(TRUE);
+        }
+        e.y = captureState(sleeping ? 800 : 180);
+        if (sleeping && web && !leftState.empty())
+            shootLive();
     }
     *index = e.index;
     *id = e.owner;
@@ -2365,6 +2410,7 @@ extern "C" void gl_finish() {
     KillTimer(win, TIMER_FIND_DEBOUNCE);
     animActive = false;
     owner = 0;
+    closeAllKept();
     lan::stop();
     downloads::releaseAll();
     releaseSplitView();

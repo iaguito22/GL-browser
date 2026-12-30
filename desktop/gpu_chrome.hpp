@@ -86,6 +86,7 @@ struct GpuChrome {
     ComPtr<ID2D1Bitmap1> grainBmp;
     ComPtr<ID2D1BitmapBrush> grainBrush;
     ComPtr<ID2D1Bitmap1> previewBmp[2];
+    ComPtr<ID2D1Bitmap1> coverBmp; // picture of the page being opened again
     ComPtr<ID2D1Bitmap1> shadowBmp;
     int shadowKeyW = -1, shadowKeyH = -1;
 
@@ -264,6 +265,7 @@ struct GpuChrome {
             d2dCtx->SetTarget(nullptr);
         shadowBmp.Reset();
         shadowKeyW = shadowKeyH = -1;
+        coverBmp.Reset();
         for (auto &b : previewBmp)
             b.Reset();
         gradients.clear();

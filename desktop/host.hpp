@@ -78,6 +78,8 @@ constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
 constexpr UINT_PTR TIMER_CARET = 39;
 constexpr UINT_PTR TIMER_REPAINT = 40;
 constexpr UINT_PTR TIMER_EDGE = 41;
+constexpr UINT_PTR TIMER_KEEP = 42;
+constexpr UINT_PTR TIMER_RESTORE = 43;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
 constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
@@ -323,7 +325,7 @@ static vector<FolderItem> folders;
 static vector<Hit> hits;
 static std::deque<Event> queue;
 static wstring folder, address, errorText;
-static U owner = 0, epoch = 0, restoreY = 0, blockedCount = 0;
+static U owner = 0, epoch = 0, blockedCount = 0;
 static bool flagSplit = false;
 static SettingsState settingsState;
 static U splitTabId = 0, splitEpoch = 0, splitScrollY = 0;
@@ -400,6 +402,8 @@ static RawImage previewData[2]; // blurred stand-ins for the primary and split p
 static bool previewDirty = false;
 static RawImage wallData;
 static bool wallDirty = false;
+static bool covering = false; // a tab that is opening again shows its picture
+static RawImage coverData;
 static bool creating = false, creatingSplit = false, creatingPeek = false;
 static bool initializing = false, reveal = true;
 static int pendingCaptures = 0;
@@ -452,6 +456,13 @@ struct Glide {
     float pos, target;
     bool used;
 };
+// Position, rounding and holes of one page window. WebView2 relayouts are expensive, so only changes are applied.
+struct PaneState {
+    RECT at{};
+    vector<int> shape;
+};
+static PaneState panelState; // of `panel`, which changes with the tab
+
 static vector<Glide> glides;
 static float glide(Ease kind, U id, float target, float from) {
     if (!effectiveAnim())
@@ -940,6 +951,8 @@ static void tickAnim();
 static void resetModalShadow();
 static void releaseDrawCache();
 static void syncMemoryTarget();
+static void toggleAudioMute(int tab);
+static void goHistory(int dir);
 static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void openSpaceContextMenu(int spaceIdx, float x, float y);
 static void closeContextMenu();

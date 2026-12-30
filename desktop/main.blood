@@ -159,6 +159,9 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
                 page_changed(mut s, owner, Page { url: move url, title: move name })
                 publish(s, paused, code)
                 Desktop.control(31)
+            } else if page_changed_behind(mut s, owner, Page { url: unpack(data), title: unpack(title) }) {
+                publish(s, paused, 0)
+                Desktop.control(31)
             }
             continue
         }

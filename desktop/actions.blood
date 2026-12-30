@@ -142,6 +142,19 @@ pub fn snapshot(mut s: Session, owner: u64, y: u64) {
     }
 }
 
+// A page playing behind the current one moves on by itself. Returns whether its row is on screen.
+pub fn page_changed_behind(mut s: Session, owner: u64, move page: Page) -> bool {
+    if owner == 0 || active(s) == owner || !web(page.url) { return false }
+    for w in 0..s.spaces.len() {
+        if tab_index_by_id(s.spaces[w], owner) is .Some(i) {
+            if s.spaces[w].tabs[i].page.url == page.url && s.spaces[w].tabs[i].page.title == page.title { return false }
+            s.spaces[w].tabs[i].page = move page
+            return w == s.current
+        }
+    }
+    false
+}
+
 pub fn page_changed(mut s: Session, owner: u64, move page: Page) {
     if owner == 0 || active(s) != owner || !web(page.url) { return }
     let w = s.current

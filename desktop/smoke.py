@@ -76,7 +76,11 @@ def child(name):
 
 
 def visible(name):
-    return bool(u.IsWindowVisible(child(name)))
+    h = None  # tabs that are asleep keep a hidden pane of their own
+    while h := u.FindWindowExW(hwnd, h, name, None):
+        if u.IsWindowVisible(h):
+            return True
+    return False
 
 
 def click(x, y, msg=513):
@@ -173,9 +177,9 @@ if __name__ == "__main__":
             assert session()["spaces"][0]["tabs"][0]["scroll"] == 875
             observed.clear()
             keyboard(9)
-            assert observed.wait(5), "the restored document did not scroll"
             wait(lambda: title().startswith("first 875") and visible("Static"))
             time.sleep(.6)
+            assert not observed.is_set(), "the tab just left was loaded again"
             keyboard(72)
             wait(lambda: not visible("Static"))
             wait(lambda: not psutil.Process(proc.pid).children(recursive=True))

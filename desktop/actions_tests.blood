@@ -368,3 +368,17 @@ test "arbitrary actions and invalid indices remain consistent" (seed: u64, mut t
         assert valid(s)
     }
 }
+
+test "a page playing behind the current one updates its own row" {
+    let s = fresh()
+    apply(mut s, 10, 0, "one.org")
+    let behind = active(s)
+    apply(mut s, 10, 0, "two.org")
+    assert page_changed_behind(mut s, behind, Page { url: "https://one.org/next", title: "Next song" })
+    assert !page_changed_behind(mut s, behind, Page { url: "https://one.org/next", title: "Next song" })
+    assert s.spaces[0].tabs[0].page.title == "Next song" && s.spaces[0].tabs[1].page.url == "https://two.org"
+    apply(mut s, 3, 1, "")
+    assert !page_changed_behind(mut s, behind, Page { url: "https://one.org/last", title: "Last" })
+    assert s.spaces[0].tabs[0].page.title == "Last"
+    assert !page_changed_behind(mut s, 999, Page { url: "https://x.org", title: "x" })
+}

@@ -1,6 +1,7 @@
 #pragma once
 #include "drawing.hpp"
 #include "downloads.hpp"
+#include "keep.hpp"
 #include <WebView2EnvironmentOptions.h>
 
 static wstring fieldText(HWND field) {
@@ -19,6 +20,9 @@ static bool nightShadeScriptLoaded = false;
 static bool adoptNextRender = false;
 static wstring adoptHost;
 static UINT64 lastZoomHostHash = 0;
+
+static void metadata(ICoreWebView2 *v, U tab);
+static void syncMemoryTarget();
 
 extern "C" void gl_block_rule(Bytes dom, size_t n) {
     patterns.push_back(L"*://*" + wide(dom, n) + L"/*");
@@ -129,39 +133,51 @@ static void stepZoom(int delta) {
     enqueue(Event(46, U(pct == 100 ? 0 : pct), tabs[selected].host));
 }
 
-static void toggleAudioMute() {
-    if (!web)
-        return;
+static void toggleAudioMute(int tab) {
+    auto *k = tab != selected && tab >= 0 && tab < int(tabs.size()) ? keptTab(tabs[tab].id) : nullptr;
     ComPtr<ICoreWebView2_8> v8;
-    if (SUCCEEDED(web.As(&v8)) && v8) {
-        audioMuted = !audioMuted;
-        v8->put_IsMuted(audioMuted ? TRUE : FALSE);
-        redraw();
+    if (tab != selected && !k)
+        return;
+    if (auto &v = k ? k->web : web; !v || FAILED(v.As(&v8)))
+        return;
+    bool &muted = k ? k->muted : audioMuted;
+    muted = !muted;
+    v8->put_IsMuted(muted);
+    if (k && !muted) { // it may have fallen asleep while nobody could hear it
+        ComPtr<ICoreWebView2_3> v3;
+        if (k->suspended && SUCCEEDED(k->web.As(&v3)))
+            v3->Resume();
+        k->suspended = false;
+        k->quiet = GetTickCount64();
     }
+    redraw();
+}
+
+static void audioChanged(ICoreWebView2 *v, U view) {
+    ComPtr<ICoreWebView2_8> v8;
+    auto *k = keptBy(view);
+    if ((view != epoch && !k) || FAILED(v->QueryInterface(IID_PPV_ARGS(&v8))))
+        return;
+    BOOL playing = FALSE, muted = FALSE;
+    v8->get_IsDocumentPlayingAudio(&playing);
+    v8->get_IsMuted(&muted);
+    (k ? k->playing : audioPlaying) = playing != FALSE;
+    (k ? k->muted : audioMuted) = muted != FALSE;
+    if (!k && minimized)
+        syncMemoryTarget();
+    redraw();
 }
 
 static void attachAudio(ICoreWebView2 *v, U id) {
     ComPtr<ICoreWebView2_8> v8;
     if (!v || FAILED(v->QueryInterface(IID_PPV_ARGS(&v8))) || !v8)
         return;
-    BOOL playing = FALSE, muted = FALSE;
-    v8->get_IsDocumentPlayingAudio(&playing);
-    v8->get_IsMuted(&muted);
-    audioPlaying = playing != FALSE;
-    audioMuted = muted != FALSE;
+    audioChanged(v, id);
     EventRegistrationToken t1{}, t2{};
     v8->add_IsDocumentPlayingAudioChanged(
         Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
             [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
-                if (id != epoch)
-                    return S_OK;
-                ComPtr<ICoreWebView2_8> s8;
-                if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s8)))) {
-                    BOOL p = FALSE;
-                    s8->get_IsDocumentPlayingAudio(&p);
-                    audioPlaying = p != FALSE;
-                    redraw();
-                }
+                audioChanged(sender, id);
                 return S_OK;
             })
             .Get(),
@@ -169,36 +185,30 @@ static void attachAudio(ICoreWebView2 *v, U id) {
     v8->add_IsMutedChanged(
         Callback<ICoreWebView2IsMutedChangedEventHandler>(
             [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
-                if (id != epoch)
-                    return S_OK;
-                ComPtr<ICoreWebView2_8> s8;
-                if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s8)))) {
-                    BOOL m = FALSE;
-                    s8->get_IsMuted(&m);
-                    audioMuted = m != FALSE;
-                    redraw();
-                }
+                audioChanged(sender, id);
                 return S_OK;
             })
             .Get(),
         &t2);
 }
 
-static void metadata() {
-    if (!web || !owner)
+static void metadata(ICoreWebView2 *v, U tab) {
+    if (!v || !tab)
         return;
     LPWSTR src = nullptr, title = nullptr;
-    web->get_Source(&src);
-    web->get_DocumentTitle(&title);
+    v->get_Source(&src);
+    v->get_DocumentTitle(&title);
     Event e(30, 0, src ? src : L"");
-    e.owner = owner;
-    e.title = title && *title ? title : clean(e.text);
+    e.owner = tab;
+    // A page opening again has no title yet, but its tab already does.
+    const bool named = tab == owner && current() && tabs[selected].url == e.text;
+    e.title = title && *title ? title : named ? tabs[selected].name : clean(e.text);
     CoTaskMemFree(src);
     CoTaskMemFree(title);
     if (allowed(e.text) && e.text.size() < 32768 && (e.text.size() < 10922 || utf8(e.text).size() < 32768)) {
         if (e.title.size() > 480)
             e.title.resize(480);
-        if (!queue.empty() && queue.back().code == 30 && queue.back().owner == owner)
+        if (!queue.empty() && queue.back().code == 30 && queue.back().owner == tab)
             queue.back() = std::move(e);
         else
             enqueue(std::move(e));
@@ -243,7 +253,7 @@ static void applyLeanSettings(ICoreWebView2 *v) {
 static void syncMemoryTarget() {
     if (!web)
         return;
-    bool wantLow = minimized || paused || !owner;
+    bool wantLow = (minimized && (!audioPlaying || audioMuted)) || paused || !owner;
     ComPtr<ICoreWebView2_3> v3;
     if (SUCCEEDED(web.As(&v3))) {
         BOOL suspended = FALSE;
@@ -427,6 +437,36 @@ static void attachAccelerators(ICoreWebView2Controller *c, const U *epochPtr) {
                     &t);
 }
 
+static void syncHistory() {
+    BOOL b = FALSE, f = FALSE;
+    web->get_CanGoBack(&b);
+    web->get_CanGoForward(&f);
+    if (b) // a new page follows the restored one, so nothing is ahead any more
+        pastForward.clear();
+    canBack = b || !pastBack.empty();
+    canForward = f || !pastForward.empty();
+}
+
+// dir: -1 back, 1 forward.
+static void goHistory(int dir) {
+    if (!web)
+        return;
+    BOOL real = FALSE;
+    if (dir < 0)
+        web->get_CanGoBack(&real);
+    auto &from = dir < 0 ? pastBack : pastForward;
+    auto &to = dir < 0 ? pastForward : pastBack;
+    if (real || from.empty()) {
+        dir < 0 ? web->GoBack() : web->GoForward();
+        return;
+    }
+    // Both lists run in reading order, so the nearest page is last in one and first in the other.
+    wstring url = dir < 0 ? from.back() : from.front(), here = sourceOf(web.Get());
+    from.erase(dir < 0 ? from.end() - 1 : from.begin());
+    to.insert(dir < 0 ? to.begin() : to.end(), here);
+    web->ExecuteScript((L"location.replace('" + jsEscape(url) + L"')").c_str(), nullptr);
+}
+
 static void attachPrimaryHandlers(bool runConfig) {
     EventRegistrationToken t;
     const auto id = epoch;
@@ -440,9 +480,14 @@ static void attachPrimaryHandlers(bool runConfig) {
         Callback<ICoreWebView2NavigationStartingEventHandler>([id](auto *, auto *a) -> HRESULT {
             LPWSTR uri = nullptr;
             a->get_Uri(&uri);
-            if (id != epoch || !uri || !allowed(uri))
+            auto *k = keptBy(id);
+            if ((id != epoch && !k) || !uri || !allowed(uri))
                 a->put_Cancel(TRUE);
+            else if (k)
+                k->loading = true;
             else {
+                if (restoreReady) // the page is already going somewhere else
+                    stopRestore();
                 loading = true;
                 failed = false;
                 UINT64 h = fnv1a64(utf8(clean(uri)));
@@ -458,29 +503,39 @@ static void attachPrimaryHandlers(bool runConfig) {
             return S_OK;
         }).Get(),
         &t);
+    web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>([id](auto *, auto *) -> HRESULT {
+                                if (id == epoch && restoring && !restoreReady) {
+                                    restoreReady = true;
+                                    restoreSince = GetTickCount64();
+                                }
+                                return S_OK;
+                            }).Get(),
+                            &t);
     web->add_HistoryChanged(
         Callback<ICoreWebView2HistoryChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
+            if (auto *k = keptBy(id))
+                metadata(v, k->tab);
             if (id != epoch)
                 return S_OK;
-            BOOL b = FALSE, f = FALSE;
-            v->get_CanGoBack(&b);
-            v->get_CanGoForward(&f);
-            canBack = b;
-            canForward = f;
-            metadata();
+            syncHistory();
+            metadata(v, owner);
             redraw();
             return S_OK;
         }).Get(),
         &t);
     web->add_DocumentTitleChanged(
-        Callback<ICoreWebView2DocumentTitleChangedEventHandler>([id](auto *, auto *) -> HRESULT {
-            if (id == epoch)
-                metadata();
+        Callback<ICoreWebView2DocumentTitleChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
+            if (auto *k = keptBy(id))
+                metadata(v, k->tab);
+            else if (id == epoch)
+                metadata(v, owner);
             return S_OK;
         }).Get(),
         &t);
     web->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>([id](auto *v, auto *a) -> HRESULT {
+            if (auto *k = keptBy(id))
+                k->loading = false;
             if (id != epoch)
                 return S_OK;
             loading = false;
@@ -497,15 +552,10 @@ static void attachPrimaryHandlers(bool runConfig) {
                         controller->put_ZoomFactor(double(zp) / 100.0);
                     CoTaskMemFree(src);
                 }
-                if (restoreY) {
-                    auto script =
-                        L"(()=>{let y=" + std::to_wstring(std::min<U>(restoreY, 100000000)) +
-                        L",n=0;function restore(){scrollTo(0,y);if(scrollY+1<y&&++n<10)setTimeout(restore,120)}restore()})()";
-                    v->ExecuteScript(script.c_str(), nullptr);
-                }
+            } else if (restoring) {
+                stopRestore();
             }
-            restoreY = 0;
-            metadata();
+            metadata(v, owner);
             if (findOpen)
                 runFind(true, true);
             redraw();
@@ -533,8 +583,12 @@ static void attachPrimaryHandlers(bool runConfig) {
         Callback<ICoreWebView2ProcessFailedEventHandler>([id](auto *, auto *a) -> HRESULT {
             COREWEBVIEW2_PROCESS_FAILED_KIND k;
             a->get_ProcessFailedKind(&k);
-            if (id == epoch && (k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
-                                k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED))
+            if (k != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED &&
+                k != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED)
+                return S_OK;
+            if (auto *asleep = keptBy(id))
+                asleep->dead = true;
+            else if (id == epoch)
                 report(L"Web process stopped");
             return S_OK;
         }).Get(),
@@ -548,6 +602,9 @@ static void releaseSplitView() {
 static void targetSplitView() {
     if (!splitActive() || !env || !splitPanel || creatingSplit || splitController)
         return;
+    for (size_t i = kept.size(); i-- > 0;)
+        if (kept[i].tab == splitTabId)
+            closeKept(i);
     creatingSplit = true;
     U curSplitId = splitTabId, y = splitScrollY;
     wstring target = splitUrl;
@@ -601,18 +658,7 @@ static void expandPeekToTab() {
         creatingPeek = false;
         peekOpen = false;
         peekCanBack = peekCanFwd = false;
-        if (controller)
-            controller->Close();
-        controller = std::move(peekController);
-        web = std::move(peekWeb);
-        if (peekPanel)
-            ShowWindow(peekPanel, SW_HIDE);
-        controller->put_ParentWindow(panel);
-        ComPtr<ICoreWebView2Controller2> c2;
-        if (SUCCEEDED(controller.As(&c2)))
-            c2->put_DefaultBackgroundColor({255, 28, 28, 36});
-        attachFavicon(web.Get());
-        adoptNextRender = true;
+        adoptNextRender = true; // gl_render() takes it once the page behind has been put away
         adoptHost = clean(u);
         peekUrl.clear();
         peekTitle.clear();
@@ -769,7 +815,7 @@ static void updateView() {
     if (pendingCaptures && mode && !IsIconic(win))
         return;
     bool hideForOverlay = mode || modalClosing || settingsTabActive() || failed || !owner || paused || IsIconic(win);
-    bool show = controller && !hideForOverlay;
+    bool show = controller && !hideForOverlay && !covering;
     if (show) {
         wallData.reset();
         gpu.releaseWall();
@@ -786,6 +832,8 @@ static void updateView() {
         }
     };
     syncPane(controller.Get(), panel, show);
+    if (covering && controller && !hideForOverlay)
+        controller->put_IsVisible(TRUE); // painting behind its picture
     syncPane(splitController.Get(), splitPanel, splitController && splitActive() && !hideForOverlay);
     syncPane(peekController.Get(), peekPanel, peekController && peekOpen && !mode && !modalClosing && !IsIconic(win));
 }
@@ -798,7 +846,10 @@ static void dropPreviews() {
 }
 
 static void releaseView() {
-    ++epoch;
+    epoch = ++lastEpoch;
+    stopRestore();
+    pastBack.clear();
+    pastForward.clear();
     pendingCaptures = 0;
     ++blurToken;
     finder.Reset();
@@ -813,6 +864,78 @@ static void releaseView() {
     dropPreviews();
     if (panel)
         ShowWindow(panel, SW_HIDE);
+}
+
+// Puts the live page to sleep, or closes it when nobody can come back to it.
+static void leaveView() {
+    const bool listed = ownerSpace != space || std::any_of(tabs.begin(), tabs.end(), [](const Page &t) { return t.id == owner; });
+    if (!web || !controller || failed || !listed) {
+        if (!listed)
+            forgetTab(owner);
+        releaseView();
+        return;
+    }
+    stopFind();
+    const bool described = !leftState.empty();
+    rememberPage();
+    KeptView k;
+    k.controller = std::move(controller);
+    k.web = std::move(web);
+    k.pane = panel;
+    k.view = epoch;
+    k.tab = owner;
+    k.space = ownerSpace;
+    k.hold = described ? leftHold : HOLD_NONE;
+    k.quiet = GetTickCount64();
+    k.loading = loading;
+    k.playing = audioPlaying;
+    k.muted = audioMuted;
+    k.back = pastBack;
+    k.forward = pastForward;
+    releaseView(); // the page is no longer in reach, so this only clears what the window knew about it
+    panel = sparePane ? std::exchange(sparePane, nullptr) : makePane();
+    panelState = {};
+    kept.push_back(std::move(k));
+    if (described && !loading)
+        shootKept(kept.back());
+    else
+        kept.back().controller->put_IsVisible(FALSE);
+    SetTimer(win, TIMER_KEEP, 1500, nullptr);
+}
+
+// Brings back a tab that was asleep, exactly as it was left.
+static bool wakeView(U tab) {
+    auto *found = keptTab(tab);
+    if (!found || found->dead)
+        return false;
+    auto k = std::move(*found);
+    kept.erase(kept.begin() + (found - kept.data()));
+    freePane(std::exchange(panel, k.pane));
+    panelState = {};
+    controller = std::move(k.controller);
+    web = std::move(k.web);
+    epoch = k.view;
+    owner = tab;
+    ownerSpace = space;
+    loading = k.loading;
+    failed = false;
+    audioPlaying = k.playing;
+    audioMuted = k.muted;
+    pastBack = std::move(k.back);
+    pastForward = std::move(k.forward);
+    syncMemoryTarget();
+    syncHistory();
+    applyZoomForActive(-1);
+    applyNightShade(web.Get(), sourceOf(web.Get()));
+    layoutPanelOnly();
+    updateView();
+    controller->NotifyParentWindowPositionChanged();
+    metadata(web.Get(), owner);
+    if (findOpen)
+        runFind(true, true);
+    restoreFocus();
+    redraw();
+    return true;
 }
 
 static void targetView() {
@@ -865,9 +988,10 @@ static void targetView() {
                            report(L"Unable to create WebView2");
                            return S_OK;
                        }
-                       if (!owner) {
+                       if (!owner || controller || settingsTabActive()) { // the user has moved on
                            c->Close();
-                           env.Reset();
+                           if (!owner)
+                               env.Reset();
                            return S_OK;
                        }
                        controller = c;
@@ -904,51 +1028,66 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     };
     if (isSettingsUrl(address)) {
         adoptNextRender = false;
-        releaseView();
+        leaveView();
         owner = id;
+        ownerSpace = space;
         loading = false;
         failed = false;
         updateView();
         redraw();
         return;
     }
-    if (adoptNextRender && controller && web && clean(address) == adoptHost) {
+    if (adoptNextRender && peekController && peekWeb && clean(address) == adoptHost) {
         adoptNextRender = false;
         adoptHost.clear();
+        leaveView();
+        controller = std::move(peekController);
+        web = std::move(peekWeb);
+        ShowWindow(peekPanel, SW_HIDE);
+        controller->put_ParentWindow(panel);
+        ComPtr<ICoreWebView2Controller2> c2;
+        if (SUCCEEDED(controller.As(&c2)))
+            c2->put_DefaultBackgroundColor({255, 28, 28, 36});
+        attachFavicon(web.Get());
         owner = id;
-        ++epoch;
-        restoreY = 0;
-        loading = false;
-        failed = false;
+        ownerSpace = space;
         attachPrimaryHandlers(false);
-        BOOL b = FALSE, f = FALSE;
-        web->get_CanGoBack(&b);
-        web->get_CanGoForward(&f);
-        canBack = b != FALSE;
-        canForward = f != FALSE;
+        syncHistory();
         layoutPanelOnly();
         updateView();
         syncSplit();
-        metadata();
+        metadata(web.Get(), owner);
         restoreFocus();
         redraw();
         return;
     }
     adoptNextRender = false;
     if (owner == id && web && !failed) {
-        restoreY = 0;
+        stopRestore();
         web->Navigate(address.c_str());
         syncSplit();
         return;
     }
-    releaseView();
+    if (id && id != owner) {
+        leaveView();
+    } else {
+        if (!failed)
+            rememberPage();
+        releaseView();
+    }
+    if (id && wakeView(id)) {
+        syncSplit();
+        return;
+    }
     owner = id;
-    restoreY = y;
+    ownerSpace = space;
     if (owner) {
         loading = true;
+        beginRestore(id, address, y);
         targetView();
         syncSplit();
     } else if (!creating) {
+        closeAllKept();
         releaseSplitView();
         closePeek();
         env.Reset();
