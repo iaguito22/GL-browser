@@ -330,6 +330,9 @@ test "delete space action 50 handles active, non-active, split, and last space s
     assert s.current == 1
     assert s.spaces[1].name == "Studio"
     assert s.split_tab == 0
+    // Its tabs can still be reopened, last one first.
+    assert s.closed.len() == 2
+    assert s.closed[1].url.contains("d.example")
     assert valid(s)
 
     // Delete remaining space 0 (while current=1): shifts current -> 0.

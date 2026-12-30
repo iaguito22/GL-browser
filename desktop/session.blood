@@ -166,6 +166,8 @@ pub fn add_space(mut s: Session) {
 pub fn delete_space(mut s: Session, index: u64) -> bool {
     let n = s.spaces.len()
     if n <= 1 || index >= n { return false }
+    let tabs = s.spaces[index].tabs.clone()
+    for tab in tabs { push_closed(mut s, tab.page) } // Ctrl+Shift+T can bring them back
     let _ = s.spaces.try_remove(index)
     if s.current == index {
         s.split_tab = 0

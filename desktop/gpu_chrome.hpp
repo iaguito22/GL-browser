@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
+#include <array>
 #include <d2d1_1.h>
 #include <d2d1effects.h>
 #include <dwrite.h>
@@ -46,7 +47,15 @@ struct FormatCacheEntry {
     ComPtr<IDWriteTextFormat> fmt;
 };
 
+struct GradientEntry {
+    std::array<DWORD, 4> key{};
+    ComPtr<ID2D1LinearGradientBrush> brush;
+};
+
 struct GpuChrome {
+    static constexpr UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    HANDLE frameReady = nullptr; // signalled once per displayed frame; paces animations to the monitor
+    bool frameCredit = false;    // a signal was consumed but nothing has been presented since
     HWND hwnd = nullptr;
     int curW = 0, curH = 0;
     float curDpi = 1.f;
@@ -75,7 +84,7 @@ struct GpuChrome {
     ComPtr<ID2D1BitmapBrush> bgMeshBrush;
     ComPtr<ID2D1Bitmap1> grainBmp;
     ComPtr<ID2D1BitmapBrush> grainBrush;
-    ComPtr<ID2D1Bitmap1> previewBmp;
+    ComPtr<ID2D1Bitmap1> previewBmp[2];
     ComPtr<ID2D1Bitmap1> shadowBmp;
     int shadowKeyW = -1, shadowKeyH = -1;
 
@@ -88,6 +97,8 @@ struct GpuChrome {
 
     ComPtr<IDWriteFactory> dwrite;
     std::vector<FormatCacheEntry> formats;
+    std::vector<GradientEntry> gradients;
+    std::array<ComPtr<ID2D1PathGeometry>, 8> shapes; // device-independent icon outlines
 
     ComPtr<IDCompositionDevice> dcomp;
     ComPtr<IDCompositionTarget> dcompTarget;
@@ -250,7 +261,9 @@ struct GpuChrome {
             d2dCtx->SetTarget(nullptr);
         shadowBmp.Reset();
         shadowKeyW = shadowKeyH = -1;
-        previewBmp.Reset();
+        for (auto &b : previewBmp)
+            b.Reset();
+        gradients.clear();
         grainBrush.Reset();
         grainBmp.Reset();
         bgMeshBrush.Reset();
@@ -266,6 +279,9 @@ struct GpuChrome {
         dcompVisual.Reset();
         dcompTarget.Reset();
         dcomp.Reset();
+        if (frameReady)
+            CloseHandle(frameReady);
+        frameReady = nullptr;
         swapChain.Reset();
         dxgiFactory.Reset();
         d3dCtx.Reset();
@@ -276,6 +292,8 @@ struct GpuChrome {
     void shutdown() {
         releaseDeviceObjects();
         formats.clear();
+        for (auto &g : shapes)
+            g.Reset();
         dwrite.Reset();
         d2dFactory.Reset();
         wic.Reset();
@@ -341,8 +359,13 @@ struct GpuChrome {
         scd.Scaling = DXGI_SCALING_STRETCH;
         scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        scd.Flags = kSwapFlags;
         if (FAILED(dxgiFactory->CreateSwapChainForComposition(d3dDevice.Get(), &scd, nullptr, &swapChain)))
             return false;
+
+        ComPtr<IDXGISwapChain2> sc2;
+        if (SUCCEEDED(swapChain.As(&sc2)) && SUCCEEDED(sc2->SetMaximumFrameLatency(1)))
+            frameReady = sc2->GetFrameLatencyWaitableObject();
 
         // DirectComposition target with topmost=FALSE so child WebView2 HWNDs render ABOVE chrome!
         if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&dcomp))))
@@ -400,7 +423,7 @@ struct GpuChrome {
         releaseBlurResources();
         d2dCtx->SetTarget(nullptr);
         targetBmp.Reset();
-        HRESULT hr = swapChain->ResizeBuffers(0, UINT(physW), UINT(physH), DXGI_FORMAT_UNKNOWN, 0);
+        HRESULT hr = swapChain->ResizeBuffers(0, UINT(physW), UINT(physH), DXGI_FORMAT_UNKNOWN, kSwapFlags);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             deviceLost = true;
             return false;
@@ -487,8 +510,41 @@ struct GpuChrome {
     }
 
     void releasePreview() {
-        previewBmp.Reset();
+        for (auto &b : previewBmp)
+            b.Reset();
         cardBrush.Reset();
+    }
+
+    // Vertical gradient brushes are keyed by colour and re-aimed per use, so idle frames allocate nothing.
+    ID2D1LinearGradientBrush *verticalGradient(DWORD top, DWORD mid, DWORD bot, float midPos) {
+        std::array<DWORD, 4> key{top, mid, bot, DWORD(midPos * 1000.f)};
+        for (auto &g : gradients)
+            if (g.key == key)
+                return g.brush.Get();
+        D2D1_GRADIENT_STOP gs[3] = {{0.f, colorFromARGB(top)}, {midPos, colorFromARGB(mid)}, {1.f, colorFromARGB(bot)}};
+        if (!mid)
+            gs[1] = gs[2];
+        ComPtr<ID2D1GradientStopCollection> stops;
+        GradientEntry e{key, nullptr};
+        if (FAILED(d2dCtx->CreateGradientStopCollection(gs, mid ? 3 : 2, &stops)) ||
+            FAILED(d2dCtx->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, 0}, {0, 1}), stops.Get(),
+                                                     &e.brush)))
+            return nullptr;
+        if (gradients.size() >= 8)
+            gradients.erase(gradients.begin());
+        gradients.push_back(std::move(e));
+        return gradients.back().brush.Get();
+    }
+
+    // Builds an icon outline once; `draw` receives the open sink.
+    template <typename F> ID2D1PathGeometry *shape(size_t id, F draw) {
+        auto &slot = shapes[id];
+        ComPtr<ID2D1GeometrySink> sink;
+        if (!slot && SUCCEEDED(d2dFactory->CreatePathGeometry(&slot)) && SUCCEEDED(slot->Open(&sink))) {
+            draw(sink.Get());
+            sink->Close();
+        }
+        return slot.Get();
     }
 
     ID2D1Bitmap1 *uploadBitmap(ID2D1Bitmap1 *existing, int w, int h, const uint32_t *pixels,
@@ -619,19 +675,20 @@ struct GpuChrome {
         return true;
     }
 
-    bool endFrameAndPresent(bool vsync = false) {
+    bool endFrameAndPresent() {
         HRESULT hr = d2dCtx->EndDraw();
         if (hr == D2DERR_RECREATE_TARGET) {
             deviceLost = true;
             return false;
         }
-        hr = swapChain->Present(vsync ? 1 : 0, 0);
+        // A paced frame waits for the next refresh. Present(0) would hand the slot back at once and
+        // animations would run at several hundred frames per second.
+        hr = swapChain->Present(frameCredit ? 1 : 0, 0);
+        frameCredit = false;
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             deviceLost = true;
             return false;
         }
-        if (dcomp)
-            dcomp->Commit();
         return true;
     }
 };

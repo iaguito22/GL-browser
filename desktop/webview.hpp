@@ -3,6 +3,14 @@
 #include "downloads.hpp"
 #include <WebView2EnvironmentOptions.h>
 
+static wstring fieldText(HWND field) {
+    int len = field ? GetWindowTextLengthW(field) : 0;
+    wstring text(size_t(std::max(0, len)), L'\0');
+    if (len > 0)
+        GetWindowTextW(field, text.data(), len + 1);
+    return text;
+}
+
 static vector<wstring> patterns;
 static wstring cachedCosmeticScript;
 static bool cosmeticScriptLoaded = false;
@@ -53,7 +61,7 @@ static const wstring &getCosmeticScript() {
 }
 
 static void injectCosmeticFromSource(ICoreWebView2 *v) {
-    if (!v || !blocking || settingsState.adblockLevel < 1 || !settingsState.cosmeticFilter || !cosmeticMeta)
+    if (!v || !blocking || settingsState.adblockLevel < 1 || !settingsState.cosmeticFilter)
         return;
     const auto &script = getCosmeticScript();
     if (script.empty())
@@ -111,6 +119,14 @@ static void applyZoomForActive(int pct) {
     if (controller)
         controller->put_ZoomFactor(double(currentZoomPct) / 100.0);
     redraw();
+}
+
+static void stepZoom(int delta) {
+    if (!current())
+        return;
+    int pct = delta ? std::clamp(currentZoomPct + delta, 50, 200) : 100;
+    applyZoomForActive(pct);
+    enqueue(Event(46, U(pct == 100 ? 0 : pct), tabs[selected].host));
 }
 
 static void toggleAudioMute() {
@@ -384,6 +400,33 @@ static void resetController(U &ep, bool &creatingFlag, ComPtr<ICoreWebView2Contr
         ShowWindow(h, SW_HIDE);
 }
 
+// GL shortcuts work the same whichever page has the keyboard.
+static void attachAccelerators(ICoreWebView2Controller *c, const U *epochPtr) {
+    EventRegistrationToken t;
+    c->add_AcceleratorKeyPressed(
+        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([epochPtr, id = *epochPtr](auto *, auto *a) -> HRESULT {
+            COREWEBVIEW2_KEY_EVENT_KIND kind;
+            UINT k;
+            a->get_KeyEventKind(&kind);
+            a->get_VirtualKey(&k);
+            bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+            if (id == *epochPtr && down && (k == VK_ESCAPE ? closeTopOverlay() : runAccelerator(k)))
+                a->put_Handled(TRUE);
+            return S_OK;
+        }).Get(),
+        &t);
+    // Clicking the page dismisses whatever popover is open above it.
+    c->add_GotFocus(Callback<ICoreWebView2FocusChangedEventHandler>([](auto *, auto *) -> HRESULT {
+                        if (popoverOpen()) {
+                            shieldOpen = downloadsOpen = false;
+                            closeContextMenu();
+                            redraw();
+                        }
+                        return S_OK;
+                    }).Get(),
+                    &t);
+}
+
 static void attachPrimaryHandlers(bool runConfig) {
     EventRegistrationToken t;
     const auto id = epoch;
@@ -392,44 +435,7 @@ static void attachPrimaryHandlers(bool runConfig) {
     attachAudio(web.Get(), id);
     syncMemoryTarget();
     applyZoomForActive(-1);
-    controller->add_AcceleratorKeyPressed(
-        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([id](auto *, auto *a) -> HRESULT {
-            COREWEBVIEW2_KEY_EVENT_KIND kind;
-            UINT k;
-            a->get_KeyEventKind(&kind);
-            a->get_VirtualKey(&k);
-            if (id != epoch)
-                return S_OK;
-            bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
-            if (k == VK_ESCAPE && (shieldOpen || downloadsOpen || contextOpen || peekOpen || findOpen || historyOpen)) {
-                a->put_Handled(TRUE);
-                if (down)
-                    closeTopOverlay();
-            } else if (accelerator(k)) {
-                a->put_Handled(TRUE);
-                if (down) {
-                    if (k == 'F')
-                        openFind();
-                    else if (k == 'Y')
-                        openHistory();
-                    else if (k == VK_OEM_COMMA)
-                        palette(91);
-                    else if (k == 'P' && GetKeyState(VK_SHIFT) < 0)
-                        palette(90);
-                    else if (k == VK_OEM_PLUS || k == VK_OEM_MINUS || k == '0') {
-                        int nextPct = k == '0'           ? 100
-                                      : k == VK_OEM_PLUS ? std::min(200, currentZoomPct + 10)
-                                                         : std::max(50, currentZoomPct - 10);
-                        applyZoomForActive(nextPct);
-                        if (current())
-                            enqueue(Event(46, U(nextPct == 100 ? 0 : nextPct), tabs[selected].host));
-                    } else
-                        keyEvent(k);
-                }
-            }
-            return S_OK;
-        }).Get(),
-        &t);
+    attachAccelerators(controller.Get(), &epoch);
     web->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>([id](auto *, auto *a) -> HRESULT {
             LPWSTR uri = nullptr;
@@ -500,6 +506,8 @@ static void attachPrimaryHandlers(bool runConfig) {
             }
             restoreY = 0;
             metadata();
+            if (findOpen)
+                runFind(true, true);
             redraw();
             return S_OK;
         }).Get(),
@@ -533,8 +541,6 @@ static void attachPrimaryHandlers(bool runConfig) {
         &t);
 }
 
-static void attach() { attachPrimaryHandlers(true); }
-
 static void releaseSplitView() {
     resetController(splitEpoch, creatingSplit, splitController, splitWeb, splitPanel);
 }
@@ -560,23 +566,7 @@ static void targetSplitView() {
                             configureWebView(splitWeb.Get(), splitController.Get(), false, true, {255, 28, 28, 36});
                             U id = ++splitEpoch;
                             attachCosmeticOnComplete(splitWeb.Get(), &splitEpoch, id, y);
-                            EventRegistrationToken t;
-                            splitController->add_AcceleratorKeyPressed(
-                                Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                    [id](auto *, auto *a) -> HRESULT {
-                                        COREWEBVIEW2_KEY_EVENT_KIND kind;
-                                        UINT k;
-                                        a->get_KeyEventKind(&kind);
-                                        a->get_VirtualKey(&k);
-                                        if (id == splitEpoch && accelerator(k)) {
-                                            a->put_Handled(TRUE);
-                                            if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN)
-                                                keyEvent(k);
-                                        }
-                                        return S_OK;
-                                    })
-                                    .Get(),
-                                &t);
+                            attachAccelerators(splitController.Get(), &splitEpoch);
                             updateView();
                             splitWeb->Navigate(target.c_str());
                             return S_OK;
@@ -671,6 +661,7 @@ static void openPeek(const wstring &url, const wstring &title) {
                            peekController->get_CoreWebView2(&peekWeb);
                            configureWebView(peekWeb.Get(), peekController.Get(), false, false, {255, 24, 24, 32});
                            attachCosmeticOnComplete(peekWeb.Get(), &peekEpoch, id);
+                           attachAccelerators(peekController.Get(), &peekEpoch);
                            EventRegistrationToken t;
                            peekWeb->add_HistoryChanged(
                                Callback<ICoreWebView2HistoryChangedEventHandler>(
@@ -718,62 +709,66 @@ static void openPeek(const wstring &url, const wstring &title) {
     redraw();
 }
 
-static void runFind(bool forward, bool reset) {
-    if (!web)
-        return;
-    wstring q;
-    if (findEdit) {
-        if (int len = GetWindowTextLengthW(findEdit); len > 0) {
-            q.resize(size_t(len));
-            GetWindowTextW(findEdit, q.data(), len + 1);
-        }
+// Native find: Chromium paints readable highlights on any page and keeps the count.
+static ComPtr<ICoreWebView2Find> finder;
+static void stopFind() {
+    if (finder)
+        finder->Stop();
+    finder.Reset();
+    findLastQuery.clear();
+    findMatchCur = findMatchTotal = 0;
+}
+static HRESULT findCountChanged(ICoreWebView2Find *f, IUnknown *) {
+    if (f == finder.Get()) {
+        INT32 at = 0, total = 0;
+        f->get_ActiveMatchIndex(&at);
+        f->get_MatchCount(&total);
+        findMatchTotal = std::max<INT32>(0, total);
+        findMatchCur = findMatchTotal ? std::clamp<INT32>(at, 0, total) : 0;
+        redraw();
     }
-    if (q.empty()) {
-        findMatchCur = findMatchTotal = 0;
-        findLastQuery.clear();
-        web->ExecuteScript(L"window.getSelection&&window.getSelection().removeAllRanges()", nullptr);
+    return S_OK;
+}
+static void runFind(bool forward, bool reset) {
+    wstring q = fieldText(findEdit);
+    ComPtr<ICoreWebView2_28> v28;
+    ComPtr<ICoreWebView2Environment15> env15;
+    if (q.empty() || !web || FAILED(web.As(&v28)) || FAILED(env.As(&env15))) {
+        stopFind();
         redraw();
         return;
     }
-    if (reset || q != findLastQuery) {
-        findLastQuery = q;
-        findMatchCur = 0;
+    if (!reset && finder && q == findLastQuery) {
+        if (forward)
+            finder->FindNext();
+        else
+            finder->FindPrevious();
+        return;
     }
-    wstring script = L"(()=>{const q='" + jsEscape(q) +
-                     L"';const tl=((document.body&&document.body.innerText)||'').toLowerCase();"
-                     L"const ql=q.toLowerCase();let total=0,pos=0;"
-                     L"while((pos=tl.indexOf(ql,pos))!==-1){total++;pos+=ql.length;}"
-                     L"return (window.find(q,false," +
-                     (forward ? L"false" : L"true") + L",true,false,false,false)?1:0)+'/'+total;})()";
-    web->ExecuteScript(
-        script.c_str(),
-        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([forward, reset](HRESULT hr, LPCWSTR json) -> HRESULT {
-            if (SUCCEEDED(hr) && json) {
-                wstring s(json);
-                if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"')
-                    s = s.substr(1, s.size() - 2);
-                if (size_t sl = s.find(L'/'); sl != wstring::npos) {
-                    int ok = _wtoi(s.substr(0, sl).c_str());
-                    int total = std::max(0, _wtoi(s.substr(sl + 1).c_str()));
-                    findMatchTotal = total;
-                    if (total == 0)
-                        findMatchCur = 0;
-                    else if (reset || findMatchCur == 0)
-                        findMatchCur = ok ? 1 : 0;
-                    else
-                        findMatchCur = forward ? (findMatchCur % total) + 1 : ((findMatchCur - 2 + total) % total) + 1;
-                    redraw();
-                }
-            }
-            return S_OK;
-        }).Get());
+    if (finder)
+        finder->Stop();
+    else if (SUCCEEDED(v28->get_Find(&finder)) && finder) {
+        EventRegistrationToken t;
+        finder->add_ActiveMatchIndexChanged(
+            Callback<ICoreWebView2FindActiveMatchIndexChangedEventHandler>(findCountChanged).Get(), &t);
+        finder->add_MatchCountChanged(Callback<ICoreWebView2FindMatchCountChangedEventHandler>(findCountChanged).Get(),
+                                      &t);
+    }
+    ComPtr<ICoreWebView2FindOptions> options;
+    if (!finder || FAILED(env15->CreateFindOptions(&options)))
+        return;
+    findLastQuery = q;
+    options->put_FindTerm(q.c_str());
+    options->put_ShouldHighlightAllMatches(TRUE);
+    options->put_SuppressDefaultFindDialog(TRUE);
+    finder->Start(options.Get(), nullptr);
 }
 
 static void updateView() {
-    if (pendingBlur && mode && !IsIconic(win))
+    // Keep the live page on screen until its blurred stand-in is ready.
+    if (pendingCaptures && mode && !IsIconic(win))
         return;
-    bool hideForOverlay = mode != 0 || modalClosing || failed || !owner || paused || IsIconic(win) ||
-                          historyOpen || (isHorizontal() && (shieldOpen || downloadsOpen || contextOpen));
+    bool hideForOverlay = mode || modalClosing || failed || !owner || paused || IsIconic(win);
     bool show = controller && !hideForOverlay;
     if (show) {
         wallData.reset();
@@ -795,10 +790,18 @@ static void updateView() {
     syncPane(peekController.Get(), peekPanel, peekController && peekOpen && !mode && !modalClosing && !IsIconic(win));
 }
 
+static void dropPreviews() {
+    for (auto &d : previewData)
+        d.reset();
+    previewDirty = true;
+    gpu.releasePreview();
+}
+
 static void releaseView() {
     ++epoch;
-    pendingBlur = false;
+    pendingCaptures = 0;
     ++blurToken;
+    finder.Reset();
     isViewSuspended = false;
     if (controller)
         controller->Close();
@@ -807,9 +810,7 @@ static void releaseView() {
     canBack = canForward = loading = failed = false;
     audioPlaying = audioMuted = false;
     lastZoomHostHash = 0;
-    previewData.reset();
-    previewDirty = true;
-    gpu.releasePreview();
+    dropPreviews();
     if (panel)
         ShowWindow(panel, SW_HIDE);
 }
@@ -830,6 +831,9 @@ static void targetView() {
             ComPtr<ICoreWebView2EnvironmentOptions6> opt6;
             if (SUCCEEDED(options.As(&opt6)))
                 opt6->put_AreBrowserExtensionsEnabled(FALSE);
+            ComPtr<ICoreWebView2EnvironmentOptions8> opt8;
+            if (SUCCEEDED(options.As(&opt8))) // thin bars that float over the page and fade out
+                opt8->put_ScrollBarStyle(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY);
         }
         auto hr = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, (folder + L"\\WebView").c_str(), options.Get(),
@@ -875,12 +879,11 @@ static void targetView() {
                            }
                        }
                        controller->get_CoreWebView2(&web);
-                       attach();
+                       attachPrimaryHandlers(true);
                        updateView();
                        if (FAILED(web->Navigate(address.c_str())))
                            report(L"Invalid address");
-                       if (!mode && !modalClosing)
-                           controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                       restoreFocus();
                        targetSplitView();
                        return S_OK;
                    })
@@ -917,8 +920,7 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
         updateView();
         syncSplit();
         metadata();
-        if (!mode && !modalClosing)
-            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        restoreFocus();
         redraw();
         return;
     }
@@ -947,31 +949,46 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     redraw();
 }
 
+static void endBlurCapture() {
+    pendingCaptures = 0;
+    KillTimer(win, TIMER_BLUR);
+    updateView();
+    kickAnim(); // the opening animation waits for this
+    redraw();
+}
+
+static void capturePreview(ICoreWebView2 *v, int slot) {
+    ComPtr<IStream> stream;
+    if (!v || FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
+        return;
+    auto hr = v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
+                                Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                                    [stream, slot, id = blurToken](HRESULT hr) -> HRESULT {
+                                        if (id != blurToken || !mode)
+                                            return S_OK;
+                                        auto &d = previewData[slot];
+                                        if (SUCCEEDED(hr) && decodeStreamPBGRA(gpu.wicFactory(), stream.Get(), 48, 32,
+                                                                               true, d.w, d.h, d.pixels))
+                                            previewDirty = true;
+                                        if (pendingCaptures && --pendingCaptures == 0)
+                                            endBlurCapture();
+                                        else
+                                            redraw();
+                                        return S_OK;
+                                    })
+                                    .Get());
+    if (SUCCEEDED(hr))
+        ++pendingCaptures;
+}
+
 static void blurPage() {
-    if (!web || !controller || failed)
+    if (!web || failed || !IsWindowVisible(panel))
         return;
-    ComPtr<IStream> capture;
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &capture)))
-        return;
-    pendingBlur = true;
-    SetTimer(win, TIMER_BLUR, 140, nullptr);
-    web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, capture.Get(),
-                        Callback<ICoreWebView2CapturePreviewCompletedHandler>([capture, id = ++blurToken](
-                                                                                  HRESULT hr) -> HRESULT {
-                            if (FAILED(hr) ||
-                                (!mode && !historyOpen &&
-                                 !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen))) ||
-                                id != blurToken)
-                                return S_OK;
-                            int w = 0, h = 0;
-                            vector<uint32_t> px;
-                            if (!decodeStreamPBGRA(gpu.wicFactory(), capture.Get(), 48, 32, true, w, h, px))
-                                return S_OK;
-                            previewData.w = w;
-                            previewData.h = h;
-                            previewData.pixels = std::move(px);
-                            previewDirty = true;
-                            PostMessageW(win, WM_TIMER, TIMER_BLUR, 0);
-                            return S_OK;
-                        }).Get());
+    ++blurToken;
+    pendingCaptures = 0;
+    capturePreview(web.Get(), 0);
+    if (splitActive())
+        capturePreview(splitWeb.Get(), 1);
+    if (pendingCaptures)
+        SetTimer(win, TIMER_BLUR, 140, nullptr);
 }

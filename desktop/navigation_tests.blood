@@ -64,6 +64,20 @@ test "legacy v1 session.json loads with safe defaults" {
     }
 }
 
+test "a damaged session falls back to the last good copy" {
+    provide { std.sys.MemFs } {
+        let s = fresh()
+        open_tab(mut s, Page { url: "https://blood-lang.org", title: "Blood" })
+        save("session.json", s)?
+        save(backup_path("session.json"), s)?
+        assert load("session.json").spaces[0].tabs.len() == 1
+        std.sys.write_text("session.json", "{\"spaces\":[")?
+        assert load("session.json").spaces[0].tabs[0].page.url == "https://blood-lang.org"
+        std.sys.write_text("session.json.bak", "")?
+        assert load("session.json").spaces[0].tabs.is_empty()
+    }
+}
+
 test "sync bundle export and import preserves state safely" {
     let src = fresh()
     open_tab(mut src, Page { url: "https://blood-lang.org", title: "Blood" })

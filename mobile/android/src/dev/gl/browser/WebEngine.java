@@ -3,7 +3,9 @@ package dev.gl.browser;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.net.Uri;
@@ -24,6 +26,7 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.net.URISyntaxException;
 
 /**
  * Single-WebView Pool Engine for extreme minimal RAM usage:
@@ -51,8 +54,7 @@ public final class WebEngine {
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-    private static final WebResourceResponse EMPTY_BLOCK = new WebResourceResponse(
-            "text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+    private static final byte[] NO_BYTES = new byte[0];
 
     private final Activity activity;
     private final WebView webView;
@@ -101,6 +103,7 @@ public final class WebEngine {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
         webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (pageHibernatedForBackground) return; // about:blank must not overwrite the saved position
             int dy = scrollY - oldScrollY;
             lastScrollY = scrollY;
             state.activeTab().scrollY = scrollY;
@@ -407,6 +410,8 @@ public final class WebEngine {
             if (callbacks != null) callbacks.onThemeDetected(ThemePalette.DARK_BG, false);
             return;
         }
+        final BrowserState.Tab probed = state.activeTab();
+        final String probedUrl = currentUrl;
         String js = "(function(){"
                 + "function isOpaque(c){"
                 + "if(!c||c==='transparent'||c==='rgba(0, 0, 0, 0)')return false;"
@@ -429,6 +434,7 @@ public final class WebEngine {
                 + "})();";
         webView.evaluateJavascript(js, value -> {
             if (value == null || value.equals("null")) return;
+            if (state.activeTab() != probed || !probedUrl.equals(currentUrl)) return; // another page is showing now
             String clean = value;
             if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
                 clean = clean.substring(1, clean.length() - 1);
@@ -510,7 +516,29 @@ public final class WebEngine {
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 return false;
             }
+            if (request.hasGesture()) openExternal(url);
             return true;
+        }
+
+        /** Hands mailto:, tel:, intent: and similar links to the app that owns them. */
+        private void openExternal(String url) {
+            try {
+                Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                String fallback = intent.getStringExtra("browser_fallback_url");
+                String scheme = intent.getScheme();
+                if (scheme == null || "file".equals(scheme) || "content".equals(scheme) || "javascript".equals(scheme)) return;
+                Intent safe = new Intent(Intent.ACTION_VIEW, intent.getData());
+                safe.setPackage(intent.getPackage());
+                safe.addCategory(Intent.CATEGORY_BROWSABLE);
+                try {
+                    activity.startActivity(safe);
+                } catch (ActivityNotFoundException e) {
+                    if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) loadUrl(fallback);
+                    else Toast.makeText(activity, "No app can open this link", Toast.LENGTH_SHORT).show();
+                }
+            } catch (URISyntaxException | SecurityException e) {
+                Log.w(TAG, "External link ignored: " + e.getMessage());
+            }
         }
 
         @Override
@@ -522,13 +550,12 @@ public final class WebEngine {
             }
             boolean isMain = request.isForMainFrame();
             if (GLCore.shouldBlock(url, isMain)) {
-                state.blockedTotal++;
-                int total = Math.max(state.blockedTotal, GLCore.nativeBlockedCountOr(state.blockedTotal));
-                state.blockedTotal = total;
-                activity.runOnUiThread(() -> {
-                    if (callbacks != null) callbacks.onBlockedRequest(total);
+                activity.runOnUiThread(() -> { // this method runs on a WebView worker thread
+                    int counted = state.blockedTotal + 1;
+                    state.blockedTotal = Math.max(counted, GLCore.nativeBlockedCountOr(counted));
+                    if (callbacks != null) callbacks.onBlockedRequest(state.blockedTotal);
                 });
-                return EMPTY_BLOCK;
+                return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(NO_BYTES));
             }
             return null;
         }
@@ -539,12 +566,8 @@ public final class WebEngine {
             currentUrl = url;
             BrowserState.Tab tab = state.activeTab();
             tab.url = url;
-            if (callbacks != null) {
-                callbacks.onProgressChanged(100);
-                callbacks.onPageChanged(url, currentTitle);
-            }
+            if (callbacks != null) callbacks.onPageChanged(url, currentTitle);
             view.clearFocus();
-            view.evaluateJavascript("if(document.activeElement&&document.activeElement.tagName!=='INPUT'&&document.activeElement.tagName!=='TEXTAREA')document.activeElement.blur();", null);
         }
 
         @Override

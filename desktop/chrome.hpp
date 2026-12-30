@@ -12,7 +12,7 @@ constexpr int ACT_FIND_CLOSE = 156;
 constexpr int ACT_PEEK_EXPAND = 157;
 constexpr int ACT_PEEK_CLOSE = 158;
 constexpr int ACT_SPLIT_CLOSE = 159;
-constexpr int ACT_TAB_SPLIT = 160;
+constexpr int ACT_OPEN_FIND = 160;
 constexpr int ACT_FOLDER_MENU = 161;
 constexpr int ACT_CTX_ITEM = 170;
 constexpr int ACT_OPEN_SETTINGS = 171;
@@ -20,7 +20,7 @@ constexpr int ACT_OPEN_NEW_FOLDER = 172;
 constexpr int ACT_OPEN_RENAME_FOLDER = 173;
 constexpr int ACT_TAB_PEEK = 174;
 constexpr int ACT_TAB_MOVE_FOLDER = 175;
-constexpr int ACT_TAB_CTX_OPEN = 176;
+constexpr int ACT_PRINT = 176;
 constexpr int ACT_SHIELD_NIGHT = 177;
 constexpr int ACT_DL_TOGGLE = 178;
 constexpr int ACT_DL_OPEN = 179;
@@ -38,13 +38,15 @@ constexpr int ACT_PEEK_RELOAD = 190;
 constexpr int ACT_HIST_OPEN_ROW = 191;
 constexpr int ACT_HIST_DEL_ROW = 192;
 constexpr int ACT_HIST_CLEAR_ALL = 193;
-constexpr int ACT_HIST_CLOSE = 194;
+constexpr int ACT_OPEN_HISTORY = 194;
 constexpr int ACT_SPACE_CTX = 195;
 constexpr int ACT_SPACE_RENAME = 196;
 constexpr int ACT_SPACE_CUSTOMIZE = 197;
 constexpr int ACT_SPACE_DELETE = 198;
+constexpr int ACT_NONE = 199; // swallows clicks on the blank parts of a popover
 
 static U renameFolderId = 0;
+static int renameSpaceIdx = 0;
 static bool hadBlurOverlayLastFrame = false;
 static RectF historyRect{};
 static RectF dlPopRect{};
@@ -55,6 +57,7 @@ struct Suggestion {
     int code, index;
     wstring name, detail, host;
     const wchar_t *icon;
+    int rank = 0;
 };
 struct TabLayoutSlot {
     int tabIdx = -1;
@@ -81,38 +84,37 @@ static float lastRootPinnedY = -1.f;
 static RectF modal;
 static int modalVisualMode = 10;
 
-static wstring input() {
-    if (!edit)
-        return {};
-    int len = GetWindowTextLengthW(edit);
-    if (len <= 0)
-        return {};
-    wstring text(size_t(len), L'\0');
-    GetWindowTextW(edit, text.data(), len + 1);
-    return text;
+static RectF modalRect() {
+    return modalVisualMode == MODE_SETTINGS ? settingsRect : modalVisualMode == MODE_HISTORY ? historyRect : modal;
 }
-static void invalidateModalHeader() {
-    redraw();
-}
+// Glides the highlight to a row of the command bar or History.
 static void selectChoice(int i) {
     if (i == choice)
         return;
     choice = i;
     rowSpring.target = float(i);
-    if (!effectiveAnim()) {
-        rowSpring.snap(float(i));
-        redraw();
-    } else {
+    if (effectiveAnim())
         kickAnim();
+    else
+        rowSpring.snap(float(i));
+    redraw();
+}
+static void showPopover(bool &flag) {
+    flag = true;
+    if (effectiveAnim()) {
+        popSpring.pos = popSpring.vel = 0.f;
+        popSpring.target = 1.f;
+        kickAnim();
+    } else {
+        popSpring.snap(1.f);
     }
+    redraw();
 }
 static void closeContextMenu() {
     if (!contextOpen)
         return;
     contextOpen = false;
     contextItems.clear();
-    if (isHorizontal())
-        updateView();
     redraw();
 }
 static void openContextMenu(float x, float y, vector<ContextItem> items) {
@@ -128,14 +130,8 @@ static void openContextMenu(float x, float y, vector<ContextItem> items) {
                            std::max(8.f, height - menuH - 12.f));
     contextRect = {mx0, my0, menuW, menuH};
     contextItems = std::move(items);
-    contextOpen = true;
-    shieldOpen = false;
-    downloadsOpen = false;
-    if (isHorizontal()) {
-        blurPage();
-        updateView();
-    }
-    redraw();
+    shieldOpen = downloadsOpen = false;
+    showPopover(contextOpen);
 }
 static void openSpaceContextMenu(int spaceIdx, float x, float y) {
     if (spaceIdx < 0 || spaceIdx >= int(spaces.size()))
@@ -155,40 +151,63 @@ static void openSpaceContextMenu(int spaceIdx, float x, float y) {
         items.push_back({ACT_SPACE_DELETE, spaceIdx, L"Delete Space", L"", L"\uE74D", true});
     openContextMenu(x, y, std::move(items));
 }
+// How well a command matches what was typed: prefix, word start, anywhere, description. -1 = no match.
+static int matchRank(const wstring &title, const wstring &detail, const wstring &q) {
+    if (q.empty())
+        return 0;
+    const wchar_t *at = StrStrIW(title.c_str(), q.c_str());
+    if (at == title.c_str())
+        return 0;
+    if (at)
+        return at[-1] == L' ' ? 1 : 2;
+    return StrStrIW(detail.c_str(), q.c_str()) ? 3 : -1;
+}
+static void filterHistory(const wstring &q) {
+    filteredHistoryIndices.clear();
+    for (int i = int(recent.size()) - 1; i >= 0; i--)
+        if (matchRank(recent[i].name, recent[i].url, q) >= 0)
+            filteredHistoryIndices.push_back(i);
+}
 static void suggestions() {
-    if (mode == 91) {
-        float mw = std::min(width - 56.f, 780.f);
-        float mh = std::min(height - 52.f, 590.f);
+    if (mode == MODE_SETTINGS) {
+        float mw = std::min(width - 56.f, 780.f), mh = std::min(height - 52.f, 590.f);
         settingsRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
         redraw();
         return;
     }
+    auto q = fieldText(edit);
+    if (mode == MODE_HISTORY) {
+        float mw = std::min(width - 64.f, 580.f), mh = std::min(height - 80.f, 470.f);
+        historyRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
+        filterHistory(q);
+        choice = std::clamp(choice, 0, std::max(0, int(filteredHistoryIndices.size()) - 1));
+        rowSpring.snap(float(choice));
+        redraw();
+        return;
+    }
     rows.clear();
-    auto q = input();
-    wstring eng = searchEngineName(settingsState.searchEngine);
-    auto add = [&](int code, int i, wstring title, wstring desc, const wchar_t *icon,
-                   const wstring &host = L"") {
-        if (rows.size() >= 7)
-            return;
-        if (!q.empty() && code != 10 && code != 11 && code != 19 && code != 24 && code != 25 &&
-            !StrStrIW(title.c_str(), q.c_str()) && !StrStrIW(desc.c_str(), q.c_str()))
-            return;
-        rows.push_back({code, i, std::move(title), std::move(desc), host, icon});
+    const bool actions = mode == MODE_ACTIONS;
+    const wstring eng = searchEngineName(settingsState.searchEngine);
+    auto put = [&](int code, int i, wstring title, wstring desc, const wchar_t *icon, int rank = 0) {
+        rows.push_back({code, i, std::move(title), std::move(desc), L"", icon, rank});
+    };
+    auto add = [&](int code, int i, wstring title, wstring desc, const wchar_t *icon, const wstring &host = L"") {
+        int rank = matchRank(title, desc, q);
+        if (rank >= 0 && (actions || rows.size() < 7))
+            rows.push_back({code, i, std::move(title), std::move(desc), host, icon, rank});
     };
     if (mode == 19) {
-        add(19, 0, q.empty() ? L"Name this space" : q, L"Rename space", L"\uE70F");
+        put(19, 0, q.empty() ? L"Name this space" : q, L"Rename space", L"\uE70F");
     } else if (mode == 92) {
-        add(24, 0, q.empty() ? L"New folder name" : q, L"Create pinned folder", L"\uE8F4");
+        put(24, 0, q.empty() ? L"New folder name" : q, L"Create pinned folder", L"\uE8F4");
     } else if (mode == 93) {
-        add(25, int(renameFolderId), q.empty() ? L"Rename folder" : q, L"Update folder name", L"\uE8AC");
+        put(25, int(renameFolderId), q.empty() ? L"Rename folder" : q, L"Update folder name", L"\uE8AC");
     } else {
-        if (!q.empty())
-            add(mode == 11 ? 11 : 10, 0, q, L"Search " + eng + L" or go to address", L"\uE721");
-        if (closedCount > 0 && mode != 11) {
-            add(23, 0, L"Reopen closed tab (" + std::to_wstring(closedCount) + L")", L"Ctrl + Shift + T",
-                L"\uE7A7");
-        }
-        if (mode != 90) {
+        if (!q.empty() && !actions)
+            put(mode, 0, q, L"Search " + eng + L" or go to address", L"\uE721");
+        if (closedCount > 0 && mode != 11)
+            add(23, 0, L"Reopen closed tab (" + std::to_wstring(closedCount) + L")", L"Ctrl + Shift + T", L"\uE7A7");
+        if (!actions) {
             for (int i = 0; i < int(tabs.size()) && rows.size() < 7; i++)
                 add(1, i, tabs[i].name, L"Switch to tab  ·  " + tabs[i].host, nullptr, tabs[i].host);
             for (int i = int(recent.size()) - 1; i >= 0 && rows.size() < 7; i--) {
@@ -211,144 +230,150 @@ static void suggestions() {
         if (current()) {
             add(paused ? 16 : 15, 0, paused ? L"Wake tab" : L"Hibernate tab", L"Ctrl + H", L"\uE708");
             add(5, selected, tabs[selected].pinned ? L"Unpin tab" : L"Pin tab", L"Pinned folder", L"\uE718");
-            bool saved =
-                std::any_of(favs.begin(), favs.end(), [](auto &p) { return p.url == tabs[selected].url; });
+            bool saved = std::any_of(favs.begin(), favs.end(), [](auto &p) { return p.url == tabs[selected].url; });
             if (saved || favs.size() < 8)
                 add(8, 0, saved ? L"Remove favorite" : L"Add favorite", L"Ctrl + D", L"\uE734");
-            if (mode == 90 || !q.empty()) {
+            if (actions || !q.empty()) {
                 for (int i = 0; i < int(tabs.size()); i++) {
-                    if (i != selected && rows.size() < 7) {
-                        add(35, i,
-                            splitActive() && tabs[i].id == splitTabId ? L"Close Split View"
-                                                                      : (L"Split View · " + tabs[i].name),
-                            L"Side-by-side preview", L"\uE740");
+                    if (i != selected && (!splitActive() || tabs[i].id == splitTabId)) {
+                        add(35, i, splitActive() ? L"Close split view" : L"Split view · " + tabs[i].name,
+                            L"Two pages side by side", L"\uE740");
                         break;
                     }
                 }
-                add(ACT_TAB_PEEK, selected, L"Open in Peek Preview", L"Shift + Click links", L"\uE8A7");
+                add(ACT_TAB_PEEK, selected, L"Open in Glance", L"Shift + click a link", L"\uE8A7");
             }
         }
-        if (mode == 90) {
-            add(ACT_OPEN_SETTINGS, 0, L"Settings", L"Ctrl + ,  ·  Appearance, Adblock, RAM, Sync", L"\uE713");
+        if (actions) {
+            add(ACT_OPEN_SETTINGS, 0, L"Settings", L"Ctrl + ,  ·  Appearance, privacy, performance, sync", L"\uE713");
+            add(ACT_OPEN_HISTORY, 0, L"History", L"Ctrl + Y", L"\uE81C");
+            if (web && !paused) {
+                add(ACT_OPEN_FIND, 0, L"Find on page", L"Ctrl + F", L"\uE721");
+                add(ACT_PRINT, 0, L"Print page", L"Ctrl + P", L"\uE749");
+            }
             add(9, 0, blocking ? L"Disable content blocking" : L"Enable content blocking",
                 std::to_wstring(blockedCount) + L" requests blocked this session", L"\uEA18");
+            add(12, 0, sidebar ? L"Hide sidebar" : L"Show sidebar", L"Ctrl + S", L"\uE700");
             add(ACT_OPEN_NEW_FOLDER, 0, L"New pinned folder", L"Organize pinned tabs", L"\uE8F4");
             add(19, 0, L"Rename space", spaces[space].name, L"\uE70F");
-            add(18, 0, L"Clear recent history", L"GL suggestions", L"\uE74D");
-            add(12, 0, sidebar ? L"Hide sidebar" : L"Show sidebar", L"Ctrl + S", L"\uE700");
+            add(18, 0, L"Clear history", L"Forget every visited page", L"\uE74D");
         }
         for (int i = 0; i < int(spaces.size()); i++)
             if (i != space)
-                add(3, i, L"Switch space · " + spaces[i].name, L"Ctrl + " + std::to_wstring(i + 1),
-                    L"\uE81E");
+                add(3, i, L"Switch space · " + spaces[i].name, L"Ctrl + " + std::to_wstring(i + 1), L"\uE81E");
         if (spaces.size() < 9)
             add(7, 0, L"Create space", L"New workspace", L"\uE710");
     }
-    int cap = std::clamp(int((height - 110.f) / 58.f), 1, 7);
-    if (int(rows.size()) > cap)
+    size_t cap = size_t(std::clamp(int((height - 110.f) / 58.f), 1, mode == 10 && q.empty() ? 6 : 7));
+    if (actions && !q.empty()) {
+        // Commands first; searching the web is the explicit last option.
+        std::stable_sort(rows.begin(), rows.end(), [](auto &a, auto &b) { return a.rank < b.rank; });
+        if (rows.size() >= cap)
+            rows.resize(std::max<size_t>(1, cap - 1));
+        if (rows.size() < cap)
+            put(10, 0, L"Search " + eng + L" for “" + q + L"”", L"Open the web results in a new tab", L"\uE721");
+    } else if (rows.size() > cap) {
         rows.resize(cap);
-    if (mode == 10 && q.empty() && rows.size() > 6)
-        rows.resize(6);
+    }
     choice = std::clamp(choice, 0, std::max(0, int(rows.size()) - 1));
     rowSpring.target = float(choice);
-    if (rowSpring.pos > float(std::max(0, int(rows.size()) - 1)))
+    if (!effectiveAnim() || rowSpring.pos > float(std::max(0, int(rows.size()) - 1)))
         rowSpring.snap(float(choice));
     float w = std::min(width - 54.f, 680.f), h = 72.f + 58.f * float(rows.size());
     modal = {(width - w) * .5f, (height - h) * .5f, w, h};
-    SetWindowPos(edit, HWND_TOP, px(modal.X + 51.f), px(modal.Y + 15.f), px(w - 140.f), px(32.f),
-                 SWP_NOACTIVATE);
     redraw();
 }
+static void scrollHistoryTo(int row) {
+    constexpr float rowH = 44.f;
+    float view = historyRect.Height - 108.f, top = float(row) * rowH;
+    historyScrollTarget = std::clamp(historyScrollTarget, std::max(0.f, top + rowH - view), top);
+    historyScrollLastSec = nowSec();
+    if (effectiveAnim())
+        kickAnim();
+    else
+        historyOffset = historyScrollTarget;
+}
+static void finishModal() {
+    modalClosing = false;
+    modalSpring.snap(0.f);
+    dropPreviews();
+    resetModalShadow();
+    updateView();
+    restoreFocus();
+}
+// Opens, switches or (kind 0) closes the modal layer: command bar, History or Settings.
 static void palette(int kind) {
     updateAnimPref();
-    shieldOpen = false;
-    downloadsOpen = false;
-    if (kind && historyOpen)
-        closeHistory();
+    shieldOpen = downloadsOpen = false;
     closeContextMenu();
-    if (kind && !mode) {
-        if (findOpen)
-            closeFind();
-        blurPage();
-    }
-    POINT pos;
-    GetCursorPos(&pos);
-    ScreenToClient(win, &pos);
-    mx = pos.x;
-    my = pos.y;
-    bool wasOpen = mode != 0;
-    mode = kind;
-    choice = 0;
-    hover = -1;
-    activeSlider = -1;
-    if (!mode) {
-        ShowWindow(edit, SW_HIDE);
-        pendingBlur = false;
+    const bool wasOpen = mode != 0;
+    if (!kind) {
+        mode = 0;
+        activeSlider = -1;
+        hover = -1;
+        pendingCaptures = 0;
         ++blurToken;
         KillTimer(win, TIMER_BLUR);
-        if (effectiveAnim() && modalSpring.pos > 0.04f && wasOpen) {
+        if (wasOpen && effectiveAnim() && modalSpring.pos > 0.04f) {
             modalClosing = true;
             modalSpring.stiffness = 680.f;
             modalSpring.damping = 52.f;
             modalSpring.target = 0.f;
             kickAnim();
-        } else {
-            modalClosing = false;
-            modalSpring.snap(0.f);
-            previewData.reset();
-            previewDirty = true;
-            gpu.releasePreview();
-            resetModalShadow();
-            updateView();
+            restoreFocus();
+        } else if (!modalClosing) {
+            finishModal();
         }
-        if (controller && !paused && !modalClosing)
-            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-        else
-            SetFocus(win);
-    } else {
-        modalClosing = false;
-        modalVisualMode = kind;
-        modalSpring.stiffness = 480.f;
-        modalSpring.damping = 38.f;
-        if (!wasOpen) {
-            if (effectiveAnim()) {
-                modalSpring.pos = 0.0f;
-                modalSpring.vel = 0.0f;
-                modalSpring.target = 1.0f;
-            } else {
-                modalSpring.snap(1.0f);
-            }
-            rowSpring.snap(0.f);
-        } else {
-            modalSpring.target = 1.f;
-        }
-        updateView();
-        if (kind == 91) {
-            ShowWindow(edit, SW_HIDE);
-            SetFocus(win);
-            suggestions();
-        } else {
-            wstring initText = L"";
-            if (kind == 11 && current())
-                initText = tabs[selected].url;
-            else if (kind == 19 && space >= 0 && space < int(spaces.size()))
-                initText = spaces[space].name;
-            else if (kind == 93) {
-                for (auto &f : folders)
-                    if (f.id == renameFolderId)
-                        initText = f.name;
-            }
-            SetWindowTextW(edit, initText.c_str());
-            suggestions();
-            caretEpoch = nowSec();
-            caretOn = true;
-            ShowWindow(edit, SW_SHOW);
-            SetFocus(edit);
-            SendMessageW(edit, EM_SETSEL, 0, -1);
-        }
-        if (effectiveAnim())
-            kickAnim();
+        ShowWindow(edit, SW_HIDE);
+        redraw();
+        return;
     }
+    if (!wasOpen) {
+        if (findOpen)
+            closeFind();
+        blurPage();
+        rowSpring.snap(0.f);
+        POINT pos;
+        GetCursorPos(&pos);
+        ScreenToClient(win, &pos);
+        mx = pos.x;
+        my = pos.y;
+    }
+    mode = modalVisualMode = kind;
+    choice = 0;
+    hover = -1;
+    activeSlider = -1;
+    modalClosing = false;
+    kbFocus = {};
+    modalSpring.stiffness = 480.f;
+    modalSpring.damping = 38.f;
+    if (effectiveAnim())
+        modalSpring.target = 1.f;
+    else
+        modalSpring.snap(1.f);
+    if (kind == MODE_SETTINGS) {
+        SetFocus(win);
+        ShowWindow(edit, SW_HIDE);
+    } else {
+        wstring initText;
+        if (kind == 11 && current())
+            initText = tabs[selected].url;
+        else if (kind == 19 && renameSpaceIdx >= 0 && renameSpaceIdx < int(spaces.size()))
+            initText = spaces[renameSpaceIdx].name;
+        else if (kind == 93)
+            for (auto &f : folders)
+                if (f.id == renameFolderId)
+                    initText = f.name;
+        historyOffset = historyScrollTarget = historyScrollBarAlpha = 0.f;
+        SetWindowTextW(edit, initText.c_str());
+        ShowWindow(edit, SW_SHOWNOACTIVATE);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+    }
+    suggestions();
+    updateView();
+    if (effectiveAnim())
+        kickAnim();
     redraw();
 }
 static void hit(RectF r, int a, int i = 0) { hits.push_back({r, a, i}); }
@@ -364,154 +389,131 @@ static void button(ID2D1DeviceContext *ctx, float x, float y, const wchar_t *ico
     glyph(ctx, icon, x, y, 14.5f, enabled ? 0xffdedde5 : 0xff706f7f);
 }
 
-static float measurePrefix(const wstring &text, size_t len, float fontSize) {
-    if (len == 0 || !gpu.dwrite)
-        return 0.f;
-    size_t n = std::min(len, text.size());
-    auto *fmt = gpu.getFormat(0, fontSize, false, false, false);
-    if (!fmt)
-        return 0.f;
+// The text field on screen. The EDIT behind it is invisible and only handles input, IME and the clipboard.
+struct FieldView {
+    HWND hwnd = nullptr;
+    RectF rect{};
+    float size = 0.f, scroll = 0.f;
+};
+static FieldView field;
+
+static ComPtr<IDWriteTextLayout> fieldLayout(const wstring &text, float size) {
     ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(gpu.dwrite->CreateTextLayout(text.c_str(), UINT32(n), fmt, 4096.f, 48.f, &layout)))
-        return 0.f;
-    DWRITE_TEXT_METRICS m{};
-    if (FAILED(layout->GetMetrics(&m)))
-        return 0.f;
-    return m.widthIncludingTrailingWhitespace;
+    if (auto *fmt = gpu.getFormat(0, size, false, false, false))
+        gpu.dwrite->CreateTextLayout(text.c_str(), UINT32(text.size()), fmt, 100000.f, 48.f, &layout);
+    if (layout)
+        layout->SetTrimming(nullptr, nullptr);
+    return layout;
 }
+// Character index under a point given in DIPs.
+static int fieldCharAt(float xDip) {
+    auto text = fieldText(field.hwnd);
+    auto layout = fieldLayout(text, field.size);
+    BOOL trailing = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS m{};
+    if (!layout || FAILED(layout->HitTestPoint(xDip - field.rect.X + field.scroll, 24.f, &trailing, &inside, &m)))
+        return 0;
+    return std::min(int(text.size()), int(m.textPosition + (trailing ? m.length : 0)));
+}
+static void drawField(ID2D1DeviceContext *ctx, HWND h, const RectF &r, float size, const wstring &placeholder) {
+    if (field.hwnd != h)
+        field.scroll = 0.f;
+    if (field.hwnd != h || memcmp(&field.rect, &r, sizeof(r)) != 0)
+        SetWindowPos(h, HWND_TOP, px(r.X), px(r.Y), px(r.Width), px(r.Height), SWP_NOACTIVATE | SWP_NOREDRAW);
+    field.hwnd = h;
+    field.rect = r;
+    field.size = size;
 
-static void drawModalInput(ID2D1DeviceContext *ctx, const RectF &m, float alpha) {
-    float ix = m.X + 52.f;
-    float iy = m.Y + 14.f;
-    float iw = std::max(10.f, m.Width - 140.f);
-    float ih = 34.f;
-    wstring text = mode ? input() : wstring{};
-    bool focused = mode && GetFocus() == edit;
-
-    ctx->PushAxisAlignedClip(D2D1::RectF(ix, iy, ix + iw, iy + ih), D2D1_ANTIALIAS_MODE_ALIASED);
-    if (text.empty()) {
-        wstring eng = searchEngineName(settingsState.searchEngine);
-        wstring ph = modalVisualMode == 90   ? L"Search actions"
-                     : modalVisualMode == 19 ? L"Space name"
-                     : modalVisualMode == 92 ? L"New pinned folder name"
-                     : modalVisualMode == 93 ? L"Rename pinned folder"
-                                             : (L"Search with " + eng + L" or enter address");
-        label(ctx, ph, {ix + 1.f, iy, iw, ih}, 17.5f, scaleAlpha(0xffd9d7e4, 0.56f * alpha));
-        if (focused && caretOn)
-            box(ctx, {ix + 0.5f, iy + 7.f, 1.6f, 20.f}, 0.8f, scaleAlpha(0xfff6f5fa, alpha));
-        ctx->PopAxisAlignedClip();
-        return;
-    }
-
+    wstring text = fieldText(h);
     DWORD selA = 0, selB = 0;
-    SendMessageW(edit, EM_GETSEL, WPARAM(&selA), LPARAM(&selB));
-    size_t len = text.size();
-    size_t a = std::min<size_t>(selA, len), b = std::min<size_t>(selB, len);
-    if (a > b)
-        std::swap(a, b);
-    float xA = measurePrefix(text, a, 17.5f);
-    float xB = (b == a) ? xA : measurePrefix(text, b, 17.5f);
-    float scrollX = 0.f;
-    if (xB > iw - 6.f && !(a == 0 && b == len))
-        scrollX = xB - (iw - 6.f);
+    SendMessageW(h, EM_GETSEL, WPARAM(&selA), LPARAM(&selB));
+    UINT32 len = UINT32(text.size()), a = std::min<UINT32>(selA, len), b = std::min<UINT32>(selB, len);
+    auto layout = fieldLayout(text, size);
+    auto xAt = [&](UINT32 pos) {
+        float x = 0.f, y = 0.f;
+        DWRITE_HIT_TEST_METRICS m{};
+        if (layout && pos)
+            layout->HitTestTextPosition(pos - 1, TRUE, &x, &y, &m);
+        return x;
+    };
+    float xa = xAt(a), xb = a == b ? xa : xAt(b), view = r.Width - 6.f;
+    float maxScroll = std::max(0.f, xAt(len) - view);
+    if (a == 0 && b == len)
+        field.scroll = 0.f;
+    else
+        field.scroll = std::clamp(field.scroll, std::max(0.f, xb - view), std::max(0.f, xb));
+    field.scroll = std::min(field.scroll, maxScroll);
 
-    if (b > a) {
-        box(ctx, {ix + xA - scrollX, iy + 5.f, std::max(2.f, xB - xA), 24.f}, 4.f,
-            scaleAlpha(0xffc7b9ff, 0.34f * alpha));
+    float mid = r.Y + r.Height * 0.5f, half = size * 0.68f, x0 = r.X - field.scroll;
+    ctx->PushAxisAlignedClip(r.toD2D(), D2D1_ANTIALIAS_MODE_ALIASED);
+    if (b > a)
+        box(ctx, {x0 + xa, mid - half, std::max(2.f, xb - xa), half * 2.f}, 4.f, 0x57c7b9ff);
+    if (text.empty()) {
+        label(ctx, placeholder, r, size, dim);
+    } else if (layout && gpu.solid) {
+        gpu.solid->SetColor(colorFromARGB(white));
+        ctx->DrawTextLayout({x0, mid - 24.f}, layout.Get(), gpu.solid.Get());
     }
-    if (auto *fmt = gpu.getFormat(0, 17.5f, false, false, false); fmt && gpu.solid) {
-        gpu.solid->SetColor(colorFromARGB(scaleAlpha(white, alpha)));
-        ctx->DrawTextW(text.c_str(), UINT32(len), fmt,
-                       D2D1::RectF(ix - scrollX, iy, ix - scrollX + 4096.f, iy + ih), gpu.solid.Get(),
-                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    }
-    if (focused && caretOn && a == b)
-        box(ctx, {ix + xB - scrollX + 0.5f, iy + 7.f, 1.6f, 20.f}, 0.8f, scaleAlpha(0xfff6f5fa, alpha));
+    if (a == b && caretOn && GetFocus() == h)
+        box(ctx, {x0 + xb + 0.5f, mid - half * 0.85f, 1.6f, half * 1.7f}, 0.8f, white);
     ctx->PopAxisAlignedClip();
 }
 
-static void drawModal(ID2D1DeviceContext *ctx) {
-    float alpha = std::clamp(modalSpring.pos, 0.f, 1.f);
-    if (alpha <= 0.004f)
-        return;
-    if (modalVisualMode == 91) {
-        drawSettingsModal(ctx, alpha);
-        return;
-    }
-    float ease = 1.f - (1.f - alpha) * (1.f - alpha);
-    float dy = (1.f - ease) * 14.f;
-    float inset = (1.f - ease) * 10.f;
-    RectF m{modal.X + inset, modal.Y + dy + inset * 0.35f, std::max(40.f, modal.Width - inset * 2.f),
-            std::max(40.f, modal.Height - inset * 0.7f)};
-
-    drawCachedModalShadow(ctx, m, int(std::round(modal.Width)), int(std::round(modal.Height)), alpha);
-
-    // Real GPU frosted Gaussian blur behind Command Bar!
-    gpu.fillBlurredRounded(ctx, 0, m.toD2D(), 14.f, alpha * 0.72f, false);
-    // Translucent frosted glass modal surface scaled by user Glass Opacity (exact match at 68!).
-    DWORD cTop = glassScaled(0x96141118, alpha);
-    DWORD cMid = glassScaled(0x8e100d14, alpha);
-    DWORD cBot = glassScaled(0x820c0a0f, alpha);
-    boxGradV(ctx, m, 14.f, cTop, cBot, cMid, std::min(0.9f, 60.f / std::max(1.f, m.Height)));
-    topSheen(ctx, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, 12.f, scaleAlpha(0x26ffffff, alpha));
-    box(ctx, m, 14.f, 0, scaleAlpha(0x36ffffff, alpha));
+static void drawCommandBar(ID2D1DeviceContext *ctx) {
+    const RectF m = modal;
+    drawModalSurface(ctx, m, 14.f, glassScaled(0xb4171420), glassScaled(0xb40e0c14));
 
     float x = m.X, y = m.Y;
-    glyph(ctx, L"\uE721", x + 29.f, y + 31.f, 17.5f, scaleAlpha(muted, alpha));
-    drawModalInput(ctx, m, alpha);
+    const int kind = modalVisualMode;
+    glyph(ctx, L"\uE721", x + 29.f, y + 31.f, 17.5f, muted);
+    drawField(ctx, edit, {x + 52.f, y + 14.f, std::max(10.f, m.Width - 140.f), 34.f}, 17.5f,
+              kind == MODE_ACTIONS ? L"Search actions"
+              : kind == 19         ? L"Space name"
+              : kind == 92         ? L"New pinned folder name"
+              : kind == 93         ? L"Rename pinned folder"
+                                   : L"Search with " + wstring(searchEngineName(settingsState.searchEngine)) +
+                                         L" or enter address");
     RectF badge{m.GetRight() - 74.f, y + 18.f, 56.f, 25.f};
-    box(ctx, badge, 6.f, scaleAlpha(0x12ffffff, alpha), scaleAlpha(0x1cffffff, alpha));
-    label(ctx,
-          modalVisualMode == 10   ? L"Ctrl T"
-          : modalVisualMode == 11 ? L"Ctrl L"
-                                  : L"Esc",
-          {badge.X, badge.Y - 0.5f, badge.Width, badge.Height + 1.f}, 11.5f, scaleAlpha(muted, alpha),
-          false, true);
-    line(ctx, x + 14.f, y + 60.f, m.GetRight() - 14.f, y + 60.f, scaleAlpha(0x20ffffff, alpha));
+    box(ctx, badge, 6.f, 0x12ffffff, 0x1cffffff);
+    label(ctx, kind == 10 ? L"Ctrl T" : kind == 11 ? L"Ctrl L" : L"Esc", badge, 11.5f, muted, false, true);
+    line(ctx, x + 14.f, y + 60.f, m.GetRight() - 14.f, y + 60.f, 0x20ffffff);
 
     if (!rows.empty()) {
-        float clampedRow = std::clamp(rowSpring.pos, 0.f, float(rows.size() - 1));
-        RectF selRect{x + 8.f, y + 66.f + 58.f * clampedRow, m.Width - 16.f, 55.f};
-        box(ctx, selRect, 10.f, scaleAlpha(0x1dffffff, alpha), scaleAlpha(0x12ffffff, alpha));
-        topSheen(ctx, selRect, 10.f, scaleAlpha(0x14ffffff, alpha));
+        float at = std::clamp(rowSpring.pos, 0.f, float(rows.size() - 1));
+        RectF selRect{x + 8.f, y + 66.f + 58.f * at, m.Width - 16.f, 55.f};
+        box(ctx, selRect, 10.f, 0x1dffffff, 0x12ffffff);
+        topSheen(ctx, selRect, 10.f, 0x14ffffff);
     }
     DWORD accCol = activeAccentColor();
     for (int i = 0; i < int(rows.size()); i++) {
         auto &p = rows[i];
         float top = y + 66.f + 58.f * float(i);
-        RectF r{x + 8.f, top, m.Width - 16.f, 55.f};
-        if (mode)
-            hit(r, 80, i);
-        float iconSz = alpha < 0.99f ? 19.f * (0.92f + 0.08f * ease) : 19.f;
+        hit({x + 8.f, top, m.Width - 16.f, 55.f}, 80, i);
         if (!p.host.empty())
-            drawFaviconOrBrand(ctx, p.host, x + 32.f, top + 27.5f, iconSz);
+            drawFaviconOrBrand(ctx, p.host, x + 32.f, top + 27.5f, 19.f);
         else
-            glyph(ctx, p.icon ? p.icon : L"\uE774", x + 32.f, top + 27.5f, 17.f, scaleAlpha(accCol, alpha));
-        label(ctx, p.name, {x + 57.f, top + 4.f, m.Width - 115.f, 24.f}, 14.5f, scaleAlpha(white, alpha),
-              true);
-        label(ctx, p.detail, {x + 57.f, top + 27.f, m.Width - 110.f, 22.f}, 13.f, scaleAlpha(muted, alpha));
+            glyph(ctx, p.icon ? p.icon : L"\uE774", x + 32.f, top + 27.5f, 17.f, accCol);
+        label(ctx, p.name, {x + 57.f, top + 4.f, m.Width - 115.f, 24.f}, 14.5f, white, true);
+        label(ctx, p.detail, {x + 57.f, top + 27.f, m.Width - 110.f, 22.f}, 13.f, muted);
         if (choice == i)
-            glyph(ctx, L"\uE751", m.GetRight() - 33.f, top + 28.f, 13.5f, scaleAlpha(muted, alpha));
+            glyph(ctx, L"\uE751", m.GetRight() - 33.f, top + 28.f, 13.5f, muted);
     }
 }
 
 static void computeShieldPopRect() {
-    if (isHorizontal()) {
-        float w = 224.f;
-        shieldPopRect = {std::max(10.f, width - w - 12.f), HORIZ_BAR_H + 6.f, w, 232.f};
-    } else {
-        float w = std::max(176.f, side - 20.f);
-        shieldPopRect = {sidebarOriginX() + 10.f, 92.f, w, 232.f};
-    }
+    if (isHorizontal())
+        shieldPopRect = {std::max(10.f, width - 236.f), HORIZ_BAR_H + 6.f, 224.f, 232.f};
+    else if (side < 160.f) // opened from the floating address pill
+        shieldPopRect = {std::max(10.f, (width - 224.f) * 0.5f), 42.f, 224.f, 232.f};
+    else
+        shieldPopRect = {sidebarOriginX() + 10.f, 92.f, std::max(176.f, side - 20.f), 232.f};
 }
 
 static void drawShieldPopover(ID2D1DeviceContext *ctx) {
-    if (!shieldOpen || mode || (!isHorizontal() && side < 160.f))
-        return;
     DWORD accCol = activeAccentColor();
-    computeShieldPopRect();
     RectF pop = shieldPopRect;
-    // Real GPU frosted Gaussian blur replacing background pixels -> ZERO "Personal"/"PINNED" text bleed!
+    Fade fade(ctx, pop, popSpring.pos, -8.f);
+    hit(pop, ACT_NONE);
     drawFrostedSurface(ctx, pop, 12.f, 1, 0xf514121b, 0xe8161320, 0xee100e17);
 
     glyph(ctx, L"\uEA18", pop.X + 20.f, pop.Y + 21.f, 15.f,
@@ -535,8 +537,7 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     hit(cosRow, ACT_SHIELD_COSMETIC);
     box(ctx, cosRow, 8.f, cosRow.Contains(mx / dpi, my / dpi) ? 0x1cffffff : 0x10ffffff, 0x16ffffff);
     label(ctx, L"Cosmetic hiding", {cosRow.X + 10.f, cosRow.Y, cosRow.Width - 54.f, 34.f}, 11.5f, white);
-    drawToggleSwitch(ctx, {cosRow.GetRight() - 42.f, cosRow.Y + 8.f, 34.f, 18.f}, settingsState.cosmeticFilter,
-                     accCol, 1.f);
+    drawToggleSwitch(ctx, {cosRow.GetRight() - 42.f, cosRow.Y + 8.f, 34.f, 18.f}, settingsState.cosmeticFilter);
 
     bool curOk = current();
     bool nsOn = curOk && currentPageNightShade();
@@ -546,7 +547,7 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     box(ctx, nsRow, 8.f, curOk && nsRow.Contains(mx / dpi, my / dpi) ? 0x1cffffff : 0x10ffffff, 0x16ffffff);
     label(ctx, L"Night Shade", {nsRow.X + 10.f, nsRow.Y, nsRow.Width - 54.f, 34.f}, 11.5f,
           curOk ? white : dim);
-    drawToggleSwitch(ctx, {nsRow.GetRight() - 42.f, nsRow.Y + 8.f, 34.f, 18.f}, nsOn, accCol,
+    drawToggleSwitch(ctx, {nsRow.GetRight() - 42.f, nsRow.Y + 8.f, 34.f, 18.f}, nsOn,
                      curOk ? 1.f : 0.45f);
 
     bool isAl = curOk && currentPageAllowlisted();
@@ -565,21 +566,18 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
 
 static void computeDownloadsPopRect() {
     float h = downloads::items.empty() ? 108.f : std::min(300.f, 82.f + float(downloads::items.size()) * 54.f);
-    if (isHorizontal()) {
-        float w = 264.f;
-        dlPopRect = {std::max(10.f, width - w - 12.f), HORIZ_BAR_H + 6.f, w, h};
+    if (isHorizontal() || side < 160.f) {
+        dlPopRect = {std::max(10.f, width - 276.f), isHorizontal() ? HORIZ_BAR_H + 6.f : 12.f, 264.f, h};
     } else {
-        float w = std::max(180.f, side - 20.f);
-        dlPopRect = {sidebarOriginX() + 10.f, std::max(16.f, height - 52.f - h), w, h};
+        dlPopRect = {sidebarOriginX() + 10.f, std::max(16.f, height - 52.f - h), std::max(180.f, side - 20.f), h};
     }
 }
 
 static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
-    if (!downloadsOpen || mode)
-        return;
     DWORD accCol = activeAccentColor();
-    computeDownloadsPopRect();
     RectF pop = dlPopRect;
+    Fade fade(ctx, pop, popSpring.pos, isHorizontal() ? -8.f : 8.f);
+    hit(pop, ACT_NONE);
     drawFrostedSurface(ctx, pop, 12.f, 1, 0xf514121b, 0xe8161320, 0xee100e17);
 
     glyph(ctx, L"\uE896", pop.X + 20.f, pop.Y + 20.f, 14.f, accCol);
@@ -614,7 +612,7 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
             meta = L"Interrupted";
         }
         label(ctx, meta, {row.X + 10.f, row.Y + 23.f, row.Width - 74.f, 16.f}, 10.f,
-              it.state == 1 ? 0xffff8f8a : muted);
+              it.state != 0 && it.state != 2 ? 0xffff8f8a : muted);
 
         if (it.state == 0) {
             float prog = it.total > 0 ? std::clamp(float(double(it.received) / double(it.total)), 0.04f, 1.f)
@@ -640,18 +638,9 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
 }
 
 static void drawHistoryModal(ID2D1DeviceContext *ctx) {
-    if (!historyOpen || mode)
-        return;
     DWORD accCol = activeAccentColor();
-    float mw = std::min(width - 64.f, 580.f);
-    float mh = std::min(height - 80.f, 470.f);
-    historyRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
-    RectF m = historyRect;
-    drawCachedModalShadow(ctx, m, int(std::round(mw)), int(std::round(mh)), 1.f);
-    gpu.fillBlurredRounded(ctx, 0, m.toD2D(), 16.f, 0.90f, false);
-    boxGradV(ctx, m, 16.f, 0xcc15121c, 0xd40e0c14);
-    topSheen(ctx, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, 14.f, 0x26ffffff);
-    box(ctx, m, 16.f, 0, 0x2cffffff);
+    const RectF m = historyRect;
+    drawModalSurface(ctx, m, 16.f, 0xcc15121c, 0xd40e0c14);
 
     glyph(ctx, L"\uE81C", m.X + 26.f, m.Y + 26.f, 15.f, accCol);
     label(ctx, L"History", {m.X + 42.f, m.Y + 11.f, 140.f, 28.f}, 16.f, white, true);
@@ -659,7 +648,7 @@ static void drawHistoryModal(ID2D1DeviceContext *ctx) {
     RectF clrBtn{m.GetRight() - 126.f, m.Y + 13.f, 76.f, 26.f};
     RectF clsBtn{m.GetRight() - 42.f, m.Y + 13.f, 28.f, 26.f};
     hit(clrBtn, ACT_HIST_CLEAR_ALL);
-    hit(clsBtn, ACT_HIST_CLOSE);
+    hit(clsBtn, ACT_SET_CLOSE);
     box(ctx, clrBtn, 7.f, clrBtn.Contains(mx / dpi, my / dpi) ? 0x30ff6b6b : 0x16ffffff, 0x20ffffff);
     label(ctx, L"Clear All", clrBtn, 11.f, white, true, true);
     box(ctx, clsBtn, 7.f, clsBtn.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x16ffffff);
@@ -668,48 +657,41 @@ static void drawHistoryModal(ID2D1DeviceContext *ctx) {
     RectF sbox{m.X + 14.f, m.Y + 48.f, m.Width - 28.f, 34.f};
     box(ctx, sbox, 9.f, 0x2a000000, 0x20ffffff);
     glyph(ctx, L"\uE721", sbox.X + 18.f, sbox.Y + 17.f, 13.f, muted);
-    label(ctx, historyQuery.empty() ? L"Search history title or URL…" : historyQuery,
-          {sbox.X + 34.f, sbox.Y, sbox.Width - 44.f, 34.f}, 12.5f, historyQuery.empty() ? dim : white);
-
-    filteredHistoryIndices.clear();
-    for (int i = int(recent.size()) - 1; i >= 0; i--) {
-        const auto &p = recent[i];
-        if (!historyQuery.empty() && !StrStrIW(p.name.c_str(), historyQuery.c_str()) &&
-            !StrStrIW(p.url.c_str(), historyQuery.c_str()))
-            continue;
-        filteredHistoryIndices.push_back(i);
-    }
+    drawField(ctx, edit, {sbox.X + 34.f, sbox.Y + 2.f, sbox.Width - 44.f, 30.f}, 12.5f,
+              L"Search history title or URL…");
 
     float listTop = m.Y + 94.f;
     float listBot = m.GetBottom() - 14.f;
     float rowH = 44.f;
     historyLimit = std::max(0.f, float(filteredHistoryIndices.size()) * rowH - (listBot - listTop));
     historyOffset = std::clamp(historyOffset, 0.f, historyLimit);
+    historyScrollTarget = std::clamp(historyScrollTarget, 0.f, historyLimit);
 
     ctx->PushAxisAlignedClip(D2D1::RectF(m.X + 8.f, listTop, m.GetRight() - 8.f, listBot),
                              D2D1_ANTIALIAS_MODE_ALIASED);
     if (filteredHistoryIndices.empty()) {
-        label(ctx, historyQuery.empty() ? L"No browsing history yet" : L"No matching history items",
+        label(ctx, recent.empty() ? L"No browsing history yet" : L"No matching history items",
               {m.X, listTop, m.Width, listBot - listTop}, 12.5f, dim, false, true);
     } else {
         float y = listTop - historyOffset;
+        box(ctx, {m.X + 14.f, y + rowH * rowSpring.pos, m.Width - 28.f, 40.f}, 8.f, 0x1affffff);
         for (int idx = 0; idx < int(filteredHistoryIndices.size()); idx++) {
-            int ri = filteredHistoryIndices[idx];
-            const auto &p = recent[ri];
+            if (filteredHistoryIndices[idx] >= int(recent.size()))
+                break;
+            const auto &p = recent[filteredHistoryIndices[idx]];
             RectF r{m.X + 14.f, y, m.Width - 28.f, 40.f};
             if (r.GetBottom() > listTop && r.Y < listBot) {
                 RectF area = r;
                 area.Intersect({m.X, listTop, m.Width, listBot - listTop});
-                bool hot = area.Contains(mx / dpi, my / dpi);
-                hit(area, ACT_HIST_OPEN_ROW, ri);
-                if (hot)
-                    box(ctx, r, 8.f, 0x1affffff);
+                hit(area, ACT_HIST_OPEN_ROW, idx);
                 drawFaviconOrBrand(ctx, p.host, r.X + 18.f, r.Y + 20.f, 16.f);
                 label(ctx, p.name, {r.X + 36.f, r.Y + 3.f, r.Width - 78.f, 18.f}, 12.f, white, true);
                 label(ctx, p.url, {r.X + 36.f, r.Y + 20.f, r.Width - 78.f, 15.f}, 10.f, dim);
                 RectF del{r.GetRight() - 30.f, r.Y + 8.f, 24.f, 24.f};
-                hit(del, ACT_HIST_DEL_ROW, ri);
-                if (hot || del.Contains(mx / dpi, my / dpi)) {
+                if (idx == choice) {
+                    RectF delArea = del;
+                    delArea.Intersect(area);
+                    hit(delArea, ACT_HIST_DEL_ROW, idx);
                     box(ctx, del, 6.f, del.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x14ffffff);
                     glyph(ctx, L"\uE711", del.X + 12.f, del.Y + 12.f, 9.5f, muted);
                 }
@@ -722,14 +704,7 @@ static void drawHistoryModal(ID2D1DeviceContext *ctx) {
                          historyScrollBarAlpha, 3.f, false);
 }
 
-static bool compactFloatPillVisible() {
-    return isSidebarLayout() && settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode &&
-           !findOpen && !historyOpen;
-}
-
 static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
-    if (!compactFloatPillVisible())
-        return;
     DWORD accCol = activeAccentColor();
     float leftEdge = isRightSidebar() ? 8.f : side;
     float rightEdge = isRightSidebar() ? (width - side) : (width - 8.f);
@@ -750,17 +725,10 @@ static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
 }
 
 static void drawFindBar(ID2D1DeviceContext *ctx) {
-    if (!findOpen || mode)
-        return;
     DWORD accCol = activeAccentColor();
-    float pad = activeCardPadding();
-    bool flush = pad <= 0.5f;
-    float bx = isHorizontal() ? pad : (isRightSidebar() ? pad : side);
-    float rightEdge = isHorizontal() ? (width - pad) : (isRightSidebar() ? (width - side) : (width - pad));
-    float topY = isHorizontal() ? (topBarSpring.pos + pad * 0.5f) : pad;
-    float bw = std::max(220.f, rightEdge - bx);
-    float bh = flush ? 40.f : 36.f;
-    RectF bar{bx, topY, bw, bh};
+    const RectF card = cardRect();
+    const bool flush = activeCardPadding() <= 0.5f;
+    RectF bar{card.X, card.Y - 40.f, card.Width, flush ? 40.f : 36.f};
     float rad = flush ? 0.f : 9.f;
     box(ctx, bar, rad, flush ? 0xee13111a : 0xd8181620, flush ? 0 : 0x22ffffff);
     if (flush)
@@ -770,26 +738,11 @@ static void drawFindBar(ID2D1DeviceContext *ctx) {
 
     float cy = bar.Y + bar.Height * 0.5f;
     glyph(ctx, L"\uE721", bar.X + 18.f, cy, 13.f, muted);
-    wstring fq;
-    if (findEdit) {
-        int len = GetWindowTextLengthW(findEdit);
-        if (len > 0) {
-            fq.resize(size_t(len));
-            GetWindowTextW(findEdit, fq.data(), len + 1);
-        }
-    }
-    RectF inputBox{bar.X + 34.f, cy - 13.f, std::max(80.f, bw - 210.f), 26.f};
+    RectF inputBox{bar.X + 34.f, cy - 13.f, std::max(80.f, bar.Width - 210.f), 26.f};
     box(ctx, inputBox, 7.f, 0x2c000000);
-    label(ctx, fq.empty() ? L"Find on page…" : fq, {inputBox.X + 8.f, inputBox.Y, inputBox.Width - 16.f, 25.f},
-          12.5f, fq.empty() ? dim : white);
-
-    wchar_t cntBuf[32] = {};
-    if (!fq.empty())
-        swprintf_s(cntBuf, L"%d / %d", findMatchCur, findMatchTotal);
-    else
-        wcscpy_s(cntBuf, L"0 / 0");
-    label(ctx, cntBuf, {bar.GetRight() - 168.f, bar.Y, 64.f, bar.Height}, 11.5f,
-          findMatchTotal > 0 ? accCol : dim, true, true);
+    drawField(ctx, findEdit, {inputBox.X + 8.f, inputBox.Y, inputBox.Width - 16.f, 26.f}, 12.5f, L"Find on page…");
+    label(ctx, std::to_wstring(findMatchCur) + L" / " + std::to_wstring(findMatchTotal),
+          {bar.GetRight() - 168.f, bar.Y, 64.f, bar.Height}, 11.5f, findMatchTotal > 0 ? accCol : dim, true, true);
 
     RectF prevB{bar.GetRight() - 102.f, cy - 13.f, 28.f, 26.f};
     RectF nextB{bar.GetRight() - 70.f, cy - 13.f, 28.f, 26.f};
@@ -806,20 +759,10 @@ static void drawFindBar(ID2D1DeviceContext *ctx) {
 }
 
 static void drawPeekHeader(ID2D1DeviceContext *ctx) {
-    if (!peekOpen || mode)
-        return;
     DWORD accCol = activeAccentColor();
-    float leftEdge = isHorizontal() ? 8.f : (isRightSidebar() ? 8.f : side);
-    float rightEdge = isHorizontal() ? (width - 8.f) : (isRightSidebar() ? (width - side) : (width - 8.f));
-    float topBase = isHorizontal() ? (topBarSpring.pos + 4.f) : 8.f;
-    float cardW = std::max(300.f, rightEdge - leftEdge);
-    float cardH = std::max(260.f, height - topBase - 8.f);
-    float pw = std::min(cardW - 44.f, 820.f);
-    float ph = std::min(cardH - 44.f, 560.f);
-    float px0 = leftEdge + (cardW - pw) * 0.5f;
-    float py0 = topBase + (cardH - ph) * 0.5f;
-
-    RectF frame{px0 - 6.f, py0 - 6.f, pw + 12.f, ph + 12.f};
+    const RectF r = peekRect();
+    const float px0 = r.X, py0 = r.Y, pw = r.Width;
+    RectF frame{px0 - 6.f, py0 - 6.f, pw + 12.f, r.Height + 12.f};
     box(ctx, frame, 16.f, 0xe815131d, 0x3cffffff);
     topSheen(ctx, frame, 16.f, 0x2affffff);
 
@@ -857,10 +800,8 @@ static void drawPeekHeader(ID2D1DeviceContext *ctx) {
 }
 
 static void drawContextMenu(ID2D1DeviceContext *ctx) {
-    if (!contextOpen || contextItems.empty())
-        return;
-    box(ctx, {contextRect.X + 1.f, contextRect.Y + 4.f, contextRect.Width, contextRect.Height}, 11.f,
-        0x48000000);
+    Fade fade(ctx, contextRect, popSpring.pos, -8.f);
+    hit(contextRect, ACT_NONE);
     drawFrostedSurface(ctx, contextRect, 11.f, 2, 0xee191722, 0xe01a1724, 0xe812101a, 0x36ffffff,
                        0x22ffffff);
     for (int i = 0; i < int(contextItems.size()); i++) {
@@ -937,7 +878,7 @@ static void drawTrafficDots(ID2D1DeviceContext *ctx, float x0, float yCenter, bo
         dot(ctx, x, yCenter, 8.f, fill);
         DWORD iconCol = btnHot ? 0xffffffff
                         : tHot ? 0xebffffff
-                               : lerpColor(0x9ce2e0ea, 0xd8f5f5f7, trafficHover);
+                               : lerpColor(0xd8efedf5, 0xebffffff, trafficHover);
         glyph(ctx, glyphs[i], x, yCenter, 7.2f, iconCol);
     }
 }
@@ -949,7 +890,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     float curSideW = side;
     ctx->PushAxisAlignedClip(D2D1::RectF(ox, 0.f, ox + curSideW, height), D2D1_ANTIALIAS_MODE_ALIASED);
     DWORD accCol = activeAccentColor();
-    bool compact = settingsState.compactTabs || flagCompact || settingsState.tabDensity == 2;
+    bool compact = settingsState.compactTabs || settingsState.tabDensity == 2;
     bool airy = !compact && settingsState.tabDensity == 0;
     float rowH = compact ? 30.f : (airy ? 42.f : 37.f);
     float rowPitch = compact ? 33.f : (airy ? 46.f : 41.f);
@@ -978,11 +919,11 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     DWORD barFill = barHot ? 0x1effffff : 0x1408060c;
     box(ctx, bar, 10.f, barFill);
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
-          ox + 27.f, 68.f, 13.5f, current() ? muted : 0x99d0ceda);
+          ox + 27.f, 68.f, 13.5f, muted);
     bool showZoom = current() && currentZoomPct != 100;
     float rightPad = showZoom ? 124.f : 86.f;
     label(ctx, current() ? tabs[selected].host : L"Search or enter address",
-          {ox + 41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
+          {ox + 41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : muted);
     if (showZoom) {
         RectF zb{ox + curSideW - 84.f, 57.f, 38.f, 22.f};
         hit(zb, ACT_ZOOM_RESET);
@@ -1062,8 +1003,6 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
 
     bool hasPinned = std::any_of(tabs.begin(), tabs.end(), [](const Page &p) { return p.pinned; });
     bool hasFolders = !folders.empty();
-    if (reveal && current())
-        reveal = false;
 
     ctx->PushAxisAlignedClip(D2D1::RectF(ox, top, ox + curSideW, std::max(top + 1.f, bottom)),
                              D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1081,7 +1020,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         if (over(chip))
             box(ctx, chip, 6.f, 0x0effffff);
         glyph(ctx, folded ? L"\uE76C" : L"\uE70D", ox + 20.f, chip.Y + 12.f, 8.5f, dim);
-        label(ctx, L"PINNED", {ox + 30.f, chip.Y, std::max(10.f, curSideW - 72.f), 24.f}, 10.f, dim, true);
+        label(ctx, L"PINNED", {ox + 30.f, chip.Y, std::max(10.f, curSideW - 72.f), 24.f}, 10.f, muted, true);
         RectF fAdd{ox + curSideW - 32.f, chip.Y + 2.f, 20.f, 20.f};
         if (chip.Y >= top - 4.f && chip.GetBottom() <= bottom + 4.f)
             hit(fAdd, ACT_OPEN_NEW_FOLDER);
@@ -1091,7 +1030,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         line(ctx, ox + 14.f, y + 31.f, ox + curSideW - 14.f, y + 31.f, 0x14ffffff);
         y += 38.f;
     } else {
-        label(ctx, L"PINNED", {ox + 14.f, y, curSideW - 56.f, 20.f}, 10.f, dim, true);
+        label(ctx, L"PINNED", {ox + 14.f, y, curSideW - 56.f, 20.f}, 10.f, muted, true);
         RectF fAdd{ox + curSideW - 32.f, y, 20.f, 20.f};
         if (y >= top - 4.f && y + 20.f <= bottom + 4.f)
             hit(fAdd, ACT_OPEN_NEW_FOLDER);
@@ -1175,7 +1114,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     }
 
     float todayHeaderY = y;
-    label(ctx, L"TODAY", {ox + 14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, dim, true);
+    label(ctx, L"TODAY", {ox + 14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, muted, true);
     float unpinnedY = todayHeaderY + 23.f;
     for (int i = 0; i < int(tabs.size()); i++) {
         if (tabs[i].pinned)
@@ -1236,7 +1175,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         float textRightPad = hot ? 130.f : (showAudio ? 88.f : 68.f);
         label(ctx, p.name,
               {ox + 45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
-              compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : 0xffc6c4d2, alphaMul));
+              compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : soft, alphaMul));
         if (hot) {
             if (i != selected) {
                 glyph(ctx, L"\uE740", ox + curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
@@ -1264,9 +1203,9 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         }
     }
 
-    if (draggingTab && dragInsertY >= top - 4.f && dragInsertY <= bottom + 4.f) {
-        line(ctx, ox + 14.f, dragInsertY, ox + curSideW - 14.f, dragInsertY, accCol, 2.2f);
-        dot(ctx, ox + 14.f, dragInsertY, 3.6f, accCol);
+    if (draggingTab && dragInsertAt >= top - 4.f && dragInsertAt <= bottom + 4.f) {
+        line(ctx, ox + 14.f, dragInsertAt, ox + curSideW - 14.f, dragInsertAt, accCol, 2.2f);
+        dot(ctx, ox + 14.f, dragInsertAt, 3.6f, accCol);
     }
 
     // Flat ghost "+ New Tab" row (zero box, zero border; soft hover fill only!).
@@ -1277,13 +1216,23 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     bool addHot = over(add) || mode == 10;
     if (addHot)
         box(ctx, add, 9.f, 0x14ffffff);
-    glyph(ctx, L"\uE710", ox + 28.f, addY + add.Height * 0.5f, 13.f, addHot ? white : 0xff9e9cab);
+    glyph(ctx, L"\uE710", ox + 28.f, addY + add.Height * 0.5f, 13.f, addHot ? white : muted);
     label(ctx, L"New Tab", {ox + 44.f, addY, std::max(10.f, curSideW - 72.f), add.Height - 1.f},
-          compact ? 12.f : 13.f, addHot ? white : 0xffb8b6c4, false);
+          compact ? 12.f : 13.f, addHot ? white : soft);
 
     limit = std::max(0.f, addY + 44.f + offset - bottom);
     ctx->PopAxisAlignedClip();
 
+    // Bring a newly selected tab into view.
+    if (reveal && targetPillY >= 0.f) {
+        reveal = false;
+        float at = targetPillY + offset - top, want = std::clamp(offset, at + rowH + 8.f - (bottom - top), at - 8.f);
+        scrollTarget = std::clamp(want, 0.f, limit);
+        if (!effectiveAnim())
+            offset = scrollTarget;
+        else if (std::abs(scrollTarget - offset) > 0.2f)
+            kickAnim();
+    }
     if (offset > limit)
         offset = limit;
     if (scrollTarget > limit)
@@ -1453,15 +1402,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
 
         // Gliding whisper-soft active tab pill.
         if (activeTargetX >= 0.f) {
-            if (!hTabPillValid || !effectiveAnim()) {
-                hTabPillX.snap(activeTargetX);
-                hTabPillW.snap(activeTargetW);
-                hTabPillValid = true;
-            } else {
-                hTabPillX.snap(activeTargetX);
-                hTabPillW.snap(activeTargetW);
-            }
-            RectF pill{hTabPillX.pos, cy - 14.f, hTabPillW.pos, 28.f};
+            RectF pill{activeTargetX, cy - 14.f, activeTargetW, 28.f};
             int tStyle = std::clamp(settingsState.activeTabStyle, 0, 2);
             if (tStyle == 1) {
                 box(ctx, pill, 9.f, 0x0affffff);
@@ -1472,8 +1413,6 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             } else {
                 box(ctx, pill, 9.f, 0x1effffff);
             }
-        } else {
-            hTabPillValid = false;
         }
 
         for (const auto &sl : lastHTabSlots) {
@@ -1496,7 +1435,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
                 bool showZoom = isAct && currentZoomPct != 100 && sl.w > 130.f;
                 float rPad = showZoom ? 62.f : (hot && !isAct && sl.w >= 76.f ? 26.f : 10.f);
                 wstring displayTxt = isAct ? (p.name.empty() ? p.host : p.name) : p.name;
-                DWORD txtCol = scaleAlpha(isAct ? white : 0xffdcdbe8, expandT);
+                DWORD txtCol = scaleAlpha(isAct ? white : soft, expandT);
                 label(ctx, displayTxt, {tr.X + 27.f, tr.Y, std::max(4.f, tr.Width - 27.f - rPad), 27.f},
                       12.f, txtCol, isAct);
                 if (showZoom) {
@@ -1524,6 +1463,9 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
               12.f, dim);
         x = urlGhost.GetRight() + 4.f;
     }
+
+    if (draggingTab && dragInsertAt >= 0.f)
+        line(ctx, dragInsertAt, cy - 12.f, dragInsertAt, cy + 12.f, accCol, 2.2f);
 
     // Flat ghost '+' button (New Tab).
     if (x + 26.f <= rightStart - 6.f) {
@@ -1553,38 +1495,69 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     ctx->PopAxisAlignedClip();
 }
 
+// Centre of the × that appears on the divider between two pages.
+static D2D1_POINT_2F splitCloseCentre() { return {splitDividerX, cardRect().Y + 21.f}; }
+static bool splitCloseShown() { return splitActive() && !mode && !peekOpen && splitHoverAlpha > 0.15f; }
+
 static void drawSplitDivider(ID2D1DeviceContext *ctx) {
-    if (!splitActive() || mode || !IsWindowVisible(panel))
-        return;
     DWORD accCol = activeAccentColor();
-    float top = isHorizontal() ? (topBarSpring.pos + (findOpen ? 44.f : 4.f)) : (findOpen ? 48.f : 8.f);
-    float h = std::max(20.f, height - top - 8.f);
-    // Razor-sleek 6px gap: whisper-thin 1px hairline blooming into 2px accent grip on hover!
+    const RectF card = cardRect();
+    // Whisper-thin hairline that blooms into an accent grip on hover.
     float lineW = 1.f + splitHoverAlpha * 1.2f;
-    DWORD lineCol = lerpColor(0x24ffffff, accCol, splitHoverAlpha);
-    box(ctx, {splitDividerX - lineW * 0.5f, top + 6.f, lineW, std::max(16.f, h - 12.f)}, lineW * 0.5f,
-        lineCol);
-    if (splitHoverAlpha > 0.05f) {
-        box(ctx, {splitDividerX - 1.5f, top + h * 0.5f - 24.f, 3.f, 48.f}, 1.5f,
+    box(ctx, {splitDividerX - lineW * 0.5f, card.Y + 6.f, lineW, std::max(16.f, card.Height - 12.f)}, lineW * 0.5f,
+        lerpColor(0x24ffffff, accCol, splitHoverAlpha));
+    if (splitHoverAlpha > 0.05f)
+        box(ctx, {splitDividerX - 1.5f, card.Y + card.Height * 0.5f - 24.f, 3.f, 48.f}, 1.5f,
             scaleAlpha(accCol, splitHoverAlpha));
+    if (splitCloseShown()) {
+        auto c = splitCloseCentre();
+        RectF r{c.x - 11.f, c.y - 11.f, 22.f, 22.f};
+        hit(r, ACT_SPLIT_CLOSE);
+        dot(ctx, c.x, c.y, 11.f, over(r) ? 0xffe6524a : 0xff24212e);
+        glyph(ctx, L"\uE711", c.x, c.y, 9.5f, white);
     }
 }
 
-static void renderChromeOnce() {
-    // Prepare cached 1/4-res GPU shadow BEFORE BeginDraw (switches render target briefly).
-    bool wantModal = mode || modalSpring.pos > 0.004f;
-    bool wantHistShadow = historyOpen && !mode;
-    float setW = std::min(width - 56.f, 780.f);
-    float setH = std::min(height - 52.f, 590.f);
-    if (wantModal) {
-        if (modalVisualMode == 91)
-            gpu.ensureModalShadow(int(std::round(setW)), int(std::round(setH)));
-        else if (modal.Width > 0.f && modal.Height > 0.f)
-            gpu.ensureModalShadow(int(std::round(modal.Width)), int(std::round(modal.Height)));
-    } else if (wantHistShadow) {
-        float hw = std::min(width - 64.f, 580.f), hh = std::min(height - 80.f, 470.f);
-        gpu.ensureModalShadow(int(std::round(hw)), int(std::round(hh)));
+static bool shieldShown() { return shieldOpen && !mode; }
+static bool downloadsShown() { return downloadsOpen && !mode; }
+static bool contextShown() { return contextOpen && !contextItems.empty() && !mode; }
+
+// Chrome drawn above the live page. The page windows are cut away underneath it.
+struct Hole {
+    RectF rect;
+    float radius;
+};
+static vector<Hole> chromeHoles() {
+    vector<Hole> holes;
+    if (mode)
+        return holes;
+    if (peekOpen) {
+        RectF r = peekRect();
+        holes.push_back({{r.X - 6.f, r.Y - 6.f, r.Width + 12.f, r.Height + 12.f}, 16.f});
     }
+    if (shieldShown()) {
+        computeShieldPopRect();
+        holes.push_back({shieldPopRect, 12.f});
+    }
+    if (downloadsShown()) {
+        computeDownloadsPopRect();
+        holes.push_back({dlPopRect, 12.f});
+    }
+    if (contextShown())
+        holes.push_back({contextRect, 11.f});
+    if (splitCloseShown()) {
+        auto c = splitCloseCentre();
+        holes.push_back({{c.x - 12.f, c.y - 12.f, 24.f, 24.f}, 12.f});
+    }
+    return holes;
+}
+static void renderChromeOnce() {
+    layoutPanelOnly();
+    // The shadow uses its own render target, so it must be ready before BeginDraw.
+    const bool wantModal = mode || modalSpring.pos > 0.004f;
+    const RectF modalAt = modalRect();
+    if (wantModal && modalAt.Width > 0.f)
+        gpu.ensureModalShadow(int(std::round(modalAt.Width)), int(std::round(modalAt.Height)));
 
     if (!gpu.beginFrame())
         return;
@@ -1594,39 +1567,24 @@ static void renderChromeOnce() {
     drawWindowBackdrop(ctx, width, height);
 
     hits.clear();
-    float pad = activeCardPadding();
-    float cardTop = pad;
-    float cardLeft = pad;
-    float cardRight = width - pad;
-    if (isHorizontal()) {
-        float tBase = topBarSpring.pos;
-        cardTop = findOpen && !mode ? (tBase + 40.f + pad * 0.5f) : std::max(pad, tBase);
-        cardLeft = pad;
-        cardRight = width - pad;
-    } else {
-        cardTop = findOpen && !mode ? (40.f + pad) : (compactFloatPillVisible() ? (32.f + pad) : pad);
-        cardLeft = isRightSidebar() ? pad : side;
-        cardRight = isRightSidebar() ? (width - side) : (width - pad);
-    }
-    RectF card{cardLeft, cardTop, std::max(1.f, cardRight - cardLeft),
-               std::max(1.f, height - cardTop - pad)};
+    if (mode != MODE_SETTINGS)
+        controls.clear();
+    const RectF card = cardRect();
     if (!IsWindowVisible(panel)) {
         backdrop(ctx, card);
-        if (!mode && !historyOpen && !(isHorizontal() && (shieldOpen || downloadsOpen || contextOpen)) &&
-            modalSpring.pos < 0.05f && (paused || failed || !owner)) {
-            float cx = card.X + card.Width * 0.5f, cy = height * 0.5f;
-            RectF action{cx - 130.f, cy - 24.f, 260.f, 48.f};
-            box(ctx, action, 14.f, 0xc218161f, 0x26ffffff);
-            topSheen(ctx, action, 14.f, 0x18ffffff);
+        if (!mode && !peekOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
+            const float cx = card.X + card.Width * 0.5f, cy = card.Y + card.Height * 0.5f;
+            const wchar_t *text = failed ? L"Retry" : paused ? L"Wake tab" : L"New tab";
+            const wchar_t *keys = failed ? L"Ctrl R" : paused ? L"Ctrl H" : L"Ctrl T";
+            RectF action{cx - 92.f, cy - 21.f, 184.f, 42.f}, badge{cx + 34.f, cy - 11.f, 48.f, 22.f};
+            box(ctx, action, 21.f, action.Contains(mx / dpi, my / dpi) ? 0xd22a2734 : 0xb41a1822, 0x22ffffff);
             hit(action, failed ? 61 : paused ? 16 : 10);
-            float pulse = paused ? (0.65f + 0.35f * (0.5f + 0.5f * sinf(breathPhase))) : 1.f;
-            DWORD accCol = activeAccentColor();
-            glyph(ctx, paused ? L"\uE708" : L"\uE721", cx - 101.f, cy, 17.f, scaleAlpha(accCol, pulse));
-            label(ctx,
-                  failed   ? L"Retry"
-                  : paused ? L"Wake tab"
-                           : L"New Tab     ·     Ctrl T",
-                  {cx - 90.f, cy - 24.f, 192.f, 47.f}, 14.5f, white, true, true);
+            float pulse = paused ? 0.65f + 0.35f * (0.5f + 0.5f * sinf(breathPhase)) : 1.f;
+            glyph(ctx, failed ? L"\uE72C" : paused ? L"\uE708" : L"\uE710", cx - 68.f, cy, 14.f,
+                  scaleAlpha(activeAccentColor(), pulse));
+            label(ctx, text, {cx - 50.f, cy - 21.f, 84.f, 41.f}, 13.5f, white, true);
+            box(ctx, badge, 11.f, 0x14ffffff);
+            label(ctx, keys, badge, 10.5f, muted, false, true);
             if (failed)
                 label(ctx, errorText, {cx - 200.f, cy - 70.f, 400.f, 40.f}, 16.5f, white, true, true);
         }
@@ -1635,7 +1593,7 @@ static void renderChromeOnce() {
         drawFindBar(ctx);
     else if (compactFloatPillVisible())
         drawCompactFloatingUrlPill(ctx);
-    if (splitActive() && !mode)
+    if (splitActive() && !mode && IsWindowVisible(panel))
         drawSplitDivider(ctx);
     if (peekOpen && !mode)
         drawPeekHeader(ctx);
@@ -1644,38 +1602,24 @@ static void renderChromeOnce() {
     else
         sidebarPaint(ctx);
 
+    if (wantModal) // quiet the whole window so the modal stands out
+        box(ctx, {0.f, 0.f, width, height}, 0.f, scaleAlpha(0x5c0a090e, std::clamp(modalSpring.pos, 0.f, 1.f)));
+
     // Real GPU frosted Gaussian blur pass ONLY when an overlay/popover is open & overlay_blur > 0!
     float blurSigma = activeBlurSigma();
-    bool wantShield = shieldOpen && !mode && (isHorizontal() || side >= 160.f);
-    bool wantDl = downloadsOpen && !mode;
-    bool wantHist = historyOpen && !mode;
-    bool wantCtx = contextOpen && !contextItems.empty() && !mode;
-    bool anyOverlay = (wantModal || wantShield || wantDl || wantHist || wantCtx) && blurSigma > 0.5f;
-    if (anyOverlay) {
+    bool wantShield = shieldShown(), wantDl = downloadsShown(), wantCtx = contextShown();
+    if ((wantModal || wantShield || wantDl || wantCtx) && blurSigma > 0.5f) {
         hadBlurOverlayLastFrame = true;
         if (gpu.beginOverlayPass()) {
-            if (wantModal) {
-                if (modalVisualMode == 91)
-                    gpu.bakeBlurSlot(0, (width - setW) * 0.5f, (height - setH) * 0.5f, setW, setH,
-                                     blurSigma);
-                else if (modal.Width > 0.f && modal.Height > 0.f)
-                    gpu.bakeBlurSlot(0, modal.X, modal.Y, modal.Width, modal.Height,
-                                     std::max(1.f, blurSigma * 0.85f));
-            } else if (wantHist) {
-                float mw = std::min(width - 64.f, 580.f), mh = std::min(height - 80.f, 470.f);
-                gpu.bakeBlurSlot(0, (width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh, blurSigma);
-            }
-            if (wantShield) {
-                computeShieldPopRect();
-                gpu.bakeBlurSlot(1, shieldPopRect.X, shieldPopRect.Y, shieldPopRect.Width,
-                                 shieldPopRect.Height, blurSigma);
-            } else if (wantDl) {
-                computeDownloadsPopRect();
-                gpu.bakeBlurSlot(1, dlPopRect.X, dlPopRect.Y, dlPopRect.Width, dlPopRect.Height, blurSigma);
-            }
+            auto bake = [&](int slot, const RectF &r, float sigma) {
+                gpu.bakeBlurSlot(slot, r.X, r.Y, r.Width, r.Height, std::max(1.f, sigma));
+            };
+            if (wantModal && modalAt.Width > 0.f)
+                bake(0, modalAt, blurSigma);
+            if (wantShield || wantDl)
+                bake(1, wantShield ? shieldPopRect : dlPopRect, blurSigma);
             if (wantCtx)
-                gpu.bakeBlurSlot(2, contextRect.X, contextRect.Y, contextRect.Width, contextRect.Height,
-                                 std::max(1.f, blurSigma * 0.8f));
+                bake(2, contextRect, blurSigma * 0.8f);
             gpu.resumeFrame();
         }
     } else if (hadBlurOverlayLastFrame) {
@@ -1700,21 +1644,26 @@ static void renderChromeOnce() {
             D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), wRad, wRad),
             gpu.solid.Get(), 1.f);
     }
-    if (wantHist) {
-        hits.clear();
-        drawHistoryModal(ctx);
-    } else if (wantModal) {
+    if (wantModal) {
         if (mode)
             hits.clear();
-        drawModal(ctx);
+        size_t below = hits.size();
+        {
+            Fade fade(ctx, modalAt, modalSpring.pos, 14.f);
+            if (modalVisualMode == MODE_SETTINGS)
+                drawSettingsModal(ctx);
+            else if (modalVisualMode == MODE_HISTORY)
+                drawHistoryModal(ctx);
+            else
+                drawCommandBar(ctx);
+        }
+        if (!mode)
+            hits.erase(hits.begin() + ptrdiff_t(below), hits.end());
     }
 
-    if (!gpu.endFrameAndPresent(false) && gpu.deviceLost) {
-        if (gpu.rebuildDevice()) {
-            wallDirty = true;
-            previewDirty = true;
-            renderChromeOnce();
-        }
+    if (!gpu.endFrameAndPresent() && gpu.deviceLost && gpu.rebuildDevice()) {
+        wallDirty = previewDirty = bgMeshDirty = true;
+        renderChromeOnce();
     }
 }
 
@@ -1724,5 +1673,6 @@ static void renderChrome() {
         return;
     inRenderChrome = true;
     renderChromeOnce();
+    ValidateRect(win, nullptr);
     inRenderChrome = false;
 }

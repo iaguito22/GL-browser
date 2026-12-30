@@ -71,10 +71,18 @@ pub fn valid(s: Session) -> bool {
     true
 }
 
+priv fn read_session(path: str) -> Option<Session> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let s = std.json.decode<Session>(text) ?? return .None
+    if valid(s) { .Some(s) } else { .None }
+}
+
+pub fn backup_path(path: str) -> str { "${path}.bak" }
+
+// A damaged session falls back to the copy made at the last good start.
 pub fn load(path: str) -> Session needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) ?? return fresh()
-    let s = std.json.decode<Session>(text) ?? return fresh()
-    if valid(s) { s } else { fresh() }
+    if read_session(path) is .Some(s) { return s }
+    read_session(backup_path(path)) ?? fresh()
 }
 
 pub fn export_sync_json(s: Session) -> str {

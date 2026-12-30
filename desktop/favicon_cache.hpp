@@ -26,8 +26,6 @@ static wstring faviconPath(const wstring &dir, const wstring &key) {
     return dir + hex;
 }
 
-static size_t cachedFaviconCount() { return favLru.size(); }
-
 static void releaseFaviconCache() {
     favLru.clear();
     favIndex.clear();
