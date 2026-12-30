@@ -277,7 +277,7 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { card_padding: 20 } })
     apply(mut s, 37, 0, "reset_appearance=1")
     assert s.settings.transparency && s.settings.bg_mode == 1 && s.settings.bg_colors.is_empty()
-    assert s.settings.card_padding == 0 && s.settings.overlay_blur == 18 && s.settings.tab_density == 1
+    assert s.settings.card_padding == 6 && s.settings.overlay_blur == 18 && s.settings.tab_density == 1
     assert valid(s)
 
     // Single-entry history removal (action 49); empty text does NOT clear all.

@@ -223,15 +223,15 @@ struct SettingsState {
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
     int glassContrast = 50; // 0..100 text/card scrim boost
-    int rimOpacity = 0; // 0..100 hairline rim sheen (0 = seamless Zen, zero border!)
-    int cardPadding = 0; // 0..16 px around WebView card (0 = seamless Zen edge-to-edge!)
+    int rimOpacity = 0; // 0..100 hairline rim sheen (0 = seamless Zen, zero bright stroke!)
+    int cardPadding = 6; // 0..16 px glass frame wrapping around the webpage (6 = Zen default!)
     int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
     int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow
     int tabDensity = 1; // 0 = Airy, 1 = Regular, 2 = Compact
     int favLayout = 0; // 0 = Grid, 1 = Compact Strip, 2 = Hidden
     int sidebarWidth = 236;
     bool sidebarAutoReveal = true;
-    int cornerRadius = 11;
+    int cornerRadius = 10;
     int hibernateSecs = 15;
     int adblockLevel = 2;
     bool cosmeticFilter = true;

@@ -298,7 +298,8 @@ static void applyGlass(HWND window) {
 static LRESULT CALLBACK splitCloseProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_ERASEBKGND:
-        return 1;
+    case WM_NCPAINT:
+        return m == WM_ERASEBKGND ? 1 : 0;
     case WM_MOUSEMOVE: {
         if (!splitCloseHover) {
             splitCloseHover = true;
@@ -1579,14 +1580,14 @@ static void click(int a, int i) {
         settingsState.bgPerSpace = true;
         settingsState.glassContrast = 50;
         settingsState.rimOpacity = 0;
-        settingsState.cardPadding = 0;
+        settingsState.cardPadding = 6;
         settingsState.overlayBlur = 18;
         settingsState.activeTabStyle = 0;
         settingsState.tabDensity = 1;
         settingsState.favLayout = 0;
         settingsState.sidebarWidth = 236;
         settingsState.sidebarAutoReveal = true;
-        settingsState.cornerRadius = 11;
+        settingsState.cornerRadius = 10;
         settingsState.compactTabs = false;
         settingsState.compactFloatUrl = false;
         settingsState.tabLayout = 0;
@@ -1727,7 +1728,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return HTCLIENT;
     }
     case WM_ERASEBKGND:
-        return 1;
+    case WM_NCPAINT:
+        return m == WM_ERASEBKGND ? 1 : 0;
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_SETTINGCHANGE:
         updateAnimPref();
@@ -2169,8 +2171,10 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     dpi = GetDpiForSystem() / 96.f;
     int w = std::min<int>(area.right - area.left - px(50), px(1300));
     int h = std::min<int>(area.bottom - area.top - px(50), px(865));
+    // WS_CAPTION + WS_THICKFRAME (without WS_SYSMENU) + WM_NCCALCSIZE=0 + WM_NCPAINT=0:
+    // eliminates BOTH the 8px DWM Acrylic non-client ring AND ghost native caption buttons!
     win = CreateWindowExW(0, wc.lpszClassName, L"GL",
-                          WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU |
+                          WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
                               WS_CLIPCHILDREN,
                           (area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2, w, h, nullptr,
                           nullptr, instance, nullptr);
