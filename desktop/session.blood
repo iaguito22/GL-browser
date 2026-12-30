@@ -6,7 +6,12 @@ pub const MAX_RECENT: u64 = 48
 pub const MAX_CLOSED: u64 = 16
 pub const MAX_FOLDERS: u64 = 12
 pub const MAX_ALLOWLIST: u64 = 64
+pub const MAX_ZOOMS: u64 = 64
+pub const MAX_NIGHT_SHADE: u64 = 64
 pub const MAX_ACCENTS: u64 = 9
+pub const MAX_ICONS: u64 = 9
+pub const MIN_ZOOM_PCT: u64 = 50
+pub const MAX_ZOOM_PCT: u64 = 200
 pub const HIBERNATE_NS: u64 = 15000000000
 const NS_PER_SEC: u64 = 1000000000
 
@@ -36,10 +41,17 @@ pub struct Tab {
 pub struct Space {
     name: str
     accent: u64 = 0
+    icon: u64 = 0
     tabs: Vec<Tab> = []
     folders: Vec<Folder> = []
     selected: u64 = 0
     folded: bool = false
+}
+
+@derive(std.Json)
+pub struct DomainZoom {
+    host: str
+    pct: u64
 }
 
 @derive(std.Json)
@@ -53,8 +65,11 @@ pub struct Settings {
     cosmetic_filter: bool = true
     search_engine: u64 = 0
     compact_tabs: bool = false
+    compact_float_url: bool = true
     reduced_motion: bool = false
     allowlist: Vec<str> = []
+    zooms: Vec<DomainZoom> = []
+    night_shade_hosts: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -79,14 +94,16 @@ pub struct SyncBundle {
     spaces: Vec<Space> = []
     favorites: Vec<Page> = []
     recent: Vec<Page> = []
+    zooms: Vec<DomainZoom> = []
+    night_shade_hosts: Vec<str> = []
 }
 
 pub fn fresh() -> Session {
     Session {
         spaces: [
-            Space { name: "Personal", accent: 0 },
-            Space { name: "Work", accent: 1 },
-            Space { name: "Studio", accent: 2 },
+            Space { name: "Personal", accent: 0, icon: 0 },
+            Space { name: "Work", accent: 1, icon: 1 },
+            Space { name: "Studio", accent: 2, icon: 2 },
         ]
         favorites: [
             Page { url: "https://discord.com/app", title: "Discord" },
@@ -124,7 +141,7 @@ pub fn folder_index_by_id(w: Space, id: u64) -> Option<u64> {
 pub fn add_space(mut s: Session) {
     let n = s.spaces.len()
     if n < MAX_SPACES {
-        s.spaces.push(Space { name: "Space ${n + 1}", accent: n % MAX_ACCENTS })
+        s.spaces.push(Space { name: "Space ${n + 1}", accent: n % MAX_ACCENTS, icon: n % MAX_ICONS })
         s.current = n
         s.split_tab = 0
     }
@@ -262,6 +279,51 @@ pub fn set_space_accent(mut s: Session, accent: u64) {
     s.spaces[w].accent = accent % MAX_ACCENTS
 }
 
+pub fn set_space_icon(mut s: Session, icon: u64) {
+    let w = s.current
+    s.spaces[w].icon = icon % MAX_ICONS
+}
+
+pub fn move_tab_to_space(mut s: Session, tab_index: u64, target_space: u64) {
+    let w = s.current
+    if target_space >= s.spaces.len() || target_space == w { return }
+    if tab_index >= s.spaces[w].tabs.len() { return }
+    let moved = s.spaces[w].tabs.try_remove(tab_index) ?? return
+    if s.spaces[w].selected > tab_index || (s.spaces[w].selected > 0 && s.spaces[w].selected == s.spaces[w].tabs.len()) {
+        s.spaces[w].selected -= 1
+    }
+    if s.split_tab == moved.id || (s.split_tab != 0 && s.split_tab == active(s)) {
+        s.split_tab = 0
+    }
+    moved.folder_id = 0
+    s.spaces[target_space].tabs.push(move moved)
+}
+
+pub fn duplicate_tab(mut s: Session, index: u64) {
+    let w = s.current
+    let n = s.spaces[w].tabs.len()
+    if index >= n { return }
+    let src = s.spaces[w].tabs[index].clone()
+    s.serial += 1
+    let dst = index + 1
+    s.spaces[w].tabs.push(Tab {
+        id: s.serial,
+        page: move src.page,
+        scroll: 0,
+        pinned: src.pinned,
+        folder_id: src.folder_id,
+    })
+    let cur = n
+    while cur > dst {
+        let tmp = s.spaces[w].tabs[cur].clone()
+        s.spaces[w].tabs[cur] = s.spaces[w].tabs[cur - 1].clone()
+        s.spaces[w].tabs[cur - 1] = move tmp
+        cur -= 1
+    }
+    s.spaces[w].selected = dst
+    if src.pinned { s.spaces[w].folded = false }
+}
+
 pub fn toggle_split(mut s: Session, index: u64) {
     let w = s.current
     let n = s.spaces[w].tabs.len()
@@ -290,6 +352,12 @@ pub fn clamp_settings(mut st: Settings) {
     st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
     while st.allowlist.len() > MAX_ALLOWLIST {
         let _ = st.allowlist.try_remove(st.allowlist.len() - 1)
+    }
+    while st.zooms.len() > MAX_ZOOMS {
+        let _ = st.zooms.try_remove(st.zooms.len() - 1)
+    }
+    while st.night_shade_hosts.len() > MAX_NIGHT_SHADE {
+        let _ = st.night_shade_hosts.try_remove(st.night_shade_hosts.len() - 1)
     }
 }
 
@@ -345,6 +413,10 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let b = parse_bool_val(v) ?? return false
             s.settings.compact_tabs = b
         },
+        "compact_float_url" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.compact_float_url = b
+        },
         "reduced_motion" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.reduced_motion = b
@@ -365,8 +437,44 @@ priv struct SettingsPatch {
     cosmetic_filter: Option<bool> = .None
     search_engine: Option<u64> = .None
     compact_tabs: Option<bool> = .None
+    compact_float_url: Option<bool> = .None
     reduced_motion: Option<bool> = .None
     allowlist: Option<Vec<str>> = .None
+    zooms: Option<Vec<DomainZoom>> = .None
+    night_shade_hosts: Option<Vec<str>> = .None
+}
+
+pub fn clean_hosts(list: Vec<str>, limit: u64) -> Vec<str> {
+    let cleaned = Vec.new<str>()
+    for raw in list {
+        let dom = normalize_domain(raw)
+        if !dom.is_empty() && !cleaned.contains(dom) && cleaned.len() < limit {
+            cleaned.push(move dom)
+        }
+    }
+    cleaned
+}
+
+pub fn clean_zooms(list: Vec<DomainZoom>) -> Vec<DomainZoom> {
+    let cleaned = Vec.new<DomainZoom>()
+    for z in list {
+        let dom = normalize_domain(z.host)
+        if dom.is_empty() || z.pct == 0 { continue }
+        let pct = std.num.clamp(z.pct, MIN_ZOOM_PCT, MAX_ZOOM_PCT)
+        if pct == 100 { continue }
+        let replaced = for i in 0..cleaned.len() {
+            if cleaned[i].host == dom {
+                cleaned[i].pct = pct
+                break true
+            }
+        } else {
+            false
+        }
+        if !replaced && cleaned.len() < MAX_ZOOMS {
+            cleaned.push(DomainZoom { host: move dom, pct: pct })
+        }
+    }
+    cleaned
 }
 
 pub fn apply_settings_json(mut s: Session, text: str) -> bool {
@@ -383,16 +491,16 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.cosmetic_filter is .Some(v) { s.settings.cosmetic_filter = v }
     if patch.search_engine is .Some(v) { s.settings.search_engine = v }
     if patch.compact_tabs is .Some(v) { s.settings.compact_tabs = v }
+    if patch.compact_float_url is .Some(v) { s.settings.compact_float_url = v }
     if patch.reduced_motion is .Some(v) { s.settings.reduced_motion = v }
     if patch.allowlist is .Some(list) {
-        let cleaned = Vec.new<str>()
-        for raw in list {
-            let dom = normalize_domain(raw)
-            if !dom.is_empty() && !cleaned.contains(dom) && cleaned.len() < MAX_ALLOWLIST {
-                cleaned.push(move dom)
-            }
-        }
-        s.settings.allowlist = move cleaned
+        s.settings.allowlist = clean_hosts(list, MAX_ALLOWLIST)
+    }
+    if patch.zooms is .Some(list) {
+        s.settings.zooms = clean_zooms(list)
+    }
+    if patch.night_shade_hosts is .Some(list) {
+        s.settings.night_shade_hosts = clean_hosts(list, MAX_NIGHT_SHADE)
     }
     clamp_settings(mut s.settings)
     true
@@ -427,6 +535,37 @@ pub fn toggle_allowlist(mut s: Session, raw: str) -> bool {
     }
     if s.settings.allowlist.len() >= MAX_ALLOWLIST { return false }
     s.settings.allowlist.push(move dom)
+    true
+}
+
+pub fn set_domain_zoom(mut s: Session, raw_host: str, raw_pct: u64) -> bool {
+    let dom = normalize_domain(raw_host)
+    if dom.is_empty() { return false }
+    let pct = if raw_pct == 0 { 100 } else { std.num.clamp(raw_pct, MIN_ZOOM_PCT, MAX_ZOOM_PCT) }
+    for i in 0..s.settings.zooms.len() {
+        if s.settings.zooms[i].host == dom {
+            if pct == 100 { let _ = s.settings.zooms.try_remove(i) }
+            else { s.settings.zooms[i].pct = pct }
+            return true
+        }
+    }
+    if pct == 100 { return true }
+    if s.settings.zooms.len() >= MAX_ZOOMS { return false }
+    s.settings.zooms.push(DomainZoom { host: move dom, pct: pct })
+    true
+}
+
+pub fn toggle_night_shade(mut s: Session, raw: str) -> bool {
+    let dom = normalize_domain(raw)
+    if dom.is_empty() { return false }
+    for i in 0..s.settings.night_shade_hosts.len() {
+        if s.settings.night_shade_hosts[i] == dom {
+            let _ = s.settings.night_shade_hosts.try_remove(i)
+            return true
+        }
+    }
+    if s.settings.night_shade_hosts.len() >= MAX_NIGHT_SHADE { return false }
+    s.settings.night_shade_hosts.push(move dom)
     true
 }
 

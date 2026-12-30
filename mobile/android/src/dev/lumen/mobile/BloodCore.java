@@ -17,20 +17,18 @@ public final class BloodCore {
     private static String backendName = "fallback-java";
     private static long handle = 0L;
 
-    // Fast fallback ad/tracker suffixes matching core/navigation.blood
+    public static final int CMD_SET_ADBLOCK_LEVEL = 77;
+    public static final int CMD_EXPORT_SYNC = 80;
+    public static final int CMD_IMPORT_SYNC = 81;
+
+    // Minimal fallback suffixes used ONLY if native liblumen_jni.so fails to load.
     private static final String[] BLOCKED_SUFFIXES = {
             "doubleclick.net", "googlesyndication.com", "googleadservices.com",
             "google-analytics.com", "googletagmanager.com", "googletagservices.com",
-            "adservice.google.com", "pagead2.googlesyndication.com", "ads.google.com",
-            "adsystem.com", "adnxs.com", "adsrvr.org", "adroll.com", "criteo.com",
-            "criteo.net", "outbrain.com", "taboola.com", "scorecardresearch.com",
-            "quantserve.com", "hotjar.com", "mixpanel.com", "amplitude.com",
-            "segment.io", "segment.com", "heapanalytics.com", "fullstory.com",
-            "clarity.ms", "connect.facebook.net", "pixel.facebook.com",
-            "analytics.tiktok.com", "ads-twitter.com", "bat.bing.com",
-            "moatads.com", "pubmatic.com", "rubiconproject.com", "openx.net",
-            "casalemedia.com", "smartadserver.com", "branch.io", "appsflyer.com",
-            "adjust.com", "bugsnag.com", "sentry.io", "chartbeat.com"
+            "adservice.google.com", "adnxs.com", "taboola.com", "outbrain.com",
+            "criteo.com", "pubmatic.com", "rubiconproject.com", "openx.net",
+            "hotjar.com", "mixpanel.com", "segment.io", "amplitude.com",
+            "connect.facebook.net", "analytics.tiktok.com", "ads-twitter.com"
     };
 
     public static synchronized void ensureLoaded() {
@@ -137,13 +135,47 @@ public final class BloodCore {
         return fallback;
     }
 
-    public static String loadSessionJson() {
+    public static String cosmeticCss() {
         if (isNativeActive()) {
             try {
-                return nativeSaveJson(handle);
+                String css = nativeCosmeticCss();
+                if (css != null && !css.isEmpty()) return css;
             } catch (Throwable ignored) {}
         }
-        return null;
+        return "ins.adsbygoogle,.adsbygoogle,[id^=\"google_ads_\"],[id^=\"div-gpt-ad\"],"
+                + "iframe[src*=\"doubleclick.net\"],iframe[src*=\"googlesyndication.com\"],"
+                + ".ad-slot,.ad-banner,.ad-container,.ad-wrapper,.taboola-widget,.outbrain-widget,"
+                + "[data-ad-slot],[data-google-query-id]{display:none!important;visibility:hidden!important;"
+                + "height:0!important;min-height:0!important;}";
+    }
+
+    public static void setAdblockLevel(int level) {
+        if (isNativeActive()) {
+            try {
+                byte[] out = new byte[512];
+                nativeDispatch(handle, CMD_SET_ADBLOCK_LEVEL, level, "", out);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public static int dispatchRaw(int cmd, long argI64, String arg, byte[] out) {
+        if (!isNativeActive()) return -1;
+        try {
+            return nativeDispatch(handle, cmd, argI64, arg == null ? "" : arg, out);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    public static boolean importSyncNative(String json) {
+        if (!isNativeActive() || json == null || json.isEmpty()) return false;
+        byte[] buf = new byte[4096];
+        int rc = dispatchRaw(CMD_IMPORT_SYNC, 0, json, buf);
+        if (rc > buf.length && rc < 2 * 1024 * 1024) {
+            buf = new byte[rc];
+            rc = dispatchRaw(CMD_IMPORT_SYNC, 0, json, buf);
+        }
+        return rc >= 0;
     }
 
     public static void destroy() {
@@ -153,10 +185,6 @@ public final class BloodCore {
             } catch (Throwable ignored) {}
             handle = 0L;
         }
-    }
-
-    public static byte[] utf8(String s) {
-        return s.getBytes(StandardCharsets.UTF_8);
     }
 
     // Badge helper matching core/navigation.blood deterministic brand styling
@@ -213,6 +241,7 @@ public final class BloodCore {
     private static native String nativeDisplayHost(String url);
     private static native int nativeShouldBlock(long handle, String url, int mainFrame);
     private static native int nativeBlockedCount(long handle);
+    private static native String nativeCosmeticCss();
     private static native int nativeDispatch(long handle, int cmd, long argI64, String arg, byte[] out);
     private static native int nativeSpringStep(double pos, double target, double vel, double stiffness, double damping, double dt, double[] out);
 

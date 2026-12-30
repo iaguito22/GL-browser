@@ -84,6 +84,22 @@ static void topSheen(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD c = 0
                   D2D1::Point2F(r.GetRight() - inset, r.Y + 0.75f), gpu.solid.Get(), 1.f,
                   gpu.roundStroke.Get());
 }
+static void drawCachedModalShadow(ID2D1DeviceContext *ctx, RectF m, int keyW, int keyH, float alpha) {
+    if (gpu.shadowBmp && gpu.shadowKeyW == keyW && gpu.shadowKeyH == keyH) {
+        constexpr float pad = 28.f;
+        D2D1_RECT_F dst = D2D1::RectF(m.X - pad, m.Y - pad, m.GetRight() + pad, m.GetBottom() + pad);
+        ctx->DrawBitmap(gpu.shadowBmp.Get(), dst, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+}
+static void drawFrostedSurface(ID2D1DeviceContext *ctx, RectF r, float rad, int blurSlot,
+                               DWORD fallbackBg, DWORD cTop, DWORD cBot,
+                               DWORD edgeCol = 0x38ffffff, DWORD sheenCol = 0x24ffffff) {
+    if (!gpu.fillBlurredRounded(ctx, blurSlot, r.toD2D(), rad, 1.f, true))
+        box(ctx, r, rad, fallbackBg);
+    boxGradV(ctx, r, rad, cTop, cBot);
+    box(ctx, r, rad, 0, edgeCol);
+    topSheen(ctx, r, rad, sheenCol);
+}
 static void dot(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color) {
     if (!(color & 0xff000000) || !gpu.solid)
         return;
@@ -287,12 +303,37 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
         box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
         label(ctx, L"W", {-11.f, -11.f, 22.f, 23.f}, 15.f, 0xff1e1d24, false, true, 2);
     } else {
-        DWORD colors[] = {0xff6d65ae, 0xff357e92, 0xff9f5474, 0xff508068, 0xff986a49};
-        box(ctx, {-10.f, -10.f, 20.f, 20.f}, 6.f, colors[h.empty() ? 0 : h[0] % 5], 0x22ffffff);
-        label(ctx, h.empty() ? L"•" : wstring(1, wchar_t(std::towupper(h[0]))), {-11.f, -12.f, 22.f, 23.f},
-              14.f, white, true, true);
+        // Minimal monochrome vector globe fallback (zero orange box / IP digit clutter!).
+        bool isLocalOrIp = h.empty() || h == L"localhost" || std::iswdigit(h[0]);
+        DWORD strokeCol = isLocalOrIp ? 0xffcfcdd8 : 0xffdfdde8;
+        box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 6.f, 0x16ffffff, 0x22ffffff);
+        ring(ctx, 0.f, 0.f, 7.2f, strokeCol, 1.25f);
+        gpu.solid->SetColor(colorFromARGB(strokeCol));
+        ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 0.f), 3.1f, 7.2f), gpu.solid.Get(), 1.05f);
+        line(ctx, -6.9f, -2.f, 6.9f, -2.f, scaleAlpha(strokeCol, 0.85f), 0.95f);
+        line(ctx, -6.9f, 2.f, 6.9f, 2.f, scaleAlpha(strokeCol, 0.85f), 0.95f);
     }
     ctx->SetTransform(saved);
+}
+
+static const wchar_t *spaceIconGlyph(int iconIdx) {
+    static const wchar_t *icons[9] = {
+        L"\uE80F", // Home / Personal
+        L"\uE821", // Work / Briefcase
+        L"\uE943", // Code
+        L"\uE8D6", // Music
+        L"\uE734", // Star / Favorites
+        L"\uEB51", // Heart
+        L"\uE774", // Globe / Research
+        L"\uE736", // Book / Reading
+        L"\uE7FC", // Play / Game
+    };
+    return icons[std::clamp(iconIdx, 0, 8)];
+}
+static int spaceIconIndex(int s) {
+    if (s >= 0 && s < int(spaces.size()))
+        return std::clamp(spaces[s].icon, 0, 8);
+    return 0;
 }
 
 static bool isBuiltInBrand(const wstring &h) {

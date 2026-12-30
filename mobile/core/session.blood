@@ -46,6 +46,49 @@ pub struct DownloadItem {
 }
 
 @derive(std.Json)
+pub struct SyncFolder {
+    id: u64
+    name: str
+    folded: bool = false
+}
+
+@derive(std.Json)
+pub struct SyncTab {
+    id: u64
+    page: Page
+    scroll: u64 = 0
+    pinned: bool = false
+    folder_id: u64 = 0
+}
+
+@derive(std.Json)
+pub struct DomainZoom {
+    host: str
+    pct: u64
+}
+
+@derive(std.Json)
+pub struct SyncSpace {
+    name: str
+    accent: u64 = 0
+    icon: u64 = 0
+    tabs: Vec<SyncTab> = []
+    folders: Vec<SyncFolder> = []
+    selected: u64 = 0
+    folded: bool = false
+}
+
+@derive(std.Json)
+pub struct SyncBundle {
+    version: u64 = 2
+    spaces: Vec<SyncSpace> = []
+    favorites: Vec<Page> = []
+    recent: Vec<Page> = []
+    zooms: Vec<DomainZoom> = []
+    night_shade_hosts: Vec<str> = []
+}
+
+@derive(std.Json)
 pub struct Session {
     spaces: Vec<Space>
     current: u64 = 0
@@ -55,10 +98,13 @@ pub struct Session {
     recent: Vec<Page> = []
     downloads: Vec<DownloadItem> = []
     blocking: bool = true
+    adblock_level: u64 = 2
     blocked_total: u64 = 0
     night_shade_global: bool = false
     sleeping: bool = false
     zoom_default: u64 = 100
+    zooms: Vec<DomainZoom> = []
+    night_shade_hosts: Vec<str> = []
 }
 
 pub fn fresh() -> Session {
@@ -394,6 +440,7 @@ pub fn valid(s: Session) -> bool {
 
 pub fn clamp_session(mut s: Session) {
     s.zoom_default = std.num.clamp(s.zoom_default, MIN_ZOOM_PCT, MAX_ZOOM_PCT)
+    s.adblock_level = std.num.clamp(s.adblock_level, ADBLOCK_LEVEL_OFF, ADBLOCK_LEVEL_AGGRESSIVE)
     for wi in 0..s.spaces.len() {
         for ti in 0..s.spaces[wi].tabs.len() {
             s.spaces[wi].tabs[ti].zoom_pct = std.num.clamp(
@@ -403,6 +450,170 @@ pub fn clamp_session(mut s: Session) {
             )
         }
     }
+}
+
+priv const DESKTOP_ACCENTS: [u32; 9] = [
+    0xFFFFBD72, 0xFF76C8D6, 0xFFB5A0FE,
+    0xFFEC96AC, 0xFF96C2FF, 0xFF94D2AC,
+    0xFFFAB185, 0xFFDA9ADA, 0xFFBECEE1,
+]
+
+priv fn index_to_accent(idx: u64) -> u32 {
+    DESKTOP_ACCENTS[idx % 9]
+}
+
+priv fn accent_to_index(argb: u32) -> u64 {
+    for i in 0..9 {
+        if DESKTOP_ACCENTS[i] == argb { return i }
+    }
+    match argb {
+        0xFFE5484D => 0,
+        0xFF3B82F6 => 1,
+        0xFF8B5CF6 => 2,
+        0xFF10B981 => 5,
+        0xFFF59E0B => 6,
+        0xFFEC4899 => 3,
+        _ => 0,
+    }
+}
+
+pub fn export_sync_json(s: Session) -> str {
+    let out_spaces = Vec.new<SyncSpace>()
+    for sp in s.spaces {
+        let out_tabs = Vec.new<SyncTab>()
+        let sel: u64 = 0
+        for ti in 0..sp.tabs.len() {
+            let t = sp.tabs[ti]
+            if !web(t.page.url) { continue }
+            if ti == sp.selected { sel = out_tabs.len() }
+            out_tabs.push(SyncTab {
+                id: t.id,
+                page: t.page.clone(),
+                scroll: t.scroll,
+                pinned: t.pinned,
+                folder_id: 0,
+            })
+        }
+        out_spaces.push(SyncSpace {
+            name: sp.name.clone(),
+            accent: accent_to_index(sp.accent),
+            icon: 0,
+            tabs: move out_tabs,
+            folders: [],
+            selected: if out_tabs.is_empty() { 0 } else { sel },
+            folded: sp.folded,
+        })
+    }
+    let out_favs = Vec.new<Page>()
+    for f in s.favorites {
+        if web(f.url) && out_favs.len() < MAX_FAVORITES {
+            out_favs.push(f.clone())
+        }
+    }
+    let out_recent = Vec.new<Page>()
+    for r in s.recent {
+        if web(r.url) && out_recent.len() < MAX_HISTORY {
+            out_recent.push(r.clone())
+        }
+    }
+    std.json.encode(SyncBundle {
+        version: 2,
+        spaces: move out_spaces,
+        favorites: move out_favs,
+        recent: move out_recent,
+        zooms: s.zooms.clone(),
+        night_shade_hosts: s.night_shade_hosts.clone(),
+    })
+}
+
+pub fn import_sync_json(mut s: Session, text: str) -> bool {
+    let bundle = std.json.decode<SyncBundle>(text) ?? return false
+    if (bundle.version != 1 && bundle.version != 2) || bundle.spaces.is_empty() { return false }
+
+    let next_serial: u64 = s.serial
+    let seen_ids = Set.new<u64>()
+    let out_spaces = Vec.new<Space>()
+    let space_limit = if bundle.spaces.len() > MAX_SPACES { MAX_SPACES } else { bundle.spaces.len() }
+    for si in 0..space_limit {
+        let src = bundle.spaces[si].clone()
+        let name = src.name.trim()
+        let safe_name = if name.is_empty() || name.len() > 80 { "Space ${si + 1}" } else { name.clone() }
+        let out_tabs = Vec.new<Tab>()
+        for ti in 0..src.tabs.len() {
+            let tab = src.tabs[ti].clone()
+            if !web(tab.page.url) { continue }
+            let tid = if tab.id == 0 || tab.id > 9007199254740991 || !seen_ids.insert(tab.id) {
+                next_serial += 1
+                let _ = seen_ids.insert(next_serial)
+                next_serial
+            } else {
+                if tab.id > next_serial { next_serial = tab.id }
+                tab.id
+            }
+            out_tabs.push(Tab {
+                id: tid,
+                page: move tab.page,
+                scroll: tab.scroll,
+                pinned: tab.pinned,
+                zoom_pct: std.num.clamp(s.zoom_default, MIN_ZOOM_PCT, MAX_ZOOM_PCT),
+                night_shade: s.night_shade_global,
+            })
+        }
+        let sel = if out_tabs.is_empty() { 0 } else if src.selected >= out_tabs.len() { out_tabs.len() - 1 } else { src.selected }
+        out_spaces.push(Space {
+            name: move safe_name,
+            accent: index_to_accent(src.accent),
+            tabs: move out_tabs,
+            selected: sel,
+            folded: src.folded,
+        })
+    }
+
+    let out_favs = Vec.new<Page>()
+    let fav_urls = Set.new<str>()
+    for f in bundle.favorites {
+        if out_favs.len() >= MAX_FAVORITES { break }
+        if web(f.url) && fav_urls.insert(f.url.clone()) {
+            out_favs.push(f.clone())
+        }
+    }
+
+    let out_recent = Vec.new<Page>()
+    let rec_urls = Set.new<str>()
+    for r in bundle.recent {
+        if !web(r.url) { continue }
+        if rec_urls.insert(r.url.clone()) {
+            if out_recent.len() >= MAX_HISTORY { let _ = out_recent.try_remove(0) }
+            out_recent.push(r.clone())
+        }
+    }
+
+    s.spaces = move out_spaces
+    s.current = if s.current >= s.spaces.len() { 0 } else { s.current }
+    s.serial = next_serial
+    s.favorites = move out_favs
+    s.recent = move out_recent
+    if bundle.version == 2 {
+        let out_zooms = Vec.new<DomainZoom>()
+        for z in bundle.zooms {
+            if out_zooms.len() >= 64 { break }
+            let h = z.host.trim()
+            if !h.is_empty() && h.len() <= 253 {
+                out_zooms.push(DomainZoom { host: h, pct: std.num.clamp(z.pct, MIN_ZOOM_PCT, MAX_ZOOM_PCT) })
+            }
+        }
+        let out_ns = Vec.new<str>()
+        for nh in bundle.night_shade_hosts {
+            if out_ns.len() >= 64 { break }
+            let h = nh.trim()
+            if !h.is_empty() && h.len() <= 253 {
+                out_ns.push(h)
+            }
+        }
+        s.zooms = move out_zooms
+        s.night_shade_hosts = move out_ns
+    }
+    true
 }
 
 pub fn serialize(s: Session) -> str {
@@ -542,6 +753,10 @@ pub fn apply_cmd(mut s: Session, code: i32, arg_i64: i64, arg: str) {
         },
         CMD_NEW_EMPTY_TAB => open_tab(mut s, Page { url: "", title: "New Tab" }),
         CMD_SET_SLEEPING => s.sleeping = arg_i64 != 0,
+        CMD_SET_ADBLOCK_LEVEL => {
+            s.adblock_level = std.num.clamp(idx, ADBLOCK_LEVEL_OFF, ADBLOCK_LEVEL_AGGRESSIVE)
+            s.blocking = s.adblock_level > ADBLOCK_LEVEL_OFF
+        },
         _ => {},
     }
 }

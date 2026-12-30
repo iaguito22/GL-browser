@@ -1,6 +1,7 @@
 param(
     [switch]$SkipArm64Blood,
-    [switch]$SkipX86Shim
+    [switch]$SkipX86Shim,
+    [string]$KeystorePath = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,7 @@ if (-not (Test-Path $EnvScript)) {
 }
 . $EnvScript
 
-$Keystore = $env:DEBUG_KEYSTORE
+$Keystore = if ($KeystorePath) { $KeystorePath } elseif ($env:DEBUG_KEYSTORE -and (Test-Path $env:DEBUG_KEYSTORE)) { $env:DEBUG_KEYSTORE } else { Join-Path $Root '..\..\lumen-mobile\scripts\debug.keystore' }
 $AndroidJar = $env:ANDROID_JAR
 $Aapt2 = $env:AAPT2
 $D8 = $env:D8
@@ -108,6 +109,8 @@ if (-not $SkipArm64Blood -and (Test-Path $PrebuiltBloodArmSo)) {
         & $BloodExe build --target android-arm64 --emit cdylib --release -o $BloodArmSo
         if ($LASTEXITCODE -eq 0 -and (Test-Path $BloodArmSo)) {
             $BuiltArm64Real = $true
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PrebuiltBloodArmSo) | Out-Null
+            Copy-Item -Force $BloodArmSo $PrebuiltBloodArmSo
             Write-Host "     Real Blood arm64 liblumen_core.so: $((Get-Item $BloodArmSo).Length) bytes" -ForegroundColor Green
         } else {
             Write-Warning "Blood android-arm64 cdylib build failed (exit $LASTEXITCODE)"

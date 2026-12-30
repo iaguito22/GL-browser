@@ -21,8 +21,31 @@ constexpr int ACT_OPEN_RENAME_FOLDER = 173;
 constexpr int ACT_TAB_PEEK = 174;
 constexpr int ACT_TAB_MOVE_FOLDER = 175;
 constexpr int ACT_TAB_CTX_OPEN = 176;
+constexpr int ACT_SHIELD_NIGHT = 177;
+constexpr int ACT_DL_TOGGLE = 178;
+constexpr int ACT_DL_OPEN = 179;
+constexpr int ACT_DL_FOLDER = 180;
+constexpr int ACT_DL_CANCEL = 181;
+constexpr int ACT_DL_CLEAR = 182;
+constexpr int ACT_TAB_MUTE = 183;
+constexpr int ACT_TAB_DUP = 184;
+constexpr int ACT_TAB_COPY_URL = 185;
+constexpr int ACT_TAB_MOVE_SPACE = 186;
+constexpr int ACT_ZOOM_RESET = 187;
+constexpr int ACT_PEEK_BACK = 188;
+constexpr int ACT_PEEK_FWD = 189;
+constexpr int ACT_PEEK_RELOAD = 190;
+constexpr int ACT_HIST_OPEN_ROW = 191;
+constexpr int ACT_HIST_DEL_ROW = 192;
+constexpr int ACT_HIST_CLEAR_ALL = 193;
+constexpr int ACT_HIST_CLOSE = 194;
 
 static U renameFolderId = 0;
+static bool hadBlurOverlayLastFrame = false;
+static RectF historyRect{};
+static RectF dlPopRect{};
+static RectF shieldPopRect{};
+static vector<int> filteredHistoryIndices;
 
 struct Suggestion {
     int code, index;
@@ -45,7 +68,6 @@ static vector<Suggestion> rows;
 static vector<TabLayoutSlot> lastTabSlots;
 static vector<FolderSlot> lastFolderSlots;
 static float lastRootPinnedY = -1.f;
-static float lastTodayStartY = -1.f;
 static RectF modal;
 static int modalVisualMode = 10;
 
@@ -79,27 +101,26 @@ static void closeContextMenu() {
         return;
     contextOpen = false;
     contextItems.clear();
-    contextHover = -1;
     redraw();
 }
 static void openContextMenu(float x, float y, vector<ContextItem> items) {
     if (items.empty())
         return;
-    float menuW = std::min(206.f, std::max(168.f, side - 16.f));
-    float menuH = 12.f + float(items.size()) * 31.f;
+    float menuW = std::min(214.f, std::max(172.f, side - 16.f));
+    float menuH = 12.f + float(items.size()) * 29.f;
     float mx0 = std::clamp(x, 8.f, std::max(8.f, side - menuW - 8.f));
     float my0 = std::clamp(y, 8.f, std::max(8.f, height - menuH - 12.f));
     contextRect = {mx0, my0, menuW, menuH};
     contextItems = std::move(items);
-    contextHover = -1;
     contextOpen = true;
     shieldOpen = false;
+    downloadsOpen = false;
     redraw();
 }
 static void suggestions() {
     if (mode == 91) {
         float mw = std::min(width - 48.f, 840.f);
-        float mh = std::min(height - 52.f, 584.f);
+        float mh = std::min(height - 44.f, 626.f);
         settingsRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
         redraw();
         return;
@@ -203,6 +224,9 @@ static void suggestions() {
 static void palette(int kind) {
     updateAnimPref();
     shieldOpen = false;
+    downloadsOpen = false;
+    if (kind && historyOpen)
+        closeHistory();
     closeContextMenu();
     if (kind && !mode) {
         if (findOpen)
@@ -382,13 +406,10 @@ static void drawModal(ID2D1DeviceContext *ctx) {
     RectF m{modal.X + inset, modal.Y + dy + inset * 0.35f, std::max(40.f, modal.Width - inset * 2.f),
             std::max(40.f, modal.Height - inset * 0.7f)};
 
-    int sw = int(std::round(modal.Width)), sh = int(std::round(modal.Height));
-    if (gpu.shadowBmp && gpu.shadowKeyW == sw && gpu.shadowKeyH == sh) {
-        constexpr float pad = 28.f;
-        D2D1_RECT_F dst = D2D1::RectF(m.X - pad, m.Y - pad, m.GetRight() + pad, m.GetBottom() + pad);
-        ctx->DrawBitmap(gpu.shadowBmp.Get(), dst, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    }
+    drawCachedModalShadow(ctx, m, int(std::round(modal.Width)), int(std::round(modal.Height)), alpha);
 
+    // Real GPU frosted Gaussian blur behind Command Bar!
+    gpu.fillBlurredRounded(ctx, 0, m.toD2D(), 14.f, alpha * 0.72f, false);
     // Translucent frosted glass modal surface scaled by user Glass Opacity (exact match at 68!).
     DWORD cTop = glassScaled(0x96141118, alpha);
     DWORD cMid = glassScaled(0x8e100d14, alpha);
@@ -436,13 +457,18 @@ static void drawModal(ID2D1DeviceContext *ctx) {
     }
 }
 
+static void computeShieldPopRect() {
+    shieldPopRect = {10.f, 92.f, std::max(176.f, side - 20.f), 232.f};
+}
+
 static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     if (!shieldOpen || mode || side < 160.f)
         return;
     DWORD accCol = activeAccentColor();
-    RectF pop{10.f, 92.f, std::max(176.f, side - 20.f), 192.f};
-    box(ctx, pop, 12.f, 0xf514121b, 0x38ffffff);
-    topSheen(ctx, pop, 12.f, 0x22ffffff);
+    computeShieldPopRect();
+    RectF pop = shieldPopRect;
+    // Real GPU frosted Gaussian blur replacing background pixels -> ZERO "Personal"/"PINNED" text bleed!
+    drawFrostedSurface(ctx, pop, 12.f, 1, 0xf514121b, 0xe8161320, 0xee100e17);
 
     glyph(ctx, L"\uEA18", pop.X + 20.f, pop.Y + 21.f, 15.f,
           settingsState.adblockLevel > 0 ? accCol : dim);
@@ -461,7 +487,7 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
         label(ctx, lvls[i], br, 11.5f, on ? white : muted, on, true);
     }
 
-    RectF cosRow{pop.X + 10.f, pop.Y + 78.f, pop.Width - 20.f, 34.f};
+    RectF cosRow{pop.X + 10.f, pop.Y + 76.f, pop.Width - 20.f, 34.f};
     hit(cosRow, ACT_SHIELD_COSMETIC);
     box(ctx, cosRow, 8.f, cosRow.Contains(mx / dpi, my / dpi) ? 0x1cffffff : 0x10ffffff, 0x16ffffff);
     label(ctx, L"Cosmetic hiding", {cosRow.X + 10.f, cosRow.Y, cosRow.Width - 54.f, 34.f}, 11.5f, white);
@@ -469,8 +495,18 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
                      accCol, 1.f);
 
     bool curOk = current();
+    bool nsOn = curOk && currentPageNightShade();
+    RectF nsRow{pop.X + 10.f, pop.Y + 116.f, pop.Width - 20.f, 34.f};
+    if (curOk)
+        hit(nsRow, ACT_SHIELD_NIGHT);
+    box(ctx, nsRow, 8.f, curOk && nsRow.Contains(mx / dpi, my / dpi) ? 0x1cffffff : 0x10ffffff, 0x16ffffff);
+    label(ctx, L"Night Shade", {nsRow.X + 10.f, nsRow.Y, nsRow.Width - 54.f, 34.f}, 11.5f,
+          curOk ? white : dim);
+    drawToggleSwitch(ctx, {nsRow.GetRight() - 42.f, nsRow.Y + 8.f, 34.f, 18.f}, nsOn, accCol,
+                     curOk ? 1.f : 0.45f);
+
     bool isAl = curOk && currentPageAllowlisted();
-    RectF alRow{pop.X + 10.f, pop.Y + 120.f, pop.Width - 20.f, 32.f};
+    RectF alRow{pop.X + 10.f, pop.Y + 158.f, pop.Width - 20.f, 32.f};
     if (curOk)
         hit(alRow, ACT_SHIELD_ALLOW);
     box(ctx, alRow, 8.f, isAl ? 0x36ff6b6b : 0x16ffffff, isAl ? 0x60ff6b6b : 0x22ffffff);
@@ -478,9 +514,181 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
         !curOk ? L"No active site" : (isAl ? L"Allowlisted (click to shield)" : L"Allowlist this site");
     label(ctx, alText, alRow, 11.f, curOk ? white : dim, curOk, true);
 
-    RectF fullBtn{pop.X + 10.f, pop.Y + 158.f, pop.Width - 20.f, 24.f};
+    RectF fullBtn{pop.X + 10.f, pop.Y + 198.f, pop.Width - 20.f, 24.f};
     hit(fullBtn, ACT_OPEN_SETTINGS, 1);
     label(ctx, L"Open Adblock Settings →", fullBtn, 10.5f, accCol, true, true);
+}
+
+static void computeDownloadsPopRect() {
+    float h = downloads::items.empty() ? 108.f : std::min(300.f, 82.f + float(downloads::items.size()) * 54.f);
+    float w = std::max(180.f, side - 20.f);
+    dlPopRect = {10.f, std::max(16.f, height - 52.f - h), w, h};
+}
+
+static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
+    if (!downloadsOpen || mode)
+        return;
+    DWORD accCol = activeAccentColor();
+    computeDownloadsPopRect();
+    RectF pop = dlPopRect;
+    drawFrostedSurface(ctx, pop, 12.f, 1, 0xf514121b, 0xe8161320, 0xee100e17);
+
+    glyph(ctx, L"\uE896", pop.X + 20.f, pop.Y + 20.f, 14.f, accCol);
+    label(ctx, L"Downloads", {pop.X + 35.f, pop.Y + 8.f, 110.f, 24.f}, 13.f, white, true);
+    if (!downloads::items.empty()) {
+        RectF clr{pop.GetRight() - 88.f, pop.Y + 9.f, 78.f, 22.f};
+        hit(clr, ACT_DL_CLEAR);
+        box(ctx, clr, 6.f, clr.Contains(mx / dpi, my / dpi) ? 0x22ffffff : 0x10ffffff);
+        label(ctx, L"Clear done", clr, 10.f, muted, true, true);
+    }
+    line(ctx, pop.X + 10.f, pop.Y + 38.f, pop.GetRight() - 10.f, pop.Y + 38.f, 0x1cffffff);
+
+    if (downloads::items.empty()) {
+        label(ctx, L"No downloads yet", {pop.X, pop.Y + 46.f, pop.Width, 48.f}, 12.f, dim, false, true);
+        return;
+    }
+
+    float y = pop.Y + 44.f;
+    for (int i = 0; i < int(downloads::items.size()) && y + 50.f <= pop.GetBottom() - 6.f; i++) {
+        const auto &it = downloads::items[i];
+        RectF row{pop.X + 8.f, y, pop.Width - 16.f, 48.f};
+        box(ctx, row, 8.f, 0x10ffffff, 0x14ffffff);
+        label(ctx, it.filename, {row.X + 10.f, row.Y + 4.f, row.Width - 74.f, 20.f}, 11.5f, white, true);
+        wstring meta;
+        if (it.state == 0) {
+            meta = downloads::formatBytes(it.received);
+            if (it.total > 0)
+                meta += L" / " + downloads::formatBytes(it.total);
+        } else if (it.state == 2) {
+            meta = L"Complete · " + downloads::formatBytes(it.received);
+        } else {
+            meta = L"Interrupted";
+        }
+        label(ctx, meta, {row.X + 10.f, row.Y + 23.f, row.Width - 74.f, 16.f}, 10.f,
+              it.state == 1 ? 0xffff8f8a : muted);
+
+        if (it.state == 0) {
+            float prog = it.total > 0 ? std::clamp(float(double(it.received) / double(it.total)), 0.04f, 1.f)
+                                      : 0.35f;
+            box(ctx, {row.X + 10.f, row.GetBottom() - 6.f, row.Width - 20.f, 3.f}, 1.5f, 0x22ffffff);
+            box(ctx, {row.X + 10.f, row.GetBottom() - 6.f, (row.Width - 20.f) * prog, 3.f}, 1.5f, accCol);
+            RectF cb{row.GetRight() - 28.f, row.Y + 11.f, 22.f, 22.f};
+            hit(cb, ACT_DL_CANCEL, i);
+            box(ctx, cb, 6.f, cb.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x16ffffff);
+            glyph(ctx, L"\uE711", cb.X + 11.f, cb.Y + 11.f, 9.5f, white);
+        } else if (it.state == 2) {
+            RectF ob{row.GetRight() - 56.f, row.Y + 11.f, 24.f, 24.f};
+            RectF fb{row.GetRight() - 28.f, row.Y + 11.f, 24.f, 24.f};
+            hit(ob, ACT_DL_OPEN, i);
+            hit(fb, ACT_DL_FOLDER, i);
+            box(ctx, ob, 6.f, ob.Contains(mx / dpi, my / dpi) ? 0x26ffffff : 0x14ffffff);
+            box(ctx, fb, 6.f, fb.Contains(mx / dpi, my / dpi) ? 0x26ffffff : 0x14ffffff);
+            glyph(ctx, L"\uE8A7", ob.X + 12.f, ob.Y + 12.f, 10.5f, white);
+            glyph(ctx, L"\uE8B7", fb.X + 12.f, fb.Y + 12.f, 10.5f, muted);
+        }
+        y += 54.f;
+    }
+}
+
+static void drawHistoryModal(ID2D1DeviceContext *ctx) {
+    if (!historyOpen || mode)
+        return;
+    DWORD accCol = activeAccentColor();
+    float mw = std::min(width - 64.f, 580.f);
+    float mh = std::min(height - 80.f, 470.f);
+    historyRect = {(width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh};
+    RectF m = historyRect;
+    drawFrostedSurface(ctx, m, 16.f, 0, 0xf214121b, 0xd8171421, 0xe20f0d16, 0x38ffffff, 0x28ffffff);
+
+    glyph(ctx, L"\uE81C", m.X + 26.f, m.Y + 26.f, 15.f, accCol);
+    label(ctx, L"History", {m.X + 42.f, m.Y + 11.f, 140.f, 28.f}, 16.f, white, true);
+
+    RectF clrBtn{m.GetRight() - 126.f, m.Y + 13.f, 76.f, 26.f};
+    RectF clsBtn{m.GetRight() - 42.f, m.Y + 13.f, 28.f, 26.f};
+    hit(clrBtn, ACT_HIST_CLEAR_ALL);
+    hit(clsBtn, ACT_HIST_CLOSE);
+    box(ctx, clrBtn, 7.f, clrBtn.Contains(mx / dpi, my / dpi) ? 0x30ff6b6b : 0x16ffffff, 0x20ffffff);
+    label(ctx, L"Clear All", clrBtn, 11.f, white, true, true);
+    box(ctx, clsBtn, 7.f, clsBtn.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x16ffffff);
+    glyph(ctx, L"\uE711", clsBtn.X + 14.f, clsBtn.Y + 13.f, 10.5f, white);
+
+    RectF sbox{m.X + 14.f, m.Y + 48.f, m.Width - 28.f, 34.f};
+    box(ctx, sbox, 9.f, 0x2a000000, 0x20ffffff);
+    glyph(ctx, L"\uE721", sbox.X + 18.f, sbox.Y + 17.f, 13.f, muted);
+    label(ctx, historyQuery.empty() ? L"Search history title or URL…" : historyQuery,
+          {sbox.X + 34.f, sbox.Y, sbox.Width - 44.f, 34.f}, 12.5f, historyQuery.empty() ? dim : white);
+
+    filteredHistoryIndices.clear();
+    for (int i = int(recent.size()) - 1; i >= 0; i--) {
+        const auto &p = recent[i];
+        if (!historyQuery.empty() && !StrStrIW(p.name.c_str(), historyQuery.c_str()) &&
+            !StrStrIW(p.url.c_str(), historyQuery.c_str()))
+            continue;
+        filteredHistoryIndices.push_back(i);
+    }
+
+    float listTop = m.Y + 94.f;
+    float listBot = m.GetBottom() - 14.f;
+    float rowH = 44.f;
+    historyLimit = std::max(0.f, float(filteredHistoryIndices.size()) * rowH - (listBot - listTop));
+    historyOffset = std::clamp(historyOffset, 0.f, historyLimit);
+
+    ctx->PushAxisAlignedClip(D2D1::RectF(m.X + 8.f, listTop, m.GetRight() - 8.f, listBot),
+                             D2D1_ANTIALIAS_MODE_ALIASED);
+    if (filteredHistoryIndices.empty()) {
+        label(ctx, historyQuery.empty() ? L"No browsing history yet" : L"No matching history items",
+              {m.X, listTop, m.Width, listBot - listTop}, 12.5f, dim, false, true);
+    } else {
+        float y = listTop - historyOffset;
+        for (int idx = 0; idx < int(filteredHistoryIndices.size()); idx++) {
+            int ri = filteredHistoryIndices[idx];
+            const auto &p = recent[ri];
+            RectF r{m.X + 14.f, y, m.Width - 28.f, 40.f};
+            if (r.GetBottom() > listTop && r.Y < listBot) {
+                RectF area = r;
+                area.Intersect({m.X, listTop, m.Width, listBot - listTop});
+                bool hot = area.Contains(mx / dpi, my / dpi);
+                hit(area, ACT_HIST_OPEN_ROW, ri);
+                if (hot)
+                    box(ctx, r, 8.f, 0x1affffff);
+                drawFaviconOrBrand(ctx, p.host, r.X + 18.f, r.Y + 20.f, 16.f);
+                label(ctx, p.name, {r.X + 36.f, r.Y + 3.f, r.Width - 78.f, 18.f}, 12.f, white, true);
+                label(ctx, p.url, {r.X + 36.f, r.Y + 20.f, r.Width - 78.f, 15.f}, 10.f, dim);
+                RectF del{r.GetRight() - 30.f, r.Y + 8.f, 24.f, 24.f};
+                hit(del, ACT_HIST_DEL_ROW, ri);
+                if (hot || del.Contains(mx / dpi, my / dpi)) {
+                    box(ctx, del, 6.f, del.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x14ffffff);
+                    glyph(ctx, L"\uE711", del.X + 12.f, del.Y + 12.f, 9.5f, muted);
+                }
+            }
+            y += rowH;
+        }
+    }
+    ctx->PopAxisAlignedClip();
+}
+
+static bool compactFloatPillVisible() {
+    return settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode && !findOpen && !historyOpen;
+}
+
+static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
+    if (!compactFloatPillVisible())
+        return;
+    DWORD accCol = activeAccentColor();
+    float avail = std::max(180.f, width - side - 16.f);
+    float pw = std::min(380.f, avail * 0.65f);
+    RectF pill{side + (avail - pw) * 0.5f, 8.f, pw, 26.f};
+    hit(pill, 11);
+    box(ctx, pill, 13.f, 0xcc181520, 0x26ffffff);
+    topSheen(ctx, pill, 13.f, 0x1effffff);
+    glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
+          pill.X + 16.f, pill.Y + 13.f, 11.f, current() ? muted : dim);
+    label(ctx, current() ? tabs[selected].host : L"Search or enter address",
+          {pill.X + 28.f, pill.Y, pill.Width - 64.f, 25.f}, 11.5f, current() ? white : muted, false, true);
+    RectF sh{pill.GetRight() - 28.f, pill.Y + 2.f, 24.f, 22.f};
+    hit(sh, ACT_SHIELD_TOGGLE);
+    DWORD shCol = (!blocking || settingsState.adblockLevel == 0 || currentPageAllowlisted()) ? dim : accCol;
+    glyph(ctx, L"\uEA18", sh.X + 12.f, sh.Y + 11.f, 11.f, shCol);
 }
 
 static void drawFindBar(ID2D1DeviceContext *ctx) {
@@ -545,8 +753,27 @@ static void drawPeekHeader(ID2D1DeviceContext *ctx) {
     topSheen(ctx, frame, 16.f, 0x2affffff);
 
     drawFaviconOrBrand(ctx, peekHost, px0 + 16.f, py0 + 19.f, 18.f);
-    label(ctx, peekTitle, {px0 + 32.f, py0 + 3.f, std::max(40.f, pw - 220.f), 19.f}, 12.5f, white, true);
-    label(ctx, peekHost, {px0 + 32.f, py0 + 21.f, std::max(40.f, pw - 220.f), 14.f}, 10.5f, muted);
+    // Glance navigation buttons (← → ↻).
+    RectF pb{px0 + 34.f, py0 + 8.f, 24.f, 22.f};
+    RectF pf{px0 + 60.f, py0 + 8.f, 24.f, 22.f};
+    RectF pr{px0 + 86.f, py0 + 8.f, 24.f, 22.f};
+    if (peekCanBack)
+        hit(pb, ACT_PEEK_BACK);
+    if (peekCanFwd)
+        hit(pf, ACT_PEEK_FWD);
+    hit(pr, ACT_PEEK_RELOAD);
+    if (peekCanBack && pb.Contains(mx / dpi, my / dpi))
+        box(ctx, pb, 6.f, 0x20ffffff);
+    if (peekCanFwd && pf.Contains(mx / dpi, my / dpi))
+        box(ctx, pf, 6.f, 0x20ffffff);
+    if (pr.Contains(mx / dpi, my / dpi))
+        box(ctx, pr, 6.f, 0x20ffffff);
+    glyph(ctx, L"\uE72B", pb.X + 12.f, pb.Y + 11.f, 11.5f, peekCanBack ? white : dim);
+    glyph(ctx, L"\uE72A", pf.X + 12.f, pf.Y + 11.f, 11.5f, peekCanFwd ? white : dim);
+    glyph(ctx, L"\uE72C", pr.X + 12.f, pr.Y + 11.f, 11.5f, muted);
+
+    label(ctx, peekTitle, {px0 + 118.f, py0 + 3.f, std::max(40.f, pw - 296.f), 19.f}, 12.5f, white, true);
+    label(ctx, peekHost, {px0 + 118.f, py0 + 21.f, std::max(40.f, pw - 296.f), 14.f}, 10.5f, muted);
 
     RectF expBtn{px0 + pw - 164.f, py0 + 6.f, 122.f, 26.f};
     RectF clsBtn{px0 + pw - 34.f, py0 + 6.f, 28.f, 26.f};
@@ -562,19 +789,19 @@ static void drawContextMenu(ID2D1DeviceContext *ctx) {
     if (!contextOpen || contextItems.empty())
         return;
     box(ctx, {contextRect.X + 1.f, contextRect.Y + 4.f, contextRect.Width, contextRect.Height}, 11.f,
-        0x50000000);
-    box(ctx, contextRect, 11.f, 0xee191722, 0x36ffffff);
-    topSheen(ctx, contextRect, 11.f, 0x22ffffff);
+        0x48000000);
+    drawFrostedSurface(ctx, contextRect, 11.f, 2, 0xee191722, 0xe01a1724, 0xe812101a, 0x36ffffff,
+                       0x22ffffff);
     for (int i = 0; i < int(contextItems.size()); i++) {
         auto &it = contextItems[i];
-        RectF r{contextRect.X + 6.f, contextRect.Y + 6.f + float(i) * 31.f, contextRect.Width - 12.f, 29.f};
+        RectF r{contextRect.X + 6.f, contextRect.Y + 6.f + float(i) * 29.f, contextRect.Width - 12.f, 27.f};
         hit(r, ACT_CTX_ITEM, i);
         bool hot = r.Contains(mx / dpi, my / dpi);
         if (hot)
             box(ctx, r, 7.f, it.danger ? 0x36ff5f57 : 0x22ffffff);
         if (it.icon)
-            glyph(ctx, it.icon, r.X + 15.f, r.Y + 14.5f, 12.5f, it.danger ? 0xffff8f8a : muted);
-        label(ctx, it.label, {r.X + (it.icon ? 30.f : 10.f), r.Y, r.Width - 36.f, 29.f}, 12.f,
+            glyph(ctx, it.icon, r.X + 14.f, r.Y + 13.5f, 12.f, it.danger ? 0xffff8f8a : muted);
+        label(ctx, it.label, {r.X + (it.icon ? 28.f : 10.f), r.Y, r.Width - 32.f, 27.f}, 11.5f,
               it.danger ? 0xffff9b97 : white);
     }
 }
@@ -611,17 +838,28 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     button(ctx, 172.f, 26.f, L"\uE72A", 54, canForward);
     button(ctx, 206.f, 26.f, loading ? L"\uE711" : L"\uE72C", 22, current());
 
-    // Recessed subtle dark-glass URL pill + clickable live Shield icon!
+    // Softer borderless-feel URL pill when a webpage is active + zoom badge + live Shield icon!
     RectF bar{10.f, 49.f, std::max(40.f, curSideW - 20.f), 38.f};
     RectF shieldBtn{curSideW - 44.f, 52.f, 32.f, 32.f};
     hit(bar, 11);
     bool barHot = over(bar);
-    box(ctx, bar, 10.f, barHot ? 0x24ffffff : 0x200c090e, barHot ? 0x22ffffff : 0x16ffffff);
-    topSheen(ctx, bar, 10.f, barHot ? 0x18ffffff : 0x0cffffff);
+    bool pageLive = IsWindowVisible(panel) && !mode;
+    DWORD barFill = barHot ? 0x22ffffff : (pageLive ? 0x160c090e : 0x200c090e);
+    DWORD barEdge = barHot ? 0x20ffffff : (pageLive ? 0x0effffff : 0x16ffffff);
+    box(ctx, bar, 10.f, barFill, barEdge);
+    topSheen(ctx, bar, 10.f, barHot ? 0x18ffffff : 0x0affffff);
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           27.f, 68.f, 13.5f, current() ? muted : 0x99d0ceda);
+    bool showZoom = current() && currentZoomPct != 100;
+    float rightPad = showZoom ? 124.f : 86.f;
     label(ctx, current() ? tabs[selected].host : L"Search or enter address",
-          {41.f, 49.f, std::max(10.f, curSideW - 86.f), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
+          {41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : 0x8cdad8e4);
+    if (showZoom) {
+        RectF zb{curSideW - 84.f, 57.f, 38.f, 22.f};
+        hit(zb, ACT_ZOOM_RESET);
+        box(ctx, zb, 6.f, over(zb) ? 0x28ffffff : 0x14ffffff, 0x1cffffff);
+        label(ctx, std::to_wstring(currentZoomPct) + L"%", zb, 9.8f, accCol, true, true);
+    }
     hit(shieldBtn, ACT_SHIELD_TOGGLE);
     if (shieldOpen || over(shieldBtn))
         box(ctx, shieldBtn, 7.f, shieldOpen ? 0x2affffff : 0x1cffffff);
@@ -632,7 +870,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0)
         dot(ctx, curSideW - 19.f, 59.f, 3.2f, accCol);
 
-    // Favorites 3x2 grid with micro-pop hover scaling.
+    // Favorites 3x2 grid with micro-pop hover scaling + live audio badge if playing.
     int cols = favs.size() > 6 ? 4 : 3;
     float fw = (curSideW - 20.f - 7.f * float(cols - 1)) / float(cols);
     D2D1_MATRIX_3X2_F baseT{};
@@ -651,14 +889,22 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         box(ctx, r, 11.f, fill, edge);
         topSheen(ctx, r, 11.f, lerpColor(0x16ffffff, 0x30ffffff, hv));
         drawFaviconOrBrand(ctx, favs[i].host, r.X + fw * 0.5f, r.Y + 26.f, 20.f);
+        if (current() && favs[i].host == tabs[selected].host && (audioPlaying || audioMuted)) {
+            RectF ab{r.GetRight() - 19.f, r.Y + 3.f, 16.f, 16.f};
+            hit(ab, ACT_TAB_MUTE);
+            dot(ctx, ab.X + 8.f, ab.Y + 8.f, 7.5f, audioMuted ? 0xccff5f57 : scaleAlpha(accCol, 0.85f));
+            glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ab.X + 8.f, ab.Y + 8.f, 8.f, 0xff121018);
+        }
         if (hv > 0.005f)
             ctx->SetTransform(baseT);
     }
 
-    // Space header (• Personal) + tiny reopen badge when closedCount > 0.
+    // Space header with themed icon badge + name + reopen badge when closedCount > 0.
     float top = 107.f + 59.f * float((favs.size() + cols - 1) / cols);
-    dot(ctx, 21.f, top + 14.f, 5.2f, accCol);
-    label(ctx, spaces[space].name, {34.f, top, std::max(10.f, curSideW - 92.f), 27.f}, 14.f, 0xfff0eef6,
+    RectF icoBadge{13.f, top + 4.f, 19.f, 19.f};
+    box(ctx, icoBadge, 5.5f, scaleAlpha(accCol, 0.22f), scaleAlpha(accCol, 0.42f));
+    glyph(ctx, spaceIconGlyph(spaceIconIndex(space)), icoBadge.X + 9.5f, icoBadge.Y + 9.5f, 10.f, accCol);
+    label(ctx, spaces[space].name, {38.f, top, std::max(10.f, curSideW - 96.f), 27.f}, 14.f, 0xfff0eef6,
           true);
     if (closedCount > 0) {
         RectF reBtn{curSideW - 56.f, top + 3.f, 44.f, 21.f};
@@ -786,7 +1032,6 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     }
 
     float todayHeaderY = y;
-    lastTodayStartY = todayHeaderY + 23.f;
     label(ctx, L"TODAY", {14.f, todayHeaderY, curSideW - 28.f, 20.f}, 10.f, dim, true);
     float unpinnedY = todayHeaderY + 23.f;
     for (int i = 0; i < int(tabs.size()); i++) {
@@ -833,20 +1078,31 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
             box(ctx, r, compact ? 8.f : 10.f, scaleAlpha(accCol, 0.14f), scaleAlpha(accCol, 0.35f));
         }
         float alphaMul = (draggingTab && dragFromIdx == i) ? 0.4f : 1.f;
+        bool showAudio = (i == selected && (audioPlaying || audioMuted));
         drawFaviconOrBrand(ctx, p.host, 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
+        float textRightPad = hot ? 130.f : (showAudio ? 88.f : 68.f);
         label(ctx, p.name,
-              {45.f + indent, r.Y, std::max(10.f, curSideW - indent - (hot ? 130.f : 68.f)), slot.h - 1.f},
+              {45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
               compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : 0xffcccad6, alphaMul));
         if (hot) {
             if (i != selected) {
                 glyph(ctx, L"\uE740", curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
                       isSplitPartner ? accCol : muted);
                 hit({curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
+            } else if (showAudio) {
+                glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", curSideW - 76.f, r.Y + slot.h * 0.5f, 12.f,
+                      audioMuted ? 0xffff8f8a : accCol);
+                hit({curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE);
             }
             glyph(ctx, L"\uE718", curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
             hit({curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
             glyph(ctx, L"\uE711", curSideW - 27.f, r.Y + slot.h * 0.5f, 11.f);
             hit({curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
+        } else if (showAudio) {
+            RectF ab{curSideW - 38.f, r.Y + 3.f, 24.f, slot.h - 6.f};
+            hit(ab, ACT_TAB_MUTE);
+            glyph(ctx, audioMuted ? L"\uE74F" : L"\uE767", ab.X + 12.f, ab.Y + ab.Height * 0.5f, 12.f,
+                  audioMuted ? 0xffff8f8a : accCol);
         } else if (i == selected && paused) {
             float pulse = 0.55f + 0.45f * (0.5f + 0.5f * sinf(breathPhase));
             glyph(ctx, L"\uE708", curSideW - 27.f, r.Y + slot.h * 0.5f, 13.f, scaleAlpha(accCol, pulse));
@@ -881,24 +1137,62 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         box(ctx, {curSideW - 5.f, top + (track - len) * offset / limit, 2.f, len}, 1.f, 0x4affffff);
     }
 
-    // Footer: gear left (opens Settings UI!), glowing Space dots center, + button right.
+    // Footer: gear left, glowing Space dots center, + Space & Zen Downloads ↓ button right.
     float fy = height - 27.f;
     button(ctx, 25.f, fy, L"\uE713", ACT_OPEN_SETTINGS);
-    float step = std::min(28.f, 144.f / std::max(1, int(spaces.size())));
+    float dotsCenter = curSideW * 0.5f - 10.f;
+    float step = std::min(24.f, 120.f / std::max(1, int(spaces.size())));
     for (int i = 0; i < int(spaces.size()); i++) {
-        float x = curSideW * 0.5f + (float(i) - (float(spaces.size()) - 1.f) * 0.5f) * step;
+        float x = dotsCenter + (float(i) - (float(spaces.size()) - 1.f) * 0.5f) * step;
         RectF r{x - step * 0.5f, fy - 14.f, step, 28.f};
         hit(r, 3, i);
         DWORD col = spaceAccentColor(spaceAccentIndex(i));
         if (i == space) {
-            dot(ctx, x, fy, std::min(11.f, step * 0.44f), scaleAlpha(col, 0.20f));
-            ring(ctx, x, fy, 8.5f, scaleAlpha(col, 0.50f), 1.f);
+            dot(ctx, x, fy, std::min(10.5f, step * 0.44f), scaleAlpha(col, 0.20f));
+            ring(ctx, x, fy, 8.2f, scaleAlpha(col, 0.50f), 1.f);
         } else if (over(r)) {
-            dot(ctx, x, fy, std::min(10.f, step * 0.42f), 0x1affffff);
+            dot(ctx, x, fy, std::min(9.5f, step * 0.42f), 0x1affffff);
         }
-        dot(ctx, x, fy, i == space ? 4.8f : 3.4f, i == space || over(r) ? col : (col & 0x77ffffff));
+        dot(ctx, x, fy, i == space ? 4.6f : 3.2f, i == space || over(r) ? col : (col & 0x77ffffff));
     }
-    button(ctx, curSideW - 25.f, fy, L"\uE710", 7, spaces.size() < 9);
+    button(ctx, curSideW - 50.f, fy, L"\uE710", 7, spaces.size() < 9);
+    // Signature Zen ↓ Downloads button with live circular progress ring!
+    {
+        float dx = curSideW - 23.f;
+        RectF dr{dx - 14.f, fy - 14.f, 28.f, 28.f};
+        hit(dr, ACT_DL_TOGGLE);
+        if (downloadsOpen || over(dr))
+            box(ctx, dr, 7.f, downloadsOpen ? 0x2affffff : 0x22ffffff, 0x14ffffff);
+        float prog = downloads::aggregateProgress();
+        if (prog >= 0.f && gpu.d2dFactory && gpu.solid) {
+            ring(ctx, dx, fy, 10.5f, 0x2effffff, 1.8f);
+            float ang = prog * 6.2831853f;
+            float sx = dx, sy = fy - 10.5f;
+            float ex = dx + sinf(ang) * 10.5f, ey = fy - cosf(ang) * 10.5f;
+            if (prog >= 0.995f) {
+                ring(ctx, dx, fy, 10.5f, accCol, 1.9f);
+            } else {
+                ComPtr<ID2D1PathGeometry> arc;
+                if (SUCCEEDED(gpu.d2dFactory->CreatePathGeometry(&arc))) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(arc->Open(&sink))) {
+                        sink->BeginFigure(D2D1::Point2F(sx, sy), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddArc(D2D1::ArcSegment(
+                            D2D1::Point2F(ex, ey), D2D1::SizeF(10.5f, 10.5f), 0.f,
+                            D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            prog > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        gpu.solid->SetColor(colorFromARGB(accCol));
+                        ctx->DrawGeometry(arc.Get(), gpu.solid.Get(), 1.9f, gpu.roundStroke.Get());
+                    }
+                }
+            }
+        } else if (!downloads::items.empty()) {
+            dot(ctx, dx + 8.f, fy - 8.f, 2.6f, accCol);
+        }
+        glyph(ctx, L"\uE896", dx, fy, 13.5f, prog >= 0.f ? accCol : 0xffdedde5);
+    }
 
     if (draggingTab) {
         float gy = std::clamp(my / dpi - 18.f, 8.f, height - 46.f);
@@ -908,8 +1202,6 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         label(ctx, dragLabel, {ghost.X + 34.f, ghost.Y, ghost.Width - 44.f, 34.f}, 12.f, white, true);
     }
 
-    drawShieldPopover(ctx);
-    drawContextMenu(ctx);
     ctx->PopAxisAlignedClip();
 }
 
@@ -934,14 +1226,13 @@ static void drawSplitDivider(ID2D1DeviceContext *ctx) {
 static void renderChromeOnce() {
     // Prepare cached 1/4-res GPU shadow BEFORE BeginDraw (switches render target briefly).
     bool wantModal = mode || modalSpring.pos > 0.004f;
+    float setW = std::min(width - 48.f, 840.f);
+    float setH = std::min(height - 44.f, 626.f);
     if (wantModal) {
-        if (modalVisualMode == 91) {
-            float mw = std::min(width - 48.f, 840.f);
-            float mh = std::min(height - 52.f, 584.f);
-            gpu.ensureModalShadow(int(std::round(mw)), int(std::round(mh)));
-        } else if (modal.Width > 0.f && modal.Height > 0.f) {
+        if (modalVisualMode == 91)
+            gpu.ensureModalShadow(int(std::round(setW)), int(std::round(setH)));
+        else if (modal.Width > 0.f && modal.Height > 0.f)
             gpu.ensureModalShadow(int(std::round(modal.Width)), int(std::round(modal.Height)));
-        }
     }
 
     if (!gpu.beginFrame())
@@ -959,11 +1250,11 @@ static void renderChromeOnce() {
     ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 
     hits.clear();
-    float cardTop = findOpen && !mode ? 48.f : 8.f;
+    float cardTop = findOpen && !mode ? 48.f : (compactFloatPillVisible() ? 40.f : 8.f);
     RectF card{side, cardTop, std::max(1.f, width - side - 8.f), std::max(1.f, height - cardTop - 8.f)};
     if (!IsWindowVisible(panel)) {
         backdrop(ctx, card);
-        if (!mode && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
+        if (!mode && !historyOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
             float cx = card.X + card.Width * 0.5f, cy = height * 0.5f;
             RectF action{cx - 130.f, cy - 24.f, 260.f, 48.f};
             box(ctx, action, 14.f, 0xc218161f, 0x30ffffff);
@@ -983,16 +1274,65 @@ static void renderChromeOnce() {
     }
     if (findOpen && !mode)
         drawFindBar(ctx);
+    else if (compactFloatPillVisible())
+        drawCompactFloatingUrlPill(ctx);
     if (splitActive() && !mode)
         drawSplitDivider(ctx);
     if (peekOpen && !mode)
         drawPeekHeader(ctx);
     sidebarPaint(ctx);
+
+    // Real GPU frosted Gaussian blur pass ONLY when an overlay/popover is open (0 cost during normal browsing!).
+    bool wantShield = shieldOpen && !mode && side >= 160.f;
+    bool wantDl = downloadsOpen && !mode;
+    bool wantHist = historyOpen && !mode;
+    bool wantCtx = contextOpen && !contextItems.empty() && !mode;
+    bool anyOverlay = wantModal || wantShield || wantDl || wantHist || wantCtx;
+    if (anyOverlay) {
+        hadBlurOverlayLastFrame = true;
+        if (gpu.beginOverlayPass()) {
+            if (wantModal) {
+                if (modalVisualMode == 91)
+                    gpu.bakeBlurSlot(0, (width - setW) * 0.5f, (height - setH) * 0.5f, setW, setH, 16.f);
+                else if (modal.Width > 0.f && modal.Height > 0.f)
+                    gpu.bakeBlurSlot(0, modal.X, modal.Y, modal.Width, modal.Height, 14.f);
+            } else if (wantHist) {
+                float mw = std::min(width - 64.f, 580.f), mh = std::min(height - 80.f, 470.f);
+                gpu.bakeBlurSlot(0, (width - mw) * 0.5f, (height - mh) * 0.5f, mw, mh, 16.f);
+            }
+            if (wantShield) {
+                computeShieldPopRect();
+                gpu.bakeBlurSlot(1, shieldPopRect.X, shieldPopRect.Y, shieldPopRect.Width,
+                                 shieldPopRect.Height, 18.f);
+            } else if (wantDl) {
+                computeDownloadsPopRect();
+                gpu.bakeBlurSlot(1, dlPopRect.X, dlPopRect.Y, dlPopRect.Width, dlPopRect.Height, 18.f);
+            }
+            if (wantCtx)
+                gpu.bakeBlurSlot(2, contextRect.X, contextRect.Y, contextRect.Width, contextRect.Height,
+                                 14.f);
+            gpu.resumeFrame();
+        }
+    } else if (hadBlurOverlayLastFrame) {
+        hadBlurOverlayLastFrame = false;
+        gpu.releaseBlurResources();
+    }
+
+    if (wantShield)
+        drawShieldPopover(ctx);
+    if (wantDl)
+        drawDownloadsPopover(ctx);
+    if (wantCtx)
+        drawContextMenu(ctx);
     if (gpu.solid) {
-        gpu.solid->SetColor(colorFromARGB(0x22ffffff));
+        // Ultra-thin 1px crisp outer rim (0x1effffff).
+        gpu.solid->SetColor(colorFromARGB(0x1effffff));
         ctx->DrawRectangle(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), gpu.solid.Get(), 1.f);
     }
-    if (wantModal) {
+    if (wantHist) {
+        hits.clear();
+        drawHistoryModal(ctx);
+    } else if (wantModal) {
         if (mode)
             hits.clear();
         drawModal(ctx);

@@ -40,6 +40,18 @@ pub fn bench_adblock(mut b: std.perf.Bencher) -> u64 {
     hits
 }
 
+pub fn bench_adblock_aggr_path(mut b: std.perf.Bencher) -> u64 {
+    let urls: [str; 2] = ["https://blood-lang.org/docs/intro", "https://example.org/gtag/js?id=G-1"]
+    let hits: u64 = 0
+    let idx: u64 = 0
+    while b.step() {
+        let pick = idx.black_box() % 2
+        if is_blocked_url(urls[pick]) { hits += 1 }
+        idx += 1
+    }
+    hits
+}
+
 pub fn bench_spring(mut b: std.perf.Bencher) -> u64 {
     let sp = Spring { value: 0.0, target: 100.0, velocity: 0.0, stiffness: 380.0, damping: 32.0 }
     let steps: u64 = 0

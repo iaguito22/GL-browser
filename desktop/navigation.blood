@@ -50,6 +50,7 @@ pub fn shortcut(key: u64, shift: bool) -> u64 {
         82 => 22,
         68 => 8,
         72 => 15,
+        89 => if shift { 0 } else { 48 },
         _ => 0,
     }
 }
@@ -70,6 +71,20 @@ pub fn remember(mut s: Session, page: Page) {
     }
     if s.recent.len() >= MAX_RECENT { let _ = s.recent.try_remove(0) }
     s.recent.push(page.clone())
+}
+
+pub fn remove_recent(mut s: Session, raw_url: str) -> bool {
+    let url = raw_url.trim()
+    if url.is_empty() { return false }
+    let i = s.recent.len()
+    while i > 0 {
+        i -= 1
+        if s.recent[i].url == url {
+            let _ = s.recent.try_remove(i)
+            return true
+        }
+    }
+    false
 }
 
 pub fn toggle_favorite(mut s: Session, page: Page) {

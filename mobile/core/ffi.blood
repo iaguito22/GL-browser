@@ -123,6 +123,11 @@ pub fn lm_blocked_count(handle: u64) -> i32 {
     std.num.min(count, std.i32.MAX.to_u64()).to_i32()
 }
 
+@export("lm_cosmetic_css")
+pub fn lm_cosmetic_css(mut out: [u8]) -> i32 {
+    write_bytes(cosmetic_css(), mut out)
+}
+
 @export("lm_dispatch")
 pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]) -> i32 {
     if handle == 0 { return ERR_INVALID_HANDLE }
@@ -130,6 +135,16 @@ pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]
     let .Some(result) = std.hot.try_with_box_mut<CoreState, str>(handle, |mut st| {
         if cmd == CMD_OMNIBOX {
             return suggest_json(st.session, text)
+        }
+        if cmd == CMD_EXPORT_SYNC {
+            return export_sync_json(st.session)
+        }
+        if cmd == CMD_IMPORT_SYNC {
+            if !import_sync_json(mut st.session, text) {
+                return ""
+            }
+            let _ = reconcile(mut st.lease, active(st.session))
+            return serialize(st.session)
         }
         if cmd == CMD_POOL_SET_HIDDEN {
             if arg_i64 >= 0 {
@@ -151,6 +166,9 @@ pub fn lm_dispatch(handle: u64, cmd: i32, arg_i64: i64, arg: [u8], mut out: [u8]
         serialize(st.session)
     }) else {
         return ERR_INVALID_HANDLE
+    }
+    if cmd == CMD_IMPORT_SYNC && result.is_empty() {
+        return ERR_BAD_INPUT
     }
     write_bytes(result, mut out)
 }

@@ -747,3 +747,7 @@ pub fn adblock_hot_filter(index: u64, level: u64) -> str {
 pub fn cosmetic_css() -> str {
     "ins.adsbygoogle,.adsbygoogle,[id^=\"google_ads_\"],[id^=\"div-gpt-ad\"],iframe[src*=\"doubleclick.net\"],iframe[src*=\"googlesyndication.com\"],.ad-slot,.ad-banner,.ad-container,.ad-wrapper,.taboola-widget,.outbrain-widget,[data-ad-slot],[data-google-query-id]{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}"
 }
+
+pub fn night_shade_css() -> str {
+    "html{filter:invert(0.92) hue-rotate(180deg)!important;background:#ffffff!important;min-height:100%!important;}img,video,canvas,svg,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important;}"
+}

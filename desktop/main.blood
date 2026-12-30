@@ -48,6 +48,15 @@ pub fn get_cosmetic_css(mut out: [u8]) -> u64 {
     n
 }
 
+@export("lumen_night_shade_css")
+pub fn night_shade_css_export(mut out: [u8]) -> u64 {
+    let css = night_shade_css()
+    let n = css.len()
+    if out.len() < n { return 0 }
+    for i in 0..n { out[i] = css.byte(i) }
+    n
+}
+
 priv fn strip_filter_glob(glob: str) -> str {
     let start: u64 = if glob.starts_with("*://*") { 5 } else { 0 }
     let end: u64 = if glob.ends_with("/*") && glob.len() >= start + 2 { glob.len() - 2 } else { glob.len() }
@@ -81,7 +90,7 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
         Desktop.present()
         return
     }
-    for space in s.spaces { Desktop.row(3, space.name, "${space.accent}") }
+    for space in s.spaces { Desktop.row(3, space.name, "${space.accent},${space.icon}") }
     for f in s.spaces[w].folders {
         let folded_bit = if f.folded { "1" } else { "0" }
         Desktop.row(41, f.name, "${f.id},${folded_bit}")
@@ -161,7 +170,7 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
         if code == 40 {
             code = shortcut(index % 256, index >= 256)
             if code == 0 { continue }
-            if code == 10 || code == 11 || code == 22 { Desktop.control(code); continue }
+            if code == 10 || code == 11 || code == 22 || code == 48 { Desktop.control(code); continue }
             if code >= 100 { index = code - 100; code = 3 }
         }
         let previous = active(s)

@@ -142,14 +142,121 @@ test "split view, accents, settings patch and allowlist" {
     assert valid(s)
 }
 
+test "space icons, move tab to space, duplicate, zoom, night shade, history" {
+    let s = fresh()
+    assert s.spaces[0].icon == 0 && s.spaces[1].icon == 1 && s.spaces[2].icon == 2
+    apply(mut s, 43, 14, "")
+    assert s.spaces[0].icon == 5
+
+    // Open 3 tabs, put tab 0 in a folder, split with tab 1, keep tab 2 active.
+    apply(mut s, 10, 0, "a.example")
+    apply(mut s, 10, 0, "b.example")
+    apply(mut s, 10, 0, "c.example")
+    let fid = create_folder(mut s, "Refs")
+    apply(mut s, 28, 0, "0,1,$fid")
+    let c_id = active(s)
+    apply(mut s, 35, 1, "")
+    assert s.split_tab == s.spaces[0].tabs[1].id
+
+    // Move tab 0 (foldered) to space 1 -> resets folder_id = 0, preserves active tab c_id.
+    apply(mut s, 44, 0, "1")
+    assert s.spaces[0].tabs.len() == 2
+    assert active(s) == c_id
+    assert s.spaces[1].tabs.len() == 1
+    assert s.spaces[1].tabs[0].page.url == "https://a.example"
+    assert s.spaces[1].tabs[0].folder_id == 0
+    assert s.spaces[1].tabs[0].pinned
+    assert valid(s)
+
+    // Move split tab (now index 0) to space 1 -> clears split_tab.
+    apply(mut s, 44, 0, "1")
+    assert s.split_tab == 0
+    assert active(s) == c_id
+    assert s.spaces[1].tabs.len() == 2
+
+    // Invalid move targets are ignored safely.
+    apply(mut s, 44, 0, "0")
+    apply(mut s, 44, 0, "99")
+    apply(mut s, 44, 5, "1")
+    assert s.spaces[0].tabs.len() == 1
+
+    // Duplicate tab 0 -> inserted right after, selected, scroll reset.
+    s.spaces[0].tabs[0].scroll = 777
+    apply(mut s, 45, 0, "")
+    assert s.spaces[0].tabs.len() == 2
+    assert s.spaces[0].selected == 1
+    assert s.spaces[0].tabs[1].page.url == "https://c.example"
+    assert s.spaces[0].tabs[1].scroll == 0
+    assert s.spaces[0].tabs[1].id != s.spaces[0].tabs[0].id
+    assert valid(s)
+
+    // Duplicate middle tab inserts right after tab_index.
+    apply(mut s, 10, 0, "d.example")
+    apply(mut s, 45, 0, "")
+    assert s.spaces[0].tabs.len() == 4
+    assert s.spaces[0].selected == 1
+    assert s.spaces[0].tabs[1].page.url == "https://c.example"
+    assert s.spaces[0].tabs[3].page.url == "https://d.example"
+
+    // Per-domain zoom: clamp 50..200, 0 or 100 removes, capped at 64.
+    apply(mut s, 46, 30, " Example.ORG ")
+    assert s.settings.zooms.len() == 1
+    assert s.settings.zooms[0].host == "example.org"
+    assert s.settings.zooms[0].pct == 50
+    apply(mut s, 46, 250, "example.org")
+    assert s.settings.zooms[0].pct == 200
+    apply(mut s, 46, 100, "example.org")
+    assert s.settings.zooms.is_empty()
+    apply(mut s, 46, 125, "docs.rs")
+    assert s.settings.zooms.len() == 1
+    apply(mut s, 46, 0, "DOCS.RS")
+    assert s.settings.zooms.is_empty()
+    for i in 0..70 {
+        apply(mut s, 46, 110, "z$i.example")
+    }
+    assert s.settings.zooms.len() == MAX_ZOOMS
+
+    // Per-site night shade: toggle, normalize, cap at 64.
+    apply(mut s, 47, 0, " .Wiki.ORG. ")
+    assert s.settings.night_shade_hosts.len() == 1
+    assert s.settings.night_shade_hosts[0] == "wiki.org"
+    apply(mut s, 47, 0, "WIKI.ORG")
+    assert s.settings.night_shade_hosts.is_empty()
+    for i in 0..70 {
+        apply(mut s, 47, 0, "n$i.example")
+    }
+    assert s.settings.night_shade_hosts.len() == MAX_NIGHT_SHADE
+
+    // Compact floating URL pill setting (kv + JSON patch).
+    assert s.settings.compact_float_url
+    apply(mut s, 37, 0, "compact_float_url=false")
+    assert !s.settings.compact_float_url
+    apply(mut s, 37, 0, "{\"compact_float_url\":true}")
+    assert s.settings.compact_float_url
+
+    // Single-entry history removal (action 49); empty text does NOT clear all.
+    remember(mut s, Page { url: "https://one.org", title: "One" })
+    remember(mut s, Page { url: "https://two.org", title: "Two" })
+    apply(mut s, 49, 0, "")
+    assert s.recent.len() == 2
+    apply(mut s, 49, 0, "https://one.org")
+    assert s.recent.len() == 1
+    assert s.recent[0].url == "https://two.org"
+    assert valid(s)
+}
+
 test "arbitrary actions and invalid indices remain consistent" (seed: u64, mut t: std.Tape) {
     let s = fresh()
     for _ in 0..80 {
-        let code = t.pick(40)
+        let code = t.pick(51)
         let data = match code {
             28 => "0,1,1",
             37 => "glass_opacity=70",
             38 => "example.org",
+            44 => "1",
+            46 => "example.org",
+            47 => "example.org",
+            49 => "https://example.org",
             _ => "example.org",
         }
         apply(mut s, code, t.pick(12), data)

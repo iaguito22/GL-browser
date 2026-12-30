@@ -1,10 +1,16 @@
 #pragma once
 #include "drawing.hpp"
+#include "downloads.hpp"
 #include <WebView2EnvironmentOptions.h>
 
 static vector<wstring> patterns;
 static wstring cachedCosmeticScript;
 static bool cosmeticScriptLoaded = false;
+static wstring cachedNightShadeScript;
+static bool nightShadeScriptLoaded = false;
+static bool adoptNextRender = false;
+static wstring adoptHost;
+static UINT64 lastZoomHostHash = 0;
 
 extern "C" void lumen_block_rule(Bytes dom, size_t n) {
     patterns.push_back(L"*://*" + wide(dom, n) + L"/*");
@@ -58,6 +64,108 @@ static void injectCosmeticFromSource(ICoreWebView2 *v) {
             v->ExecuteScript(script.c_str(), nullptr);
         CoTaskMemFree(src);
     }
+}
+
+static const wstring &getNightShadeScript() {
+    if (!nightShadeScriptLoaded) {
+        nightShadeScriptLoaded = true;
+        unsigned char buf[2048] = {};
+        U n = lumen_night_shade_css(buf, sizeof(buf));
+        if (n > 0 && n <= sizeof(buf)) {
+            wstring css = wide(buf, size_t(n));
+            cachedNightShadeScript =
+                L"(()=>{let s=document.getElementById('lumen-night-shade');"
+                L"if(!s){s=document.createElement('style');s.id='lumen-night-shade';"
+                L"s.textContent='" +
+                jsEscape(css) +
+                L"';(document.head||document.documentElement).appendChild(s);}})()";
+        }
+    }
+    return cachedNightShadeScript;
+}
+
+static void applyNightShade(ICoreWebView2 *v, const wstring &url) {
+    if (!v)
+        return;
+    wstring h = clean(url);
+    if (isNightShadeHost(h)) {
+        const auto &sc = getNightShadeScript();
+        if (!sc.empty())
+            v->ExecuteScript(sc.c_str(), nullptr);
+    } else {
+        v->ExecuteScript(L"(()=>{const s=document.getElementById('lumen-night-shade');if(s)s.remove();})()",
+                         nullptr);
+    }
+}
+
+static void applyZoomForActive(int pct) {
+    if (pct >= 0) {
+        currentZoomPct = std::clamp(pct, 50, 200);
+        if (current())
+            setLocalZoomPct(tabs[selected].host, currentZoomPct);
+    } else if (current()) {
+        currentZoomPct = zoomPctForHost(tabs[selected].host);
+    } else {
+        currentZoomPct = 100;
+    }
+    if (controller)
+        controller->put_ZoomFactor(double(currentZoomPct) / 100.0);
+    redraw();
+}
+
+static void toggleAudioMute() {
+    if (!web)
+        return;
+    ComPtr<ICoreWebView2_8> v8;
+    if (SUCCEEDED(web.As(&v8)) && v8) {
+        audioMuted = !audioMuted;
+        v8->put_IsMuted(audioMuted ? TRUE : FALSE);
+        redraw();
+    }
+}
+
+static void attachAudio(ICoreWebView2 *v, U id) {
+    ComPtr<ICoreWebView2_8> v8;
+    if (!v || FAILED(v->QueryInterface(IID_PPV_ARGS(&v8))) || !v8)
+        return;
+    BOOL playing = FALSE, muted = FALSE;
+    v8->get_IsDocumentPlayingAudio(&playing);
+    v8->get_IsMuted(&muted);
+    audioPlaying = playing != FALSE;
+    audioMuted = muted != FALSE;
+    EventRegistrationToken t1{}, t2{};
+    v8->add_IsDocumentPlayingAudioChanged(
+        Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+            [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                if (id != epoch)
+                    return S_OK;
+                ComPtr<ICoreWebView2_8> s8;
+                if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s8)))) {
+                    BOOL p = FALSE;
+                    s8->get_IsDocumentPlayingAudio(&p);
+                    audioPlaying = p != FALSE;
+                    redraw();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &t1);
+    v8->add_IsMutedChanged(
+        Callback<ICoreWebView2IsMutedChangedEventHandler>(
+            [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                if (id != epoch)
+                    return S_OK;
+                ComPtr<ICoreWebView2_8> s8;
+                if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s8)))) {
+                    BOOL m = FALSE;
+                    s8->get_IsMuted(&m);
+                    audioMuted = m != FALSE;
+                    redraw();
+                }
+                return S_OK;
+            })
+            .Get(),
+        &t2);
 }
 
 static void metadata() {
@@ -234,6 +342,7 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
         c2->put_DefaultBackgroundColor(bg);
     installFilterOn(v, isPrimary);
+    downloads::attach(v);
     if (wantFavicon)
         attachFavicon(v);
 }
@@ -248,6 +357,11 @@ static void attachCosmeticOnComplete(ICoreWebView2 *v, U *epochPtr, U id, U scro
             a->get_IsSuccess(&ok);
             if (ok) {
                 injectCosmeticFromSource(s);
+                LPWSTR src = nullptr;
+                if (SUCCEEDED(s->get_Source(&src)) && src) {
+                    applyNightShade(s, src);
+                    CoTaskMemFree(src);
+                }
                 if (scrollY) {
                     auto sc = L"scrollTo(0," + std::to_wstring(std::min<U>(scrollY, 100000000)) + L")";
                     s->ExecuteScript(sc.c_str(), nullptr);
@@ -270,11 +384,14 @@ static void resetController(U &ep, bool &creatingFlag, ComPtr<ICoreWebView2Contr
         ShowWindow(h, SW_HIDE);
 }
 
-static void attach() {
+static void attachPrimaryHandlers(bool runConfig) {
     EventRegistrationToken t;
     const auto id = epoch;
-    configureWebView(web.Get(), controller.Get(), true, true, {255, 28, 28, 36});
+    if (runConfig)
+        configureWebView(web.Get(), controller.Get(), true, true, {255, 28, 28, 36});
+    attachAudio(web.Get(), id);
     syncMemoryTarget();
+    applyZoomForActive(-1);
     controller->add_AcceleratorKeyPressed(
         Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([id](auto *, auto *a) -> HRESULT {
             COREWEBVIEW2_KEY_EVENT_KIND kind;
@@ -284,29 +401,29 @@ static void attach() {
             if (id != epoch)
                 return S_OK;
             bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
-            if (k == VK_ESCAPE && (shieldOpen || contextOpen || peekOpen || findOpen)) {
+            if (k == VK_ESCAPE && (shieldOpen || downloadsOpen || contextOpen || peekOpen || findOpen || historyOpen)) {
                 a->put_Handled(TRUE);
-                if (down) {
-                    if (contextOpen)
-                        closeContextMenu();
-                    else if (shieldOpen) {
-                        shieldOpen = false;
-                        redraw();
-                    } else if (findOpen)
-                        closeFind();
-                    else
-                        closePeek();
-                }
+                if (down)
+                    closeTopOverlay();
             } else if (accelerator(k)) {
                 a->put_Handled(TRUE);
                 if (down) {
                     if (k == 'F')
                         openFind();
+                    else if (k == 'Y')
+                        openHistory();
                     else if (k == VK_OEM_COMMA)
                         palette(91);
                     else if (k == 'P' && GetKeyState(VK_SHIFT) < 0)
                         palette(90);
-                    else
+                    else if (k == VK_OEM_PLUS || k == VK_OEM_MINUS || k == '0') {
+                        int nextPct = k == '0'           ? 100
+                                      : k == VK_OEM_PLUS ? std::min(200, currentZoomPct + 10)
+                                                         : std::max(50, currentZoomPct - 10);
+                        applyZoomForActive(nextPct);
+                        if (current())
+                            enqueue(Event(46, U(nextPct == 100 ? 0 : nextPct), tabs[selected].host));
+                    } else
                         keyEvent(k);
                 }
             }
@@ -322,6 +439,13 @@ static void attach() {
             else {
                 loading = true;
                 failed = false;
+                UINT64 h = fnv1a64(utf8(clean(uri)));
+                if (h != lastZoomHostHash) {
+                    lastZoomHostHash = h;
+                    currentZoomPct = zoomPctForHost(clean(uri));
+                    if (controller)
+                        controller->put_ZoomFactor(double(currentZoomPct) / 100.0);
+                }
                 redraw();
             }
             CoTaskMemFree(uri);
@@ -358,6 +482,15 @@ static void attach() {
             a->get_IsSuccess(&ok);
             if (ok) {
                 injectCosmeticFromSource(v);
+                LPWSTR src = nullptr;
+                if (SUCCEEDED(v->get_Source(&src)) && src) {
+                    applyNightShade(v, src);
+                    int zp = zoomPctForHost(clean(src));
+                    currentZoomPct = zp;
+                    if (controller)
+                        controller->put_ZoomFactor(double(zp) / 100.0);
+                    CoTaskMemFree(src);
+                }
                 if (restoreY) {
                     auto script =
                         L"(()=>{let y=" + std::to_wstring(std::min<U>(restoreY, 100000000)) +
@@ -399,6 +532,8 @@ static void attach() {
         }).Get(),
         &t);
 }
+
+static void attach() { attachPrimaryHandlers(true); }
 
 static void releaseSplitView() {
     resetController(splitEpoch, creatingSplit, splitController, splitWeb, splitPanel);
@@ -455,6 +590,7 @@ static void closePeek() {
     if (!peekOpen && !peekController)
         return;
     peekOpen = false;
+    peekCanBack = peekCanFwd = false;
     resetController(peekEpoch, creatingPeek, peekController, peekWeb, peekPanel);
     peekUrl.clear();
     peekTitle.clear();
@@ -463,11 +599,58 @@ static void closePeek() {
     redraw();
 }
 
+static void expandPeekToTab() {
+    wstring u = peekUrl;
+    if (u.empty()) {
+        closePeek();
+        return;
+    }
+    if (peekController && peekWeb && panel) {
+        // State-preserving swap: reparent live Peek WebView2 directly into primary panel!
+        ++peekEpoch;
+        creatingPeek = false;
+        peekOpen = false;
+        peekCanBack = peekCanFwd = false;
+        if (controller)
+            controller->Close();
+        controller = std::move(peekController);
+        web = std::move(peekWeb);
+        if (peekPanel)
+            ShowWindow(peekPanel, SW_HIDE);
+        controller->put_ParentWindow(panel);
+        ComPtr<ICoreWebView2Controller2> c2;
+        if (SUCCEEDED(controller.As(&c2)))
+            c2->put_DefaultBackgroundColor({255, 28, 28, 36});
+        attachFavicon(web.Get());
+        adoptNextRender = true;
+        adoptHost = clean(u);
+        peekUrl.clear();
+        peekTitle.clear();
+        peekHost.clear();
+        enqueue(Event(10, 0, u));
+        return;
+    }
+    closePeek();
+    enqueue(Event(10, 0, u));
+}
+
+static void peekNav(int op) {
+    if (!peekWeb)
+        return;
+    if (op == 0)
+        peekWeb->GoBack();
+    else if (op == 1)
+        peekWeb->GoForward();
+    else
+        peekWeb->Reload();
+}
+
 static void openPeek(const wstring &url, const wstring &title) {
     if (!allowed(url) || !env || !peekPanel)
         return;
     closePeek();
     peekOpen = true;
+    peekCanBack = peekCanFwd = false;
     peekUrl = url;
     peekHost = clean(url);
     peekTitle = title.empty() ? peekHost : title;
@@ -489,6 +672,27 @@ static void openPeek(const wstring &url, const wstring &title) {
                            configureWebView(peekWeb.Get(), peekController.Get(), false, false, {255, 24, 24, 32});
                            attachCosmeticOnComplete(peekWeb.Get(), &peekEpoch, id);
                            EventRegistrationToken t;
+                           peekWeb->add_HistoryChanged(
+                               Callback<ICoreWebView2HistoryChangedEventHandler>(
+                                   [id](auto *v, auto *) -> HRESULT {
+                                       if (id != peekEpoch)
+                                           return S_OK;
+                                       BOOL b = FALSE, f = FALSE;
+                                       v->get_CanGoBack(&b);
+                                       v->get_CanGoForward(&f);
+                                       peekCanBack = b != FALSE;
+                                       peekCanFwd = f != FALSE;
+                                       LPWSTR src = nullptr;
+                                       if (SUCCEEDED(v->get_Source(&src)) && src) {
+                                           peekUrl = src;
+                                           peekHost = clean(peekUrl);
+                                           CoTaskMemFree(src);
+                                       }
+                                       redraw();
+                                       return S_OK;
+                                   })
+                                   .Get(),
+                               &t);
                            peekWeb->add_DocumentTitleChanged(
                                Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
                                    [id](auto *v, auto *) -> HRESULT {
@@ -600,6 +804,8 @@ static void releaseView() {
     web.Reset();
     controller.Reset();
     canBack = canForward = loading = failed = false;
+    audioPlaying = audioMuted = false;
+    lastZoomHostHash = 0;
     previewData.reset();
     previewDirty = true;
     gpu.releasePreview();
@@ -685,6 +891,30 @@ extern "C" void lumen_render(U id, Bytes u, size_t n, U y) {
         else
             releaseSplitView();
     };
+    if (adoptNextRender && controller && web && clean(address) == adoptHost) {
+        adoptNextRender = false;
+        adoptHost.clear();
+        owner = id;
+        ++epoch;
+        restoreY = 0;
+        loading = false;
+        failed = false;
+        attachPrimaryHandlers(false);
+        BOOL b = FALSE, f = FALSE;
+        web->get_CanGoBack(&b);
+        web->get_CanGoForward(&f);
+        canBack = b != FALSE;
+        canForward = f != FALSE;
+        layoutPanelOnly();
+        updateView();
+        syncSplit();
+        metadata();
+        if (!mode && !modalClosing)
+            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        redraw();
+        return;
+    }
+    adoptNextRender = false;
     if (owner == id && web && !failed) {
         restoreY = 0;
         web->Navigate(address.c_str());

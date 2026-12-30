@@ -281,7 +281,28 @@ public final class MenuSheetView extends FrameLayout {
         });
         blockAccessory.addView(blockedCountText);
         blockAccessory.addView(adBlockSwitch);
-        addRowWithAccessory(ctx, g3, "Block Ads and Trackers", blockAccessory, () -> adBlockSwitch.performClick());
+        LinearLayout blockRow = new LinearLayout(ctx);
+        blockRow.setOrientation(LinearLayout.HORIZONTAL);
+        blockRow.setGravity(Gravity.CENTER_VERTICAL);
+        blockRow.setPadding(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6));
+        blockRow.setClickable(true);
+        blockRow.setOnClickListener(v -> adBlockSwitch.performClick());
+        LinearLayout blockLabels = new LinearLayout(ctx);
+        blockLabels.setOrientation(LinearLayout.VERTICAL);
+        TextView blockTitle = new TextView(ctx);
+        blockTitle.setText("Block Ads and Trackers");
+        blockTitle.setTextColor(ThemePalette.SHEET_TEXT);
+        blockTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        TextView blockSub = new TextView(ctx);
+        blockSub.setText("381 rules · 19 path tokens");
+        blockSub.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
+        blockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        blockLabels.addView(blockTitle);
+        blockLabels.addView(blockSub);
+        blockRow.addView(blockLabels, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        blockRow.addView(blockAccessory);
+        g3.addView(blockRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 56)));
         addDivider(ctx, g3);
 
         addTextRow(ctx, g3, "Site Settings", () -> {

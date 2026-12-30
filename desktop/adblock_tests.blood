@@ -116,6 +116,12 @@ test "adblock hot webview filters and cosmetic css are bounded and safe" {
     assert css.contains("ins.adsbygoogle")
     assert css.contains("google_ads_")
     assert !css.contains(":has(")
+
+    let ns = night_shade_css()
+    assert !ns.is_empty() && ns.len() < 512
+    assert ns.contains("img,video,canvas,svg")
+    assert ns.contains("background-image")
+    assert ns.contains("invert(")
 }
 
 test "adblock hot checks keep zero heap allocations and zero buffer copies" {

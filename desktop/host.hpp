@@ -59,9 +59,9 @@ struct RawImage {
 
 static GpuChrome gpu;
 
-extern "C" bool lumen_blocked(Bytes, size_t);
 extern "C" bool lumen_blocked_url(Bytes, size_t, U, bool);
 extern "C" U lumen_cosmetic_css(unsigned char *, size_t);
+extern "C" U lumen_night_shade_css(unsigned char *, size_t);
 
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
@@ -206,6 +206,11 @@ struct Page {
     U id = 0;
     U folderId = 0;
     int accent = 0;
+    int icon = 0;
+};
+struct DomainZoom {
+    wstring host;
+    int pct = 100;
 };
 struct SettingsState {
     int glassOpacity = 68;
@@ -218,7 +223,10 @@ struct SettingsState {
     int searchEngine = 0;
     bool compactTabs = false;
     bool reducedMotion = false;
+    bool compactFloatUrl = true;
     vector<wstring> allowlist;
+    vector<DomainZoom> zooms;
+    vector<wstring> nightShadeHosts;
 };
 struct Event {
     U code = 0, index = 0, owner = 0, y = UINT64_MAX;
@@ -261,16 +269,24 @@ static bool cosmeticMeta = true;
 
 // Popover / overlay states.
 static bool shieldOpen = false;
+static bool downloadsOpen = false;
+static bool historyOpen = false;
 static bool findOpen = false;
 static int findMatchCur = 0, findMatchTotal = 0;
 static wstring findLastQuery;
-static bool peekOpen = false;
+static bool peekOpen = false, peekCanBack = false, peekCanFwd = false;
 static wstring peekUrl, peekTitle, peekHost;
 static U peekEpoch = 0;
 static bool contextOpen = false;
 static RectF contextRect{};
 static vector<ContextItem> contextItems;
-static int contextHover = -1;
+static bool audioPlaying = false, audioMuted = false;
+static int currentZoomPct = 100;
+static wstring historyQuery;
+static float historyOffset = 0.f;
+static float historyLimit = 0.f;
+static HWND historyEdit = nullptr;
+static HFONT historyFont = nullptr;
 
 // Settings UI state.
 static int settingsCat = 0;
@@ -356,32 +372,60 @@ static const wchar_t *searchEngineName(int e) {
         return L"Google";
     }
 }
-static bool isAllowlisted(const wstring &rawHost) {
-    if (rawHost.empty() || settingsState.allowlist.empty())
-        return false;
+static wstring normalizeHost(const wstring &rawHost) {
     wstring h = lowerW(rawHost);
     if (h.rfind(L"www.", 0) == 0)
         h = h.substr(4);
     while (!h.empty() && h.back() == L'.')
         h.pop_back();
-    for (const auto &entry : settingsState.allowlist) {
-        wstring a = lowerW(entry);
-        if (a.rfind(L"www.", 0) == 0)
-            a = a.substr(4);
-        while (!a.empty() && a.back() == L'.')
-            a.pop_back();
-        if (a.empty())
-            continue;
-        if (h == a)
-            return true;
-        if (h.size() > a.size() && h[h.size() - a.size() - 1] == L'.' &&
-            h.compare(h.size() - a.size(), a.size(), a) == 0)
-            return true;
-    }
-    return false;
+    return h;
 }
-static bool currentPageAllowlisted() {
-    return current() && isAllowlisted(tabs[selected].host);
+static bool hostMatchesPattern(const wstring &h, const wstring &rawPattern) {
+    wstring p = normalizeHost(rawPattern);
+    return !p.empty() && (h == p || (h.size() > p.size() && h[h.size() - p.size() - 1] == L'.' &&
+                                     h.compare(h.size() - p.size(), p.size(), p) == 0));
+}
+static bool hostInList(const wstring &rawHost, const vector<wstring> &list) {
+    if (rawHost.empty() || list.empty())
+        return false;
+    wstring h = normalizeHost(rawHost);
+    return std::any_of(list.begin(), list.end(), [&](const wstring &e) { return hostMatchesPattern(h, e); });
+}
+static bool isAllowlisted(const wstring &rawHost) { return hostInList(rawHost, settingsState.allowlist); }
+static bool currentPageAllowlisted() { return current() && isAllowlisted(tabs[selected].host); }
+static bool isNightShadeHost(const wstring &rawHost) { return hostInList(rawHost, settingsState.nightShadeHosts); }
+static bool currentPageNightShade() { return current() && isNightShadeHost(tabs[selected].host); }
+static int zoomPctForHost(const wstring &rawHost) {
+    if (rawHost.empty() || settingsState.zooms.empty())
+        return 100;
+    wstring h = normalizeHost(rawHost);
+    for (const auto &z : settingsState.zooms) {
+        if (normalizeHost(z.host) == h)
+            return std::clamp(z.pct, 50, 200);
+    }
+    return 100;
+}
+static void setLocalZoomPct(const wstring &rawHost, int pct) {
+    wstring h = normalizeHost(rawHost);
+    if (h.empty())
+        return;
+    pct = std::clamp(pct, 50, 200);
+    auto &zs = settingsState.zooms;
+    zs.erase(std::remove_if(zs.begin(), zs.end(), [&](const DomainZoom &z) { return normalizeHost(z.host) == h; }),
+             zs.end());
+    if (pct != 100 && zs.size() < 64)
+        zs.push_back({h, pct});
+}
+static void toggleLocalNightShade(const wstring &rawHost) {
+    wstring h = normalizeHost(rawHost);
+    if (h.empty())
+        return;
+    auto &ns = settingsState.nightShadeHosts;
+    auto it = std::find_if(ns.begin(), ns.end(), [&](const wstring &s) { return normalizeHost(s) == h; });
+    if (it != ns.end())
+        ns.erase(it);
+    else if (ns.size() < 64)
+        ns.push_back(h);
 }
 static bool splitActive() {
     return flagSplit && splitTabId != 0 && !splitUrl.empty() && current() && tabs[selected].id != splitTabId;
@@ -518,11 +562,14 @@ static void parseSettingsJson(const std::string &j) {
             settingsState.compactTabs = bv;
         else if (key == "reduced_motion" && readJsonBool(j, i, bv))
             settingsState.reducedMotion = bv;
-        else if (key == "allowlist") {
+        else if (key == "compact_float_url" && readJsonBool(j, i, bv))
+            settingsState.compactFloatUrl = bv;
+        else if (key == "allowlist" || key == "night_shade_hosts") {
+            auto &dst = (key == "allowlist") ? settingsState.allowlist : settingsState.nightShadeHosts;
             skipWs(j, i);
             if (i < j.size() && j[i] == '[') {
                 ++i;
-                settingsState.allowlist.clear();
+                dst.clear();
                 while (i < j.size()) {
                     skipWs(j, i);
                     if (i >= j.size() || j[i] == ']') {
@@ -532,7 +579,60 @@ static void parseSettingsJson(const std::string &j) {
                     }
                     std::string item;
                     if (readJsonStr(j, i, item) && !item.empty())
-                        settingsState.allowlist.push_back(wide(reinterpret_cast<Bytes>(item.data()), item.size()));
+                        dst.push_back(wide(reinterpret_cast<Bytes>(item.data()), item.size()));
+                    skipWs(j, i);
+                    if (i < j.size() && j[i] == ',')
+                        ++i;
+                }
+            } else {
+                skipJsonVal(j, i);
+            }
+        } else if (key == "zooms") {
+            skipWs(j, i);
+            if (i < j.size() && j[i] == '[') {
+                ++i;
+                settingsState.zooms.clear();
+                while (i < j.size()) {
+                    skipWs(j, i);
+                    if (i >= j.size() || j[i] == ']') {
+                        if (i < j.size())
+                            ++i;
+                        break;
+                    }
+                    if (j[i] == '{') {
+                        ++i;
+                        std::string zhost;
+                        int zpct = 100;
+                        while (i < j.size()) {
+                            skipWs(j, i);
+                            if (i >= j.size() || j[i] == '}') {
+                                if (i < j.size())
+                                    ++i;
+                                break;
+                            }
+                            std::string zk;
+                            if (!readJsonStr(j, i, zk))
+                                break;
+                            skipWs(j, i);
+                            if (i < j.size() && j[i] == ':')
+                                ++i;
+                            if (zk == "host")
+                                readJsonStr(j, i, zhost);
+                            else if (zk == "pct")
+                                readJsonInt(j, i, zpct);
+                            else
+                                skipJsonVal(j, i);
+                            skipWs(j, i);
+                            if (i < j.size() && j[i] == ',')
+                                ++i;
+                        }
+                        if (!zhost.empty())
+                            settingsState.zooms.push_back(
+                                {wide(reinterpret_cast<Bytes>(zhost.data()), zhost.size()),
+                                 std::clamp(zpct, 50, 200)});
+                    } else {
+                        skipJsonVal(j, i);
+                    }
                     skipWs(j, i);
                     if (i < j.size() && j[i] == ',')
                         ++i;
@@ -562,6 +662,11 @@ static void closePeek();
 static void openFind();
 static void closeFind();
 static void runFind(bool forward = true, bool reset = false);
+static void openHistory();
+static void closeHistory();
+static void applyZoomForActive(int pct = -1);
+static void applyNightShade(ICoreWebView2 *v, const wstring &url);
+static void copyTextToClipboard(const wstring &text);
 static void blurPage();
 static void renderChrome();
 static void kickAnim();
@@ -572,6 +677,7 @@ static void releaseDrawCache();
 static void syncMemoryTarget();
 static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void closeContextMenu();
+static bool closeTopOverlay();
 static void sendSetting(const wstring &kv);
 static bool promptSaveSyncFile(wstring &outPath);
 static bool promptOpenSyncFile(wstring &outPath);
@@ -582,7 +688,8 @@ static void keyEvent(UINT key) {
 static bool accelerator(UINT k) {
     if (GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0)
         return false;
-    return k == 9 || (k >= 49 && k <= 57) || k == VK_OEM_COMMA || wcschr(L"TLWSRDHFP", wchar_t(k));
+    return k == 9 || (k >= 49 && k <= 57) || k == VK_OEM_COMMA || k == VK_OEM_PLUS || k == VK_OEM_MINUS ||
+           k == '0' || k == 'Y' || wcschr(L"TLWSRDHFP", wchar_t(k));
 }
 static void report(const wchar_t *message) {
     failed = true;

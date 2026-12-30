@@ -2,10 +2,12 @@ package dev.lumen.mobile;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -26,6 +28,9 @@ public final class ModalListSheetView extends FrameLayout {
         void onToggleJavaScript(boolean enabled);
         void onClearData();
         void onHibernateInactive();
+        void onExportSync();
+        void onImportSync();
+        void onPullLanSync(String url);
     }
 
     private final View scrim;
@@ -217,7 +222,78 @@ public final class ModalListSheetView extends FrameLayout {
         addDivider(infoCard);
         addInfoRow(infoCard, "WebView Pool", "Single live instance (15s sleep)");
         addDivider(infoCard);
+        addInfoRow(infoCard, "Adblock Rules", "381 rules + 19 path tokens");
+        addDivider(infoCard);
         addInfoRow(infoCard, "Blocked Trackers", String.valueOf(state.blockedTotal));
+
+        // Desktop <-> Mobile SyncBundle JSON v2 (accepts v1/v2) card
+        LinearLayout syncCard = makeCard();
+        addActionRow(syncCard, "Export Sync JSON", "Desktop v4", () -> {
+            cb.onExportSync();
+            hide();
+        });
+        addDivider(syncCard);
+        addActionRow(syncCard, "Import Sync JSON", "Replace spaces", () -> {
+            cb.onImportSync();
+            hide();
+        });
+        addDivider(syncCard);
+
+        LinearLayout lanRow = new LinearLayout(ctx);
+        lanRow.setOrientation(LinearLayout.VERTICAL);
+        lanRow.setPadding(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 14));
+        TextView lanLabel = new TextView(ctx);
+        lanLabel.setText("PC LAN Sync URL");
+        lanLabel.setTextColor(ThemePalette.SHEET_TEXT);
+        lanLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        lanRow.addView(lanLabel);
+
+        LinearLayout lanBar = new LinearLayout(ctx);
+        lanBar.setOrientation(LinearLayout.HORIZONTAL);
+        lanBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lbLp.topMargin = ThemePalette.dp(ctx, 8);
+        EditText urlInput = new EditText(ctx);
+        urlInput.setHint("http://192.168.1.x:47821/sync?token=...");
+        urlInput.setHintTextColor(0x66FFFFFF);
+        urlInput.setTextColor(ThemePalette.SHEET_TEXT);
+        urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        urlInput.setSingleLine(true);
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        GradientDrawable inBg = new GradientDrawable();
+        inBg.setColor(ThemePalette.SHEET_PILL);
+        inBg.setCornerRadius(ThemePalette.dpf(ctx, 12));
+        urlInput.setBackground(inBg);
+        urlInput.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9));
+        lanBar.addView(urlInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView pullBtn = new TextView(ctx);
+        pullBtn.setText("Pull");
+        pullBtn.setTextColor(0xFFFFFFFF);
+        pullBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        pullBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        pullBtn.setGravity(Gravity.CENTER);
+        GradientDrawable pbBg = new GradientDrawable();
+        pbBg.setColor(ThemePalette.ACCENT_BLOOD);
+        pbBg.setCornerRadius(ThemePalette.dpf(ctx, 12));
+        pullBtn.setBackground(pbBg);
+        pullBtn.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 9), ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 9));
+        pullBtn.setClickable(true);
+        pullBtn.setOnClickListener(v -> {
+            String u = urlInput.getText().toString().trim();
+            if (!u.isEmpty()) {
+                cb.onPullLanSync(u);
+                hide();
+            }
+        });
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.leftMargin = ThemePalette.dp(ctx, 8);
+        lanBar.addView(pullBtn, pLp);
+
+        lanRow.addView(lanBar, lbLp);
+        syncCard.addView(lanRow);
 
         reveal();
     }

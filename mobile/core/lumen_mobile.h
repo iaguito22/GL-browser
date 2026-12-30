@@ -72,6 +72,10 @@ extern "C" {
 #define LM_CMD_OPEN_BOOKMARK            74  /* arg_i64 = bookmark index */
 #define LM_CMD_NEW_EMPTY_TAB            75  /* opens a fresh Start/New Tab page */
 #define LM_CMD_SET_SLEEPING             76  /* arg_i64 = 1 sleeping, 0 awake */
+#define LM_CMD_SET_ADBLOCK_LEVEL        77  /* arg_i64 = 0 off, 1 standard, 2 aggressive */
+
+#define LM_CMD_EXPORT_SYNC              80  /* out = Desktop-compatible SyncBundle JSON v1 */
+#define LM_CMD_IMPORT_SYNC              81  /* arg = SyncBundle JSON v1; out = Session JSON (LM_ERR_BAD_INPUT on bad JSON) */
 
 /*
  * Lifecycle & persistence.
@@ -100,6 +104,7 @@ int32_t  lm_favicon_badge(const uint8_t *url, size_t url_len,
 int32_t  lm_should_block(uint64_t handle, const uint8_t *url, size_t url_len,
                          int32_t main_frame);
 int32_t  lm_blocked_count(uint64_t handle);
+int32_t  lm_cosmetic_css(uint8_t *out, size_t out_len);
 
 /*
  * Command dispatcher (tabs, spaces, bookmarks, history, downloads, zoom,

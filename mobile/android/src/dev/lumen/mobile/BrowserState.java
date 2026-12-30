@@ -2,6 +2,9 @@ package dev.lumen.mobile;
 
 import android.graphics.Bitmap;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -85,11 +88,14 @@ public final class BrowserState {
     public final List<Page> recent = new ArrayList<>();
     public final List<DownloadItem> downloads = new ArrayList<>();
     public boolean blocking = true;
+    public int adblockLevel = 2; // 0 off, 1 standard (199), 2 aggressive (381 + 19 path)
     public int blockedTotal = 0;
     public boolean nightShadeGlobal = false;
     public boolean javascriptEnabled = true;
     public int sleepingCount = 0;
     public int zoomDefault = 100;
+    public final Map<String, Integer> domainZooms = new HashMap<>();
+    public final List<String> nightShadeHosts = new ArrayList<>();
 
     private final Map<String, Bitmap> faviconCache = new HashMap<>();
 
@@ -333,5 +339,223 @@ public final class BrowserState {
 
     public String getThumbnailDomain(Tab t) {
         return BloodCore.displayHost(t.url);
+    }
+
+    private static final int[] DESKTOP_ACCENTS = {
+            0xFFFFBD72, 0xFF76C8D6, 0xFFB5A0FE,
+            0xFFEC96AC, 0xFF96C2FF, 0xFF94D2AC,
+            0xFFFAB185, 0xFFDA9ADA, 0xFFBECEE1
+    };
+
+    private static int accentToIndex(int argb) {
+        for (int i = 0; i < DESKTOP_ACCENTS.length; i++) {
+            if (DESKTOP_ACCENTS[i] == argb) return i;
+        }
+        if (argb == ThemePalette.ACCENT_BLUE) return 1;
+        if (argb == ThemePalette.ACCENT_PURPLE) return 2;
+        if (argb == 0xFF2DC97E || argb == 0xFF10B981) return 5;
+        if (argb == 0xFFF5A623 || argb == 0xFFF59E0B) return 6;
+        if (argb == 0xFFE86FA0 || argb == 0xFFEC4899) return 3;
+        return 0;
+    }
+
+    private static int indexToAccent(int idx) {
+        return DESKTOP_ACCENTS[Math.abs(idx) % DESKTOP_ACCENTS.length];
+    }
+
+    private static boolean isWebUrl(String url) {
+        return url != null && (url.startsWith("http://") || url.startsWith("https://"));
+    }
+
+    /** Exports Desktop-compatible SyncBundle JSON v2 (matches desktop/storage.blood & #52). */
+    public String exportSyncBundleJson() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 2);
+            JSONArray outSpaces = new JSONArray();
+            for (Space sp : spaces) {
+                JSONObject sObj = new JSONObject();
+                sObj.put("name", sp.name);
+                sObj.put("accent", accentToIndex(sp.accent));
+                sObj.put("icon", 0);
+                JSONArray outTabs = new JSONArray();
+                int sel = 0;
+                for (int ti = 0; ti < sp.tabs.size(); ti++) {
+                    Tab t = sp.tabs.get(ti);
+                    if (!isWebUrl(t.url)) continue;
+                    if (ti == sp.selected) sel = outTabs.length();
+                    JSONObject tObj = new JSONObject();
+                    tObj.put("id", t.id);
+                    JSONObject pObj = new JSONObject();
+                    pObj.put("url", t.url);
+                    pObj.put("title", t.title == null ? "" : t.title);
+                    tObj.put("page", pObj);
+                    tObj.put("scroll", Math.max(0, t.scrollY));
+                    tObj.put("pinned", t.pinned);
+                    tObj.put("folder_id", 0);
+                    outTabs.put(tObj);
+                }
+                sObj.put("tabs", outTabs);
+                sObj.put("folders", new JSONArray());
+                sObj.put("selected", outTabs.length() == 0 ? 0 : sel);
+                sObj.put("folded", sp.folded);
+                outSpaces.put(sObj);
+            }
+            root.put("spaces", outSpaces);
+
+            JSONArray outFavs = new JSONArray();
+            for (Page f : favorites) {
+                if (!isWebUrl(f.url) || outFavs.length() >= 8) continue;
+                JSONObject fo = new JSONObject();
+                fo.put("url", f.url);
+                fo.put("title", f.title == null ? "" : f.title);
+                outFavs.put(fo);
+            }
+            root.put("favorites", outFavs);
+
+            JSONArray outRec = new JSONArray();
+            for (Page r : recent) {
+                if (!isWebUrl(r.url) || outRec.length() >= 64) continue;
+                JSONObject ro = new JSONObject();
+                ro.put("url", r.url);
+                ro.put("title", r.title == null ? "" : r.title);
+                outRec.put(ro);
+            }
+            root.put("recent", outRec);
+
+            JSONArray outZooms = new JSONArray();
+            for (Map.Entry<String, Integer> e : domainZooms.entrySet()) {
+                if (outZooms.length() >= 64) break;
+                JSONObject zo = new JSONObject();
+                zo.put("host", e.getKey());
+                zo.put("pct", Math.max(50, Math.min(200, e.getValue())));
+                outZooms.put(zo);
+            }
+            root.put("zooms", outZooms);
+
+            JSONArray outNs = new JSONArray();
+            for (String nh : nightShadeHosts) {
+                if (outNs.length() >= 64) break;
+                outNs.put(nh);
+            }
+            root.put("night_shade_hosts", outNs);
+
+            String json = root.toString();
+            BloodCore.importSyncNative(json);
+            return json;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Imports Desktop-compatible SyncBundle JSON v1 or v2. Returns true on success. */
+    public boolean importSyncBundleJson(String json) {
+        if (json == null || json.trim().isEmpty()) return false;
+        try {
+            JSONObject root = new JSONObject(json);
+            int ver = root.optInt("version", 0);
+            if (ver != 1 && ver != 2) return false;
+            JSONArray inSpaces = root.optJSONArray("spaces");
+            if (inSpaces == null || inSpaces.length() == 0) return false;
+
+            List<Space> newSpaces = new ArrayList<>();
+            long nextSerial = serial;
+            int spaceLimit = Math.min(inSpaces.length(), 9);
+            for (int si = 0; si < spaceLimit; si++) {
+                JSONObject sObj = inSpaces.optJSONObject(si);
+                if (sObj == null) continue;
+                String name = sObj.optString("name", "").trim();
+                if (name.isEmpty() || name.length() > 80) name = "Space " + (si + 1);
+                Space sp = new Space(name, indexToAccent(sObj.optInt("accent", si)));
+                sp.folded = sObj.optBoolean("folded", false);
+                JSONArray inTabs = sObj.optJSONArray("tabs");
+                if (inTabs != null) {
+                    for (int ti = 0; ti < inTabs.length(); ti++) {
+                        JSONObject tObj = inTabs.optJSONObject(ti);
+                        if (tObj == null) continue;
+                        JSONObject pObj = tObj.optJSONObject("page");
+                        String url = pObj != null ? pObj.optString("url", "") : tObj.optString("url", "");
+                        if (!isWebUrl(url)) continue;
+                        String title = pObj != null ? pObj.optString("title", "") : tObj.optString("title", "");
+                        long tid = tObj.optLong("id", 0);
+                        if (tid <= 0) tid = nextSerial++;
+                        else if (tid >= nextSerial) nextSerial = tid + 1;
+                        Tab tab = new Tab(tid, url, title.isEmpty() ? BloodCore.displayHost(url) : title);
+                        tab.scrollY = Math.max(0, tObj.optInt("scroll", 0));
+                        tab.pinned = tObj.optBoolean("pinned", false);
+                        tab.hibernated = true;
+                        sp.tabs.add(tab);
+                    }
+                }
+                if (sp.tabs.isEmpty()) {
+                    sp.tabs.add(new Tab(nextSerial++, START_URL, "New Tab"));
+                    sp.selected = 0;
+                } else {
+                    int sel = sObj.optInt("selected", 0);
+                    sp.selected = Math.max(0, Math.min(sel, sp.tabs.size() - 1));
+                }
+                newSpaces.add(sp);
+            }
+            if (newSpaces.isEmpty()) return false;
+
+            List<Page> newFavs = new ArrayList<>();
+            JSONArray inFavs = root.optJSONArray("favorites");
+            if (inFavs != null) {
+                for (int i = 0; i < inFavs.length() && newFavs.size() < 8; i++) {
+                    JSONObject fo = inFavs.optJSONObject(i);
+                    if (fo == null) continue;
+                    String url = fo.optString("url", "");
+                    if (isWebUrl(url)) newFavs.add(new Page(url, fo.optString("title", "")));
+                }
+            }
+
+            List<Page> newRec = new ArrayList<>();
+            JSONArray inRec = root.optJSONArray("recent");
+            if (inRec != null) {
+                for (int i = 0; i < inRec.length() && newRec.size() < 64; i++) {
+                    JSONObject ro = inRec.optJSONObject(i);
+                    if (ro == null) continue;
+                    String url = ro.optString("url", "");
+                    if (isWebUrl(url)) newRec.add(new Page(url, ro.optString("title", "")));
+                }
+            }
+
+            spaces.clear();
+            spaces.addAll(newSpaces);
+            currentSpace = Math.max(0, Math.min(currentSpace, spaces.size() - 1));
+            serial = nextSerial;
+            if (!newFavs.isEmpty()) {
+                favorites.clear();
+                favorites.addAll(newFavs);
+            }
+            recent.clear();
+            recent.addAll(newRec);
+            if (ver == 2) {
+                domainZooms.clear();
+                JSONArray inZooms = root.optJSONArray("zooms");
+                if (inZooms != null) {
+                    for (int i = 0; i < inZooms.length() && domainZooms.size() < 64; i++) {
+                        JSONObject zo = inZooms.optJSONObject(i);
+                        if (zo == null) continue;
+                        String h = zo.optString("host", "").trim().toLowerCase(java.util.Locale.ROOT);
+                        if (!h.isEmpty()) domainZooms.put(h, Math.max(50, Math.min(200, zo.optInt("pct", 100))));
+                    }
+                }
+                nightShadeHosts.clear();
+                JSONArray inNs = root.optJSONArray("night_shade_hosts");
+                if (inNs != null) {
+                    for (int i = 0; i < inNs.length() && nightShadeHosts.size() < 64; i++) {
+                        String h = inNs.optString(i, "").trim().toLowerCase(java.util.Locale.ROOT);
+                        if (!h.isEmpty()) nightShadeHosts.add(h);
+                    }
+                }
+            }
+            activeTab().hibernated = false;
+            recomputeSleeping();
+            BloodCore.importSyncNative(json);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

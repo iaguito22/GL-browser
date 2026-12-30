@@ -23,9 +23,9 @@ priv fn parse_move_args(text: str) -> Option<(u64, bool, u64)> {
     .Some((to, pinned, folder_id))
 }
 
-// Actions 1..29 and 35..38 correspond to sidebar, palette, folder, split, and
-// settings controls. All indexes are checked again here since a WebView
-// callback can invalidate a pending row.
+// Actions 1..29, 35..38, and 43..49 correspond to sidebar, palette, folder,
+// split, settings, zoom, night shade, and history controls. All indexes are
+// checked again here since a WebView callback can invalidate a pending row.
 pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
     let w = s.current
     let i = s.spaces[w].selected
@@ -115,6 +115,15 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             }
         },
         38 => { let _ = toggle_allowlist(mut s, text) },
+        43 => set_space_icon(mut s, index),
+        44 => {
+            let target = std.num.parse_u64(text.trim()) ?? MAX_SPACES
+            move_tab_to_space(mut s, index, target)
+        },
+        45 => duplicate_tab(mut s, index),
+        46 => { let _ = set_domain_zoom(mut s, text, index) },
+        47 => { let _ = toggle_night_shade(mut s, text) },
+        49 => { let _ = remove_recent(mut s, text) },
         _ => {},
     }
 }

@@ -32,6 +32,7 @@ test "only digit shortcuts address spaces" (seed: u64, mut t: std.Tape) {
     assert shortcut(84, false) == 10 && shortcut(84, true) == 23
     assert shortcut(76, false) == 11
     assert shortcut(83, false) == 12 && shortcut(87, false) == 21
+    assert shortcut(89, false) == 48 && shortcut(89, true) == 0
 }
 
 test "legacy v1 session.json loads with safe defaults" {
@@ -45,6 +46,7 @@ test "legacy v1 session.json loads with safe defaults" {
         assert s.spaces[0].tabs[0].folder_id == 0
         assert s.spaces[0].folders.is_empty()
         assert s.spaces[0].accent == 0
+        assert s.spaces[0].icon == 0
         assert s.closed.is_empty()
         assert s.split_tab == 0 && s.split_ratio == 50
         assert s.settings.glass_opacity == 68
@@ -53,6 +55,9 @@ test "legacy v1 session.json loads with safe defaults" {
         assert s.settings.adblock_level == 2
         assert s.settings.cosmetic_filter
         assert s.settings.sidebar_auto_reveal
+        assert s.settings.compact_float_url
+        assert s.settings.zooms.is_empty()
+        assert s.settings.night_shade_hosts.is_empty()
         assert valid(s)
     }
 }
@@ -63,6 +68,9 @@ test "sync bundle export and import preserves state safely" {
     let fid = create_folder(mut src, "Langs")
     move_tab(mut src, 0, 0, true, fid)
     set_space_accent(mut src, 4)
+    set_space_icon(mut src, 6)
+    let _ = set_domain_zoom(mut src, "blood-lang.org", 125)
+    let _ = toggle_night_shade(mut src, "es.wikipedia.org")
     remember(mut src, Page { url: "https://es.wikipedia.org/", title: "Wiki" })
     let json = export_sync_json(src)
 
@@ -74,9 +82,24 @@ test "sync bundle export and import preserves state safely" {
     assert dst.settings.glass_opacity == 45
     assert dst.split_tab == 0
     assert dst.spaces[0].accent == 4
+    assert dst.spaces[0].icon == 6
     assert dst.spaces[0].folders.len() == 1
     assert dst.spaces[0].tabs[0].folder_id == fid
+    assert dst.settings.zooms.len() == 1
+    assert dst.settings.zooms[0].host == "blood-lang.org"
+    assert dst.settings.zooms[0].pct == 125
+    assert dst.settings.night_shade_hosts.len() == 1
+    assert dst.settings.night_shade_hosts[0] == "es.wikipedia.org"
     assert dst.recent.len() == 1
+    assert valid(dst)
+
+    // Importing a legacy v1 bundle preserves existing v2 zooms & night shade hosts.
+    let v1 = "{\"version\":1,\"spaces\":[{\"name\":\"Mobile\",\"accent\":2,\"tabs\":[],\"folders\":[],\"selected\":0,\"folded\":false}],\"favorites\":[],\"recent\":[]}"
+    assert import_sync_json(mut dst, v1)
+    assert dst.spaces[0].name == "Mobile"
+    assert dst.spaces[0].icon == 0
+    assert dst.settings.zooms.len() == 1
+    assert dst.settings.night_shade_hosts.len() == 1
     assert valid(dst)
     assert !import_sync_json(mut dst, "{\"version\":99,\"spaces\":[]}")
 }

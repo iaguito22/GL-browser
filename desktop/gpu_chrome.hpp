@@ -2,6 +2,7 @@
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
 #include <d2d1_1.h>
+#include <d2d1effects.h>
 #include <dwrite.h>
 #include <dcomp.h>
 #include <wincodec.h>
@@ -20,6 +21,21 @@ static inline D2D1_COLOR_F colorFromARGB(DWORD c, float alphaScale = 1.f) {
     float b = float(c & 0xff) / 255.f;
     return D2D1::ColorF(r, g, b, std::clamp(a, 0.f, 1.f));
 }
+
+// Inline CLSID_D2D1GaussianBlur so zero extra link library (dxguid) is required.
+static constexpr GUID kClsidD2D1GaussianBlur = {
+    0x1feb6d69, 0x2fe6, 0x4ac9, {0x8c, 0x58, 0x1d, 0x7f, 0x93, 0xe7, 0xa6, 0xa5}};
+
+struct BlurSlot {
+    ComPtr<ID2D1Bitmap1> outBmp;
+    ComPtr<ID2D1BitmapBrush> brush;
+    int w = 0, h = 0;
+    void reset() {
+        brush.Reset();
+        outBmp.Reset();
+        w = h = 0;
+    }
+};
 
 struct FormatCacheEntry {
     int familyId = 0;
@@ -59,6 +75,13 @@ struct GpuChrome {
     ComPtr<ID2D1Bitmap1> shadowBmp;
     int shadowKeyW = -1, shadowKeyH = -1;
 
+    // Lazy GPU GaussianBlur resources (allocated ONLY while a frosted overlay is open!).
+    ComPtr<ID2D1Effect> blurEffect;
+    ComPtr<ID3D11Texture2D> blurSrcTex;
+    ComPtr<ID2D1Bitmap1> blurSrcBmp;
+    int blurSrcW = 0, blurSrcH = 0;
+    BlurSlot blurSlots[3];
+
     ComPtr<IDWriteFactory> dwrite;
     std::vector<FormatCacheEntry> formats;
 
@@ -75,7 +98,150 @@ struct GpuChrome {
         return wic.Get();
     }
 
+    void releaseBlurResources() {
+        if (blurEffect)
+            blurEffect->SetInput(0, nullptr);
+        for (auto &s : blurSlots)
+            s.reset();
+        blurSrcBmp.Reset();
+        blurSrcTex.Reset();
+        blurSrcW = blurSrcH = 0;
+        blurEffect.Reset();
+        if (d3dCtx)
+            d3dCtx->Flush();
+    }
+
+    bool ensureBlurSource() {
+        if (!d3dDevice || !d3dCtx || !d2dCtx || !swapChain || curW <= 0 || curH <= 0)
+            return false;
+        if (!blurEffect) {
+            if (FAILED(d2dCtx->CreateEffect(kClsidD2D1GaussianBlur, &blurEffect)))
+                return false;
+            blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
+            blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+        }
+        if (!blurSrcTex || blurSrcW != curW || blurSrcH != curH) {
+            blurSrcBmp.Reset();
+            blurSrcTex.Reset();
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = UINT(curW);
+            td.Height = UINT(curH);
+            td.MipLevels = 1;
+            td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(d3dDevice->CreateTexture2D(&td, nullptr, &blurSrcTex)))
+                return false;
+            ComPtr<IDXGISurface> surf;
+            if (FAILED(blurSrcTex.As(&surf)))
+                return false;
+            D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.f * curDpi, 96.f * curDpi);
+            if (FAILED(d2dCtx->CreateBitmapFromDxgiSurface(surf.Get(), &bp, &blurSrcBmp)))
+                return false;
+            blurSrcW = curW;
+            blurSrcH = curH;
+        }
+        ComPtr<ID3D11Texture2D> backTex;
+        if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(&backTex))))
+            return false;
+        d3dCtx->CopyResource(blurSrcTex.Get(), backTex.Get());
+        return true;
+    }
+
+    // Must be called OUTSIDE BeginDraw() right after ensureBlurSource().
+    bool bakeBlurSlot(int slotIdx, float xDip, float yDip, float wDip, float hDip, float sigma) {
+        if (slotIdx < 0 || slotIdx >= 3 || !d2dCtx || !blurEffect || !blurSrcBmp || !targetBmp)
+            return false;
+        int pw = std::max(4, int(std::ceil(wDip * curDpi)));
+        int ph = std::max(4, int(std::ceil(hDip * curDpi)));
+        // Half-res output gives silkier blur and 4x less GPU fill cost!
+        int bw = std::max(4, (pw + 1) / 2);
+        int bh = std::max(4, (ph + 1) / 2);
+        auto &slot = blurSlots[slotIdx];
+        if (!slot.outBmp || slot.w != bw || slot.h != bh) {
+            slot.reset();
+            D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_TARGET,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            if (FAILED(d2dCtx->CreateBitmap(D2D1::SizeU(UINT32(bw), UINT32(bh)), nullptr, 0, &bp,
+                                            &slot.outBmp)))
+                return false;
+            slot.w = bw;
+            slot.h = bh;
+        }
+        blurEffect->SetInput(0, blurSrcBmp.Get());
+        blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma);
+        d2dCtx->SetTarget(slot.outBmp.Get());
+        d2dCtx->SetDpi(96.f, 96.f);
+        d2dCtx->SetTransform(D2D1::Matrix3x2F::Scale(0.5f * curDpi, 0.5f * curDpi));
+        d2dCtx->BeginDraw();
+        d2dCtx->Clear(D2D1::ColorF(0, 0, 0, 0));
+        d2dCtx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        D2D1_RECT_F srcRect = D2D1::RectF(xDip, yDip, xDip + wDip, yDip + hDip);
+        d2dCtx->DrawImage(blurEffect.Get(), D2D1::Point2F(0.f, 0.f), srcRect,
+                          D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        HRESULT hr = d2dCtx->EndDraw();
+        d2dCtx->SetTarget(targetBmp.Get());
+        d2dCtx->SetDpi(96.f * curDpi, 96.f * curDpi);
+        d2dCtx->SetTransform(D2D1::Matrix3x2F::Identity());
+        return SUCCEEDED(hr);
+    }
+
+    bool fillBlurredRounded(ID2D1DeviceContext *ctx, int slotIdx, D2D1_RECT_F dst, float rad,
+                            float opacity = 1.f, bool replacePixels = false) {
+        if (slotIdx < 0 || slotIdx >= 3 || !ctx)
+            return false;
+        auto &slot = blurSlots[slotIdx];
+        if (!slot.outBmp)
+            return false;
+        auto *br = getBitmapBrush(slot.brush, slot.outBmp.Get(), opacity);
+        if (!br)
+            return false;
+        float w = dst.right - dst.left, h = dst.bottom - dst.top;
+        if (w <= 0.f || h <= 0.f)
+            return false;
+        float sx = w / float(std::max(1, slot.w));
+        float sy = h / float(std::max(1, slot.h));
+        br->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy) *
+                         D2D1::Matrix3x2F::Translation(dst.left, dst.top));
+        float r = std::min({rad, w * 0.5f, h * 0.5f});
+        if (replacePixels)
+            ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(dst, r, r), br);
+        if (replacePixels)
+            ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        return true;
+    }
+
+    // Ends pass 1, captures backdrop & bakes blurs, then re-opens pass 2 without clearing.
+    bool beginOverlayPass() {
+        if (!d2dCtx || !targetBmp)
+            return false;
+        HRESULT hr = d2dCtx->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) {
+            deviceLost = true;
+            return false;
+        }
+        return ensureBlurSource();
+    }
+
+    void resumeFrame() {
+        if (!d2dCtx || !targetBmp)
+            return;
+        d2dCtx->SetTarget(targetBmp.Get());
+        d2dCtx->SetDpi(96.f * curDpi, 96.f * curDpi);
+        d2dCtx->BeginDraw();
+        d2dCtx->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2dCtx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+
     void releaseDeviceObjects() {
+        releaseBlurResources();
         if (d2dCtx)
             d2dCtx->SetTarget(nullptr);
         shadowBmp.Reset();
@@ -223,6 +389,7 @@ struct GpuChrome {
         if (physW == curW && physH == curH)
             return true;
         // Must release targetBmp & SetTarget(nullptr) before ResizeBuffers!
+        releaseBlurResources();
         d2dCtx->SetTarget(nullptr);
         targetBmp.Reset();
         HRESULT hr = swapChain->ResizeBuffers(0, UINT(physW), UINT(physH), DXGI_FORMAT_UNKNOWN, 0);
@@ -423,17 +590,10 @@ struct GpuChrome {
     }
 };
 
-// Shared WIC decoder helper: decodes an IStream image into premultiplied BGRA pixels scaled to max (tw, th).
-static inline bool decodeStreamPBGRA(IWICImagingFactory *wic, IStream *stream, int maxW, int maxH,
-                                     bool forceExact, int &outW, int &outH,
-                                     std::vector<uint32_t> &outPixels) {
-    if (!wic || !stream)
-        return false;
-    LARGE_INTEGER zero{};
-    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-    ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)))
-        return false;
+// Shared WIC decoder core: scales & converts frame 0 of an IWICBitmapDecoder to premultiplied BGRA.
+static inline bool decodeFramePBGRA(IWICImagingFactory *wic, IWICBitmapDecoder *decoder, int maxW, int maxH,
+                                    bool forceExact, int &outW, int &outH,
+                                    std::vector<uint32_t> &outPixels) {
     ComPtr<IWICBitmapFrameDecode> frame;
     if (FAILED(decoder->GetFrame(0, &frame)))
         return false;
@@ -463,7 +623,21 @@ static inline bool decodeStreamPBGRA(IWICImagingFactory *wic, IStream *stream, i
                                       reinterpret_cast<BYTE *>(outPixels.data())));
 }
 
-// Shared WIC decoder helper: loads an image file from disk into premultiplied BGRA pixels.
+// Decodes an IStream image into premultiplied BGRA pixels scaled to max (maxW, maxH).
+static inline bool decodeStreamPBGRA(IWICImagingFactory *wic, IStream *stream, int maxW, int maxH,
+                                     bool forceExact, int &outW, int &outH,
+                                     std::vector<uint32_t> &outPixels) {
+    if (!wic || !stream)
+        return false;
+    LARGE_INTEGER zero{};
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)))
+        return false;
+    return decodeFramePBGRA(wic, decoder.Get(), maxW, maxH, forceExact, outW, outH, outPixels);
+}
+
+// Loads an image file from disk into premultiplied BGRA pixels.
 static inline bool decodeFilePBGRA(IWICImagingFactory *wic, const wchar_t *path, int maxW, int maxH,
                                    int &outW, int &outH, std::vector<uint32_t> &outPixels) {
     if (!wic || !path)
@@ -472,33 +646,7 @@ static inline bool decodeFilePBGRA(IWICImagingFactory *wic, const wchar_t *path,
     if (FAILED(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad,
                                               &decoder)))
         return false;
-    ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0, &frame)))
-        return false;
-    UINT sw = 0, sh = 0;
-    if (FAILED(frame->GetSize(&sw, &sh)) || !sw || !sh)
-        return false;
-    UINT tw = std::min<UINT>(UINT(maxW), std::max<UINT>(1, sw));
-    UINT th = std::min<UINT>(UINT(maxH), std::max<UINT>(1, sh));
-
-    ComPtr<IWICBitmapSource> src = frame;
-    if (tw != sw || th != sh) {
-        ComPtr<IWICBitmapScaler> scaler;
-        if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
-            FAILED(scaler->Initialize(frame.Get(), tw, th, WICBitmapInterpolationModeHighQualityCubic)))
-            return false;
-        src = scaler;
-    }
-    ComPtr<IWICFormatConverter> conv;
-    if (FAILED(wic->CreateFormatConverter(&conv)) ||
-        FAILED(conv->Initialize(src.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
-                                0.0, WICBitmapPaletteTypeCustom)))
-        return false;
-    outW = int(tw);
-    outH = int(th);
-    outPixels.resize(size_t(tw) * size_t(th));
-    return SUCCEEDED(conv->CopyPixels(nullptr, tw * 4, UINT(outPixels.size() * 4),
-                                      reinterpret_cast<BYTE *>(outPixels.data())));
+    return decodeFramePBGRA(wic, decoder.Get(), maxW, maxH, false, outW, outH, outPixels);
 }
 
 // Shared WIC PNG encoder helper for disk favicon caching (zero GDI+ dependency!).

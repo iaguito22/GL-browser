@@ -18,6 +18,16 @@ import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Lumen Mobile — Minimal-RAM, silky 60/120fps native Android browser powered by Blood 0.0.26 core.
  * Single-WebView architecture with full-bleed edge-to-edge viewport, adaptive dark/light floating
@@ -26,6 +36,8 @@ import android.widget.Toast;
  */
 public final class MainActivity extends Activity {
     private static final long BACKGROUND_HIBERNATE_MS = 15_000L;
+    private static final int REQ_EXPORT_SYNC = 1001;
+    private static final int REQ_IMPORT_SYNC = 1002;
 
     private FrameLayout root;
     private View bottomScrim;
@@ -196,6 +208,124 @@ public final class MainActivity extends Activity {
             engine.onResume();
         }
         backgroundedAtMs = 0L;
+    }
+
+    private void launchExportSync() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, "lumen-sync.json");
+        try {
+            startActivityForResult(intent, REQ_EXPORT_SYNC);
+        } catch (Exception e) {
+            String json = state.exportSyncBundleJson();
+            if (json == null) {
+                Toast.makeText(this, "Sync export failed", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try (FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "lumen-sync.json"))) {
+                fos.write(json.getBytes(StandardCharsets.UTF_8));
+                Toast.makeText(this, "Exported lumen-sync.json to app storage", Toast.LENGTH_SHORT).show();
+            } catch (Exception io) {
+                Toast.makeText(this, "Export failed: " + io.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void launchImportSync() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_IMPORT_SYNC);
+        } catch (Exception e) {
+            File f = new File(getFilesDir(), "lumen-sync.json");
+            if (!f.exists()) {
+                Toast.makeText(this, "No lumen-sync.json found", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try (FileInputStream fis = new FileInputStream(f)) {
+                applyImportedSync(readAllUtf8(fis));
+            } catch (Exception io) {
+                Toast.makeText(this, "Import failed: " + io.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void pullLanSync(String rawUrl) {
+        String urlStr = rawUrl.trim();
+        if (!urlStr.startsWith("http://") && !urlStr.startsWith("https://")) {
+            urlStr = "http://" + urlStr;
+        }
+        final String target = urlStr;
+        Toast.makeText(this, "Pulling sync bundle...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(target).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "LAN sync HTTP " + code, Toast.LENGTH_SHORT).show());
+                    return;
+                }
+                String json = readAllUtf8(conn.getInputStream());
+                runOnUiThread(() -> applyImportedSync(json));
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "LAN sync failed: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "lumen-lan-sync").start();
+    }
+
+    private void applyImportedSync(String json) {
+        if (state.importSyncBundleJson(json)) {
+            engine.loadTab(state.activeTab());
+            syncChrome();
+            Toast.makeText(this, "Synced " + state.spaces.size() + " space(s), " + state.totalTabs() + " tab(s)", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "Invalid Sync JSON (expected version 1 or 2)", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String readAllUtf8(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            if (out.size() + n > 4 * 1024 * 1024) break;
+            out.write(buf, 0, n);
+        }
+        return out.toString("UTF-8");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT_SYNC) {
+            String json = state.exportSyncBundleJson();
+            if (json == null) {
+                Toast.makeText(this, "Sync export failed", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                if (os != null) os.write(json.getBytes(StandardCharsets.UTF_8));
+                Toast.makeText(this, "Sync JSON exported", Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(this, "Export failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        } else if (requestCode == REQ_IMPORT_SYNC) {
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is != null) applyImportedSync(readAllUtf8(is));
+            } catch (Exception e) {
+                Toast.makeText(this, "Import failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     @Override
@@ -550,7 +680,8 @@ public final class MainActivity extends Activity {
         @Override
         public void onToggleAdBlock(boolean enabled) {
             state.blocking = enabled;
-            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
+            BloodCore.setAdblockLevel(enabled ? state.adblockLevel : 0);
+            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (381 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
         }
 
         @Override
@@ -565,6 +696,9 @@ public final class MainActivity extends Activity {
                     int n = state.hibernateInactive();
                     Toast.makeText(MainActivity.this, n + " tab(s) hibernated", Toast.LENGTH_SHORT).show();
                 }
+                @Override public void onExportSync() { launchExportSync(); }
+                @Override public void onImportSync() { launchImportSync(); }
+                @Override public void onPullLanSync(String url) { pullLanSync(url); }
             });
         }
 

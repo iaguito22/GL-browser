@@ -7,13 +7,21 @@ pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError 
 const MAX_SERIAL: u64 = 9007199254740991
 
 priv fn valid_settings(st: Settings) -> bool {
-    st.glass_opacity >= 25 && st.glass_opacity <= 95 &&
-    st.sidebar_width >= 200 && st.sidebar_width <= 320 &&
-    st.corner_radius <= 20 &&
-    st.hibernate_secs <= 300 &&
-    st.adblock_level <= 2 &&
-    st.search_engine <= 3 &&
-    st.allowlist.len() <= MAX_ALLOWLIST
+    if st.glass_opacity < 25 || st.glass_opacity > 95 ||
+       st.sidebar_width < 200 || st.sidebar_width > 320 ||
+       st.corner_radius > 20 ||
+       st.hibernate_secs > 300 ||
+       st.adblock_level > 2 ||
+       st.search_engine > 3 ||
+       st.allowlist.len() > MAX_ALLOWLIST ||
+       st.zooms.len() > MAX_ZOOMS ||
+       st.night_shade_hosts.len() > MAX_NIGHT_SHADE {
+        return false
+    }
+    for z in st.zooms {
+        if z.host.is_empty() || z.pct < MIN_ZOOM_PCT || z.pct > MAX_ZOOM_PCT { return false }
+    }
+    true
 }
 
 pub fn valid(s: Session) -> bool {
@@ -23,7 +31,7 @@ pub fn valid(s: Session) -> bool {
         s.split_ratio < 25 || s.split_ratio > 75 || !valid_settings(s.settings) { return false }
     let ids = Set.new<u64>()
     for w in s.spaces {
-        if w.accent >= MAX_ACCENTS || w.folders.len() > MAX_FOLDERS { return false }
+        if w.accent >= MAX_ACCENTS || w.icon >= MAX_ICONS || w.folders.len() > MAX_FOLDERS { return false }
         if w.selected != 0 && w.selected >= w.tabs.len() { return false }
         let fids = Set.new<u64>()
         for f in w.folders {
@@ -56,17 +64,19 @@ pub fn load(path: str) -> Session needs { std.sys.Fs } {
 
 pub fn export_sync_json(s: Session) -> str {
     let bundle = SyncBundle {
-        version: 1,
+        version: 2,
         spaces: s.spaces.clone(),
         favorites: s.favorites.clone(),
         recent: s.recent.clone(),
+        zooms: s.settings.zooms.clone(),
+        night_shade_hosts: s.settings.night_shade_hosts.clone(),
     }
     std.json.encode(bundle)
 }
 
 pub fn import_sync_json(mut s: Session, text: str) -> bool {
     let bundle = std.json.decode<SyncBundle>(text) ?? return false
-    if bundle.version != 1 || bundle.spaces.is_empty() { return false }
+    if (bundle.version != 1 && bundle.version != 2) || bundle.spaces.is_empty() { return false }
 
     let next_serial: u64 = s.serial
     let seen_ids = Set.new<u64>()
@@ -112,6 +122,7 @@ pub fn import_sync_json(mut s: Session, text: str) -> bool {
         out_spaces.push(Space {
             name: move safe_name,
             accent: src.accent % MAX_ACCENTS,
+            icon: src.icon % MAX_ICONS,
             tabs: move out_tabs,
             folders: move out_folders,
             selected: sel,
@@ -143,6 +154,10 @@ pub fn import_sync_json(mut s: Session, text: str) -> bool {
     s.serial = next_serial
     s.favorites = move out_favs
     s.recent = move out_recent
+    if bundle.version >= 2 {
+        s.settings.zooms = clean_zooms(bundle.zooms)
+        s.settings.night_shade_hosts = clean_hosts(bundle.night_shade_hosts, MAX_NIGHT_SHADE)
+    }
     s.split_tab = 0
     true
 }

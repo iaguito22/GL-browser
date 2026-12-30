@@ -151,6 +151,18 @@ Java_dev_lumen_mobile_BloodCore_nativeBlockedCount(JNIEnv *env, jclass cls, jlon
     return count < 0 ? 0 : count;
 }
 
+JNIEXPORT jstring JNICALL
+Java_dev_lumen_mobile_BloodCore_nativeCosmeticCss(JNIEnv *env, jclass cls) {
+    (void)cls;
+    uint8_t buf[512];
+    LM_THREAD_ENTER();
+    int32_t rc = lm_cosmetic_css(buf, sizeof(buf));
+    LM_THREAD_LEAVE();
+    return (rc >= 0 && rc <= (int32_t)sizeof(buf))
+        ? bytes_to_jstring(env, buf, rc)
+        : (*env)->NewStringUTF(env, "");
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_lumen_mobile_BloodCore_nativeDispatch(JNIEnv *env, jclass cls, jlong handle, jint cmd,
                                                jlong argI64, jstring arg, jbyteArray outArr) {

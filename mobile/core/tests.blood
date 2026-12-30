@@ -31,16 +31,30 @@ test "resolve, display_host, favicon_badge and ad blocker rules" {
     assert blocked_host("SUB.TABOOLA.COM")
     assert !blocked_host("nondoubleclick.net")
     assert !blocked_host("doubleclick.net.test")
-    for host in BLOCK_RULES {
-        assert blocked_host(host)
-        assert blocked_host("ads.$host")
-        assert !blocked_host("safe$host")
+    assert ADBLOCK_DOMAINS.len() == 381
+    assert ADBLOCK_PATH_TOKENS.len() == 19
+    assert cosmetic_css().len() == 347
+    for i in 0..ADBLOCK_DOMAINS.len() {
+        let host = ADBLOCK_DOMAINS[i]
+        let expect_std = i < ADBLOCK_STD_COUNT
+        assert adblock_check_host(host, ADBLOCK_LEVEL_STANDARD) == expect_std
+        assert adblock_check_host(host, ADBLOCK_LEVEL_AGGRESSIVE)
+        assert adblock_check_host("ads.$host", ADBLOCK_LEVEL_AGGRESSIVE)
+        assert !adblock_check_host("safe$host", ADBLOCK_LEVEL_AGGRESSIVE)
+        assert !adblock_check_host(host, ADBLOCK_LEVEL_OFF)
+    }
+    for tok in ADBLOCK_PATH_TOKENS {
+        let u = "https://example.org$tok?v=1"
+        assert !adblock_check_url(u, ADBLOCK_LEVEL_STANDARD, false)
+        assert !adblock_check_url(u, ADBLOCK_LEVEL_AGGRESSIVE, true)
+        assert adblock_check_url(u, ADBLOCK_LEVEL_AGGRESSIVE, false)
     }
     let s = fresh()
     assert record_block(mut s, "https://pagead2.googlesyndication.com/ad.js", false)
+    assert record_block(mut s, "https://example.org/gtag/js?id=G-1", false)
     assert !record_block(mut s, "https://doubleclick.net/", true)
     assert !record_block(mut s, "https://blood-lang.org/", false)
-    assert s.blocked_total == 1
+    assert s.blocked_total == 2
 }
 
 test "session operations: spaces, tabs, bookmarks, downloads, zoom, night shade, hibernate" {
@@ -156,13 +170,53 @@ test "ffi handle lifecycle round trip" {
     assert h != 0
     let ad_url = std.bytes.of_str("https://ad.doubleclick.net/x")
     assert lm_should_block(h, ad_url.view_of(), 0) == 1
-    assert lm_blocked_count(h) == 1
-    let buf: [u8; 4096] = [0; 4096]
+    let path_url = std.bytes.of_str("https://example.org/fbevents.js")
+    assert lm_should_block(h, path_url.view_of(), 0) == 1
+    assert lm_blocked_count(h) == 2
+    let css_buf: [u8; 512] = [0; 512]
+    assert lm_cosmetic_css(mut css_buf) == 347
+    let buf: [u8; 8192] = [0; 8192]
     let open_arg = std.bytes.of_str("blood-lang.org")
     let n = lm_dispatch(h, CMD_OPEN_TAB, 0, open_arg.view_of(), mut buf)
-    assert n > 0 && n <= 4096
+    assert n > 0 && n <= 8192
+    let exp_n = lm_dispatch(h, CMD_EXPORT_SYNC, 0, std.bytes.of_str("").view_of(), mut buf)
+    assert exp_n > 0 && exp_n <= 8192
+    let bad_sync = std.bytes.of_str("{\"version\":99,\"spaces\":[]}")
+    assert lm_dispatch(h, CMD_IMPORT_SYNC, 0, bad_sync.view_of(), mut buf) == ERR_BAD_INPUT
+    let desktop_sync = std.bytes.of_str("{\"version\":1,\"spaces\":[{\"name\":\"Desk\",\"accent\":1,\"tabs\":[{\"id\":7,\"page\":{\"url\":\"https://example.org\",\"title\":\"Ex\"},\"scroll\":42,\"pinned\":true,\"folder_id\":1}],\"folders\":[{\"id\":1,\"name\":\"Pinned\",\"folded\":false}],\"selected\":0,\"folded\":false}],\"favorites\":[{\"url\":\"https://github.com/\",\"title\":\"GitHub\"}],\"recent\":[{\"url\":\"https://blood-lang.org/\",\"title\":\"Blood\"}]}")
+    let imp_n = lm_dispatch(h, CMD_IMPORT_SYNC, 0, desktop_sync.view_of(), mut buf)
+    assert imp_n > 0 && imp_n <= 8192
     assert lm_destroy(h) == 0
     assert lm_destroy(h) == ERR_INVALID_HANDLE
+}
+
+test "sync bundle desktop schema round trip" {
+    let s = fresh()
+    open_tab(mut s, Page { url: "https://blood-lang.org/", title: "Blood" })
+    remember_history(mut s, Page { url: "https://github.com/", title: "GitHub" })
+    s.zooms.push(DomainZoom { host: "example.org", pct: 125 })
+    s.night_shade_hosts.push("es.wikipedia.org")
+    let raw = export_sync_json(s)
+    assert raw.contains("\"version\":2")
+    assert raw.contains("\"folders\":[]")
+    assert raw.contains("\"folder_id\":0")
+    assert raw.contains("\"zooms\"")
+    assert raw.contains("\"night_shade_hosts\"")
+    assert !import_sync_json(mut s, "{\"version\":9,\"spaces\":[]}")
+    assert !import_sync_json(mut s, "{")
+    let target = fresh()
+    assert import_sync_json(mut target, raw)
+    assert target.spaces.len() == 3
+    assert target.spaces[0].tabs.len() == 1
+    assert target.spaces[0].tabs[0].page.url == "https://blood-lang.org/"
+    assert target.recent.len() == 1
+    assert target.zooms.len() == 1 && target.zooms[0].pct == 125
+    assert target.night_shade_hosts.len() == 1
+    // Legacy v1 import preserves existing v2 zooms/night_shade_hosts
+    let v1 = "{\"version\":1,\"spaces\":[{\"name\":\"Legacy\",\"accent\":2,\"tabs\":[{\"id\":9,\"page\":{\"url\":\"https://example.org\",\"title\":\"Ex\"},\"scroll\":0,\"pinned\":false,\"folder_id\":0}],\"folders\":[],\"selected\":0,\"folded\":false}],\"favorites\":[],\"recent\":[]}"
+    assert import_sync_json(mut target, v1)
+    assert target.spaces.len() == 1 && target.zooms.len() == 1 && target.night_shade_hosts.len() == 1
+    assert valid(target)
 }
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)

@@ -49,6 +49,10 @@ pub const CMD_DELETE_SPACE: i32 = 73
 pub const CMD_OPEN_BOOKMARK: i32 = 74
 pub const CMD_NEW_EMPTY_TAB: i32 = 75
 pub const CMD_SET_SLEEPING: i32 = 76
+pub const CMD_SET_ADBLOCK_LEVEL: i32 = 77
+
+pub const CMD_EXPORT_SYNC: i32 = 80
+pub const CMD_IMPORT_SYNC: i32 = 81
 
 @derive(Copy)
 pub struct FaviconBadge {
@@ -215,70 +219,20 @@ pub fn favicon_badge(url: str) -> FaviconBadge {
     FaviconBadge { ch: ch, argb: hash_host_color(host) }
 }
 
-// Lightweight zero-alloc ad & tracker host/suffix ruleset (42 well-known domains).
-pub const BLOCK_RULES: [str; 42] = [
-    "doubleclick.net",
-    "googlesyndication.com",
-    "google-analytics.com",
-    "googletagmanager.com",
-    "googletagservices.com",
-    "googleadservices.com",
-    "adservice.google.com",
-    "applovin.com",
-    "adnxs.com",
-    "scorecardresearch.com",
-    "adsrvr.org",
-    "taboola.com",
-    "outbrain.com",
-    "hotjar.com",
-    "criteo.com",
-    "criteo.net",
-    "pubmatic.com",
-    "rubiconproject.com",
-    "openx.net",
-    "casalemedia.com",
-    "advertising.com",
-    "adroll.com",
-    "quantserve.com",
-    "moatads.com",
-    "amazon-adsystem.com",
-    "media.net",
-    "popads.net",
-    "popcash.net",
-    "propellerads.com",
-    "mgid.com",
-    "revcontent.com",
-    "zedo.com",
-    "chartbeat.net",
-    "newrelic.com",
-    "nr-data.net",
-    "mixpanel.com",
-    "segment.io",
-    "amplitude.com",
-    "branch.io",
-    "appsflyer.com",
-    "connect.facebook.net",
-    "ads-twitter.com",
-]
-
-// Zero heap allocation exact/dot-boundary suffix match (case-insensitive ASCII).
+// Zero heap allocation FNV-1a lookup backed by Desktop's 381-domain + 19 path-token engine.
 pub fn blocked_host(host: str) -> bool {
-    if host.is_empty() { return false }
-    for domain in BLOCK_RULES {
-        if host_matches_domain(host, domain) { return true }
-    }
-    false
+    adblock_check_host(host, ADBLOCK_LEVEL_AGGRESSIVE)
 }
 
 pub fn is_blocked_url(url: str) -> bool {
-    let v = std.url.parse_view(url) ?? return false
-    if v.host.is_empty() { return false }
-    blocked_host(v.host)
+    adblock_check_url(url, ADBLOCK_LEVEL_AGGRESSIVE, false)
 }
 
 pub fn record_block(mut s: Session, url: str, main_frame: bool) -> bool {
     if !s.blocking || main_frame { return false }
-    if is_blocked_url(url) {
+    let level = std.num.clamp(s.adblock_level, ADBLOCK_LEVEL_OFF, ADBLOCK_LEVEL_AGGRESSIVE)
+    if level == ADBLOCK_LEVEL_OFF { return false }
+    if adblock_check_url(url, level, false) {
         s.blocked_total += 1
         return true
     }

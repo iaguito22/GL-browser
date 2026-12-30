@@ -15,7 +15,6 @@ import android.print.PrintManager;
 import android.util.Log;
 import android.view.View;
 import android.webkit.CookieManager;
-import android.webkit.DownloadListener;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -26,7 +25,6 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 
 /**
  * Single-WebView Pool Engine for extreme minimal RAM usage:
@@ -51,7 +49,6 @@ public final class WebEngine {
     }
 
     private static final String TAG = "WebEngine";
-    private static final String MOBILE_UA = null; // default WebView UA
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -428,6 +425,20 @@ public final class WebEngine {
         });
     }
 
+    private void injectCosmeticIfAllowed() {
+        if (!state.blocking || state.adblockLevel <= 0 || BrowserState.START_URL.equals(currentUrl)) return;
+        String css = BloodCore.cosmeticCss();
+        int brace = css.indexOf('{');
+        if (brace <= 0) return;
+        String selectors = css.substring(0, brace).replace("\\", "\\\\").replace("'", "\\'");
+        String escaped = css.replace("\\", "\\\\").replace("'", "\\'");
+        String js = "(function(){if(document.getElementById('__lumen_cosmetic'))return;"
+                + "if(!document.querySelector('" + selectors + "'))return;"
+                + "var s=document.createElement('style');s.id='__lumen_cosmetic';"
+                + "s.textContent='" + escaped + "';document.head.appendChild(s);})();";
+        webView.evaluateJavascript(js, null);
+    }
+
     private void injectNightShade(boolean enable) {
         if (BrowserState.START_URL.equals(currentUrl)) return;
         String js = enable
@@ -518,6 +529,7 @@ public final class WebEngine {
 
             state.rememberHistory(url, currentTitle);
             probePageTheme();
+            injectCosmeticIfAllowed();
             if (state.activeTab().nightShade || state.nightShadeGlobal) {
                 injectNightShade(true);
             }
