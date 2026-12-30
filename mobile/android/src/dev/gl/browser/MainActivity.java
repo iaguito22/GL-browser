@@ -90,6 +90,7 @@ public final class MainActivity extends Activity {
         setupEdgeToEdge();
 
         root = new FrameLayout(this);
+        root.setClipChildren(false); // the bar's shadows reach below its own bounds, over the page
         root.setBackgroundColor(ThemePalette.DARK_BG);
         setContentView(root);
 
