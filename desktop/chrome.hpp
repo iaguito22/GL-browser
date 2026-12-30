@@ -1648,11 +1648,15 @@ static void renderChromeOnce() {
         drawContextMenu(ctx);
     if (!gpu.solid)
         return;
-    // Optional window rim (Edge sheen).
+    // Window outline: always a crisp 1 px hairline while floating, plus the optional Edge sheen on top.
+    const bool floating = !IsZoomed(win) && !IsWindowArranged(win);
     float rimA = activeRimAlpha();
-    if (rimA > 0.01f) {
-        float wRad = IsZoomed(win) || IsWindowArranged(win) ? 0.f : 8.f;
-        gpu.solid->SetColor(colorFromARGB(scaleAlpha(0x28ffffff, rimA)));
+    DWORD rimCol = rimA > 0.01f ? scaleAlpha(0x28ffffff, rimA) : 0;
+    if (floating && (rimCol >> 24) < 0x44)
+        rimCol = 0x44ffffff;
+    if (rimCol) {
+        float wRad = floating ? 8.f : 0.f;
+        gpu.solid->SetColor(colorFromARGB(rimCol));
         ctx->DrawRoundedRectangle(
             D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), wRad, wRad),
             gpu.solid.Get(), 1.f);
