@@ -1580,10 +1580,13 @@ static void renderChromeOnce() {
     drawWindowBackdrop(ctx, width, height);
 
     hits.clear();
-    if (mode != MODE_SETTINGS)
+    if (mode != MODE_SETTINGS && !(!mode && settingsTabActive()))
         controls.clear();
     const RectF card = cardRect();
-    if (!IsWindowVisible(panel)) {
+    if (!mode && settingsTabActive()) {
+        settingsRect = cardRect();
+        drawSettingsModal(ctx);
+    } else if (!IsWindowVisible(panel)) {
         backdrop(ctx, card);
         if (!mode && !peekOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
             const float cx = card.X + card.Width * 0.5f, cy = card.Y + card.Height * 0.5f;

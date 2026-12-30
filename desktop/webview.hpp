@@ -768,7 +768,7 @@ static void updateView() {
     // Keep the live page on screen until its blurred stand-in is ready.
     if (pendingCaptures && mode && !IsIconic(win))
         return;
-    bool hideForOverlay = mode || modalClosing || failed || !owner || paused || IsIconic(win);
+    bool hideForOverlay = mode || modalClosing || settingsTabActive() || failed || !owner || paused || IsIconic(win);
     bool show = controller && !hideForOverlay;
     if (show) {
         wallData.reset();
@@ -902,6 +902,16 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
         else
             releaseSplitView();
     };
+    if (isSettingsUrl(address)) {
+        adoptNextRender = false;
+        releaseView();
+        owner = id;
+        loading = false;
+        failed = false;
+        updateView();
+        redraw();
+        return;
+    }
     if (adoptNextRender && controller && web && clean(address) == adoptHost) {
         adoptNextRender = false;
         adoptHost.clear();

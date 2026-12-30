@@ -400,7 +400,9 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
     constexpr DWORD kDim = 0xff9a9aa6;
     constexpr DWORD kLine = 0x12ffffff;
 
-    RectF m = settingsRect;
+    const bool inTab = !mode && settingsTabActive();
+    RectF m = inTab ? cardRect() : settingsRect;
+    settingsRect = m;
     controls.clear();
     auto addControl = [&](RectF r, RectF visible, int action, int idx, const wchar_t *name = nullptr) {
         controls.push_back({r, action, idx, name});
@@ -408,7 +410,12 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
             hits.push_back({visible, action, idx});
     };
 
-    drawModalSurface(ctx, m, 18.f, 0xd8141318, 0xe0100f14);
+    if (inTab) {
+        float rad = chromeShown() ? activeCornerRadius() : ((!IsZoomed(win) && !IsWindowArranged(win)) ? 7.f : 0.f);
+        box(ctx, m, rad, 0xe8141318, 0x16ffffff);
+    } else {
+        drawModalSurface(ctx, m, 18.f, 0xd8141318, 0xe0100f14);
+    }
 
     const bool slim = m.Width < 600.f; // icons only
     const float railW = slim ? 56.f : 166.f;
@@ -1025,7 +1032,7 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
         animDirty = true;
         kickAnim();
     }
-    settingsLimit = std::max(0.f, needed - settingsMaxHeight());
+    settingsLimit = std::max(0.f, needed - (inTab ? m.Height : settingsMaxHeight()));
     settingsOffset = std::clamp(settingsOffset, 0.f, settingsLimit);
     settingsScrollTarget = std::clamp(settingsScrollTarget, 0.f, settingsLimit);
     if (kbFocus.action) {

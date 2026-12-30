@@ -500,7 +500,8 @@ static void tickAnim() {
         scrollLastSec = now;
     tickScrollbarAlpha(scrollBarAlpha, scrollLastSec, isSidebarLayout() && !mode && limit > 0.f);
     tickScrollbarAlpha(historyScrollBarAlpha, historyScrollLastSec, mode == MODE_HISTORY && historyLimit > 0.f);
-    tickScrollbarAlpha(settingsScrollBarAlpha, settingsScrollLastSec, mode == MODE_SETTINGS && settingsLimit > 0.f);
+    tickScrollbarAlpha(settingsScrollBarAlpha, settingsScrollLastSec,
+                       (mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsLimit > 0.f);
 
     float twGoal = sbHot ? 5.f : 2.5f;
     if (std::abs(scrollThumbW - twGoal) > 0.05f) {
@@ -775,7 +776,20 @@ static void click(int a, int i) {
         if (i >= 0 && i <= 4)
             settingsCat = i;
         settingsCatSpring.snap(float(settingsCat));
-        palette(MODE_SETTINGS);
+        {
+            int found = -1;
+            for (int k = 0; k < int(tabs.size()); k++) {
+                if (isSettingsUrl(tabs[k].url)) {
+                    found = k;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                enqueue(Event(2, found));
+            } else {
+                enqueue(Event(1, 0, L"gl://settings"));
+            }
+        }
         uia::dialogOpened();
         break;
     case ACT_OPEN_HISTORY:
@@ -973,7 +987,10 @@ static void click(int a, int i) {
         redraw();
         break;
     case ACT_SET_CLOSE:
-        palette(0);
+        if (mode == MODE_SETTINGS)
+            palette(0);
+        else if (settingsTabActive())
+            enqueue(Event(3, selected));
         break;
     case ACT_SET_TAB_LAYOUT:
         setSetting(&SettingsState::tabLayout, i);
@@ -1428,7 +1445,7 @@ static bool overChromeStrip() {
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_LBUTTONDBLCLK:
-        if (mode == MODE_SETTINGS) {
+        if (mode == MODE_SETTINGS || (!mode && settingsTabActive())) {
             int at = atPoint(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (at >= 0 && hits[at].action == ACT_SET_SLIDER) {
                 int i = hits[at].index;
@@ -1756,7 +1773,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else
                 kickAnim();
             redraw();
-        } else if (mode == MODE_SETTINGS && settingsLimit > 0.f) {
+        } else if ((mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsLimit > 0.f) {
             settingsScrollTarget = std::clamp(settingsScrollTarget - wheelDelta * 0.55f, 0.f, settingsLimit);
             settingsScrollLastSec = tNow;
             if (!effectiveAnim())
@@ -1875,7 +1892,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_KEYDOWN:
-        if (mode == MODE_SETTINGS && settingsKey(UINT(w)))
+        if ((mode == MODE_SETTINGS || (!mode && settingsTabActive())) && settingsKey(UINT(w)))
             return 0;
         break;
     case WM_APPCOMMAND: {

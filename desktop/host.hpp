@@ -653,6 +653,8 @@ static bool splitActive() {
     return flagSplit && splitTabId != 0 && !splitUrl.empty() && current() && tabs[selected].id != splitTabId;
 }
 static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
+static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
+static bool settingsTabActive() { return current() && isSettingsUrl(tabs[selected].url); }
 static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
 // The native EDIT that owns the keyboard, or null when no text field is on screen.
 static HWND activeField() {
