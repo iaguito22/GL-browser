@@ -478,7 +478,7 @@ public final class MainActivity extends Activity {
     private String bottomSpaceUrl = "";
 
     private boolean reservesBottomSpace() {
-        return state.avoidBottomOverlap && pageNeedsBottomSpace;
+        return pageNeedsBottomSpace;
     }
 
     private void fitPageControls() {
@@ -491,15 +491,28 @@ public final class MainActivity extends Activity {
             }
         }
         int height = engine.getView().getHeight();
-        if (pageNeedsBottomSpace || height <= 0) return;
-        boolean covering = state.avoidBottomOverlap && !bottomBar.isBarHidden();
-        float covered = covering ? Math.max(0, getBarClearancePx() - sysBottomInset) / (float) height : 0f;
-        engine.liftBottomControls(covered, needs -> {
-            if (needs && covering && !pageNeedsBottomSpace) {
+        if (height <= 0) return;
+        if (pageNeedsBottomSpace) {
+            engine.liftBottomControls(0f, needs -> { });
+            return;
+        }
+        // The page runs under the bar and the gesture pill; its bottom controls clear whichever shows.
+        int under = barCoversPage() ? getBarClearancePx() : gestureInsetUnderPage();
+        engine.liftBottomControls(under / (float) height, needs -> {
+            if (needs && !pageNeedsBottomSpace) {
                 pageNeedsBottomSpace = true;
                 applyWebViewBottomLayout(false);
             }
         });
+    }
+
+    private boolean barCoversPage() {
+        return state.avoidBottomOverlap && !bottomBar.isBarHidden();
+    }
+
+    /** The page goes under a gesture pill, but not under the taller three-button navigation bar. */
+    private int gestureInsetUnderPage() {
+        return sysBottomInset <= ThemePalette.dp(this, 32) ? sysBottomInset : 0;
     }
 
     private void applyWebViewBottomLayout(boolean isDeferredExpand) {
@@ -516,14 +529,13 @@ public final class MainActivity extends Activity {
         if (keyboardOpen) {
             targetWebBottom = imeBottomInset;
             targetNavFillHeight = sysBottomInset;
-        } else if (reservesBottomSpace() && !bottomBar.isBarHidden()) {
-            int clearance = getBarClearancePx();
+        } else if (pageNeedsBottomSpace) {
+            int clearance = barCoversPage() ? getBarClearancePx() : sysBottomInset;
             targetWebBottom = clearance;
             targetNavFillHeight = clearance;
         } else {
-            // Always clear Android's gesture nav pill so web app bottom nav bars never collide with it.
-            targetWebBottom = sysBottomInset;
-            targetNavFillHeight = sysBottomInset;
+            targetWebBottom = sysBottomInset - gestureInsetUnderPage();
+            targetNavFillHeight = targetWebBottom;
         }
 
         FrameLayout.LayoutParams wLp = (FrameLayout.LayoutParams) engine.getView().getLayoutParams();
