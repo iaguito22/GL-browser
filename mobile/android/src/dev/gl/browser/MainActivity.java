@@ -243,7 +243,7 @@ public final class MainActivity extends Activity {
 
             menuSheet.applyInsets(top, bottom);
             tabSwitcher.applyInsets(top, bottom);
-            omniboxSheet.applyInsets(top, bottom);
+            omniboxSheet.applyInsets(top, Math.max(bottom, imeBottom));
             return insets;
         });
 
@@ -452,6 +452,35 @@ public final class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
+    /** A short screen cannot spare the status bar: it is hidden in landscape, a swipe brings it back. */
+    private void fitStatusBar() {
+        boolean landscape = getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl == null) return;
+            ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (landscape) ctrl.hide(WindowInsets.Type.statusBars());
+            else ctrl.show(WindowInsets.Type.statusBars());
+        } else if (landscape) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        fitStatusBar();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) fitStatusBar();
+    }
+
     private void setupEdgeToEdge() {
         Window w = getWindow();
         w.setStatusBarColor(ThemePalette.DARK_BG);
@@ -652,7 +681,7 @@ public final class MainActivity extends Activity {
     private void syncChrome() {
         BrowserState.Tab active = state.activeTab();
         Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(GLCore.displayHost(active.url));
-        bottomBar.setPage(active.url, fav);
+        bottomBar.setPage(active.url, fav, active.incognito);
         bottomBar.setPageBackground(active.pageBottomBgColor, active.pageBottomIsLight, true);
 
         BrowserState.Space sp = state.activeSpace();
@@ -694,10 +723,14 @@ public final class MainActivity extends Activity {
     }
 
     private void openUrlInCurrentOrNewTab(String rawInput, boolean newTab) {
+        openUrlInCurrentOrNewTab(rawInput, newTab, false);
+    }
+
+    private void openUrlInCurrentOrNewTab(String rawInput, boolean newTab, boolean incognito) {
         String url = GLCore.resolveUrl(rawInput);
         if (newTab) {
             snapshotCurrentTab();
-            state.addTab(url, GLCore.displayHost(url), true);
+            state.addTab(url, GLCore.displayHost(url), true).incognito = incognito;
             engine.loadTab(state.activeTab());
         } else {
             engine.loadUrl(url);
@@ -1039,8 +1072,8 @@ public final class MainActivity extends Activity {
 
     private final class OmniboxListener implements OmniboxSheetView.Listener {
         @Override
-        public void onSubmit(String input, boolean newTab) {
-            openUrlInCurrentOrNewTab(input, newTab);
+        public void onSubmit(String input, boolean newTab, boolean incognito) {
+            openUrlInCurrentOrNewTab(input, newTab, incognito);
         }
 
         @Override

@@ -25,7 +25,7 @@ import java.util.Locale;
  */
 public final class OmniboxSheetView extends FrameLayout {
     public interface Listener {
-        void onSubmit(String input, boolean newTab);
+        void onSubmit(String input, boolean newTab, boolean incognito);
         void onSwitchTab(int spaceIdx, int tabIdx);
         void onQuickAction(String actionId);
     }
@@ -35,6 +35,17 @@ public final class OmniboxSheetView extends FrameLayout {
     private final EditText input;
     private final Icons.IconView clearBtn;
     private final LinearLayout suggestionsBox;
+    private final GradientDrawable panelBg = new GradientDrawable();
+    private final GradientDrawable barBg = new GradientDrawable();
+    private final GradientDrawable eyesBg = new GradientDrawable();
+    private final Icons.IconView searchIcon;
+    private final TextView eyes;
+    private int fg = ThemePalette.SHEET_TEXT;
+    private int muted = ThemePalette.SHEET_TEXT_MUTED;
+    private int tint = 0x12FFFFFF;
+    private int topInset;
+    private int bottomInset;
+    private boolean incognito;
     private final SpringPhysics.SpringRunner spring;
 
     private BrowserState state;
@@ -47,23 +58,25 @@ public final class OmniboxSheetView extends FrameLayout {
         setVisibility(GONE);
 
         scrim = new View(ctx);
-        scrim.setBackgroundColor(0xF208080A);
+        scrim.setBackgroundColor(0x66000000);
         scrim.setAlpha(0f);
         scrim.setOnClickListener(v -> hide());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         panel = new LinearLayout(ctx);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int side = ThemePalette.dp(ctx, 14);
-        panel.setPadding(side, ThemePalette.dp(ctx, 52), side, ThemePalette.dp(ctx, 16));
-        addView(panel, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        int side = ThemePalette.dp(ctx, 10);
+        panel.setPadding(side, side, side, 0);
+        panel.setClickable(true);
+        float radius = ThemePalette.dpf(ctx, 30);
+        panelBg.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        panel.setBackground(panelBg);
+        addView(panel, new LayoutParams(LayoutParams.MATCH_PARENT, 0, Gravity.BOTTOM));
 
         // Borderless search input capsule
         LinearLayout searchBar = new LinearLayout(ctx);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(0xFF17171C);
         barBg.setCornerRadius(ThemePalette.dpf(ctx, 26));
         searchBar.setBackground(barBg);
         searchBar.setPadding(ThemePalette.dp(ctx, 16), 0, ThemePalette.dp(ctx, 8), 0);
@@ -72,7 +85,7 @@ public final class OmniboxSheetView extends FrameLayout {
         sLp.bottomMargin = ThemePalette.dp(ctx, 12);
         panel.addView(searchBar, sLp);
 
-        Icons.IconView searchIcon = new Icons.IconView(ctx, Icons.Kind.SEARCH, ThemePalette.SHEET_TEXT_MUTED, 1.9f);
+        searchIcon = new Icons.IconView(ctx, Icons.Kind.SEARCH, ThemePalette.SHEET_TEXT_MUTED, 1.9f);
         LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 20), ThemePalette.dp(ctx, 20));
         icLp.rightMargin = ThemePalette.dp(ctx, 10);
         searchBar.addView(searchIcon, icLp);
@@ -110,6 +123,16 @@ public final class OmniboxSheetView extends FrameLayout {
         clearBtn.setOnClickListener(v -> input.setText(""));
         searchBar.addView(clearBtn, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36)));
 
+        eyes = new TextView(ctx);
+        eyes.setText("\uD83D\uDC40");
+        eyes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        eyes.setGravity(Gravity.CENTER);
+        eyes.setContentDescription("Private search");
+        eyesBg.setShape(GradientDrawable.OVAL);
+        eyes.setBackground(eyesBg);
+        eyes.setOnClickListener(v -> setIncognito(!incognito));
+        searchBar.addView(eyes, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 40), ThemePalette.dp(ctx, 40)));
+
         ScrollView scroll = new ScrollView(ctx);
         scroll.setVerticalScrollBarEnabled(false);
         panel.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -123,7 +146,7 @@ public final class OmniboxSheetView extends FrameLayout {
         spring.setUpdateListener(p -> {
             scrim.setAlpha(p);
             panel.setAlpha(p);
-            panel.setTranslationY((1f - p) * ThemePalette.dpf(ctx, 22));
+            panel.setTranslationY((1f - p) * panel.getLayoutParams().height * 0.35f);
         });
         spring.setEndListener(() -> {
             if (!open) setVisibility(GONE);
@@ -135,11 +158,51 @@ public final class OmniboxSheetView extends FrameLayout {
     }
 
     public void applyInsets(int topPx, int bottomPx) {
-        panel.setPadding(
-                ThemePalette.dp(getContext(), 14),
-                topPx + ThemePalette.dp(getContext(), 16),
-                ThemePalette.dp(getContext(), 14),
-                bottomPx + ThemePalette.dp(getContext(), 12));
+        topInset = topPx;
+        bottomInset = bottomPx;
+        sizePanel();
+    }
+
+    /** Half of what the keyboard leaves free, resting on top of it. */
+    private void sizePanel() {
+        int free = (getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels) - bottomInset;
+        LayoutParams lp = (LayoutParams) panel.getLayoutParams();
+        int height = Math.max(ThemePalette.dp(getContext(), 220), Math.min(free / 2, free - topInset));
+        if (lp.height != height || lp.bottomMargin != bottomInset) {
+            lp.height = height;
+            lp.bottomMargin = bottomInset;
+            panel.setLayoutParams(lp);
+        }
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        post(this::sizePanel);
+    }
+
+    /** Takes the colour of the bottom bar, which follows the page. */
+    private void applyColors() {
+        BrowserState.Tab tab = state.activeTab();
+        boolean light = tab.pageBottomIsLight;
+        int surface = ThemePalette.opaque(ThemePalette.pillSurfaceForPage(tab.pageBottomBgColor, light));
+        fg = light ? ThemePalette.LIGHT_PILL_TEXT : ThemePalette.SHEET_TEXT;
+        muted = light ? 0xFF6C6C72 : ThemePalette.SHEET_TEXT_MUTED;
+        tint = light ? 0x0D000000 : 0x12FFFFFF;
+        panelBg.setColor(surface);
+        barBg.setColor(tint);
+        input.setTextColor(fg);
+        input.setHintTextColor(muted);
+        searchIcon.setColor(muted);
+        clearBtn.setColor(muted);
+    }
+
+    private void setIncognito(boolean on) {
+        incognito = on;
+        eyesBg.setColor(on ? (muted & 0x00FFFFFF) | 0x55000000 : 0);
+        eyes.setAlpha(on ? 1f : 0.45f);
+        eyes.setSelected(on);
+        input.setHint(on ? "Private search" : openInNewTab ? "New tab \u2014 search or URL" : "Search or enter URL");
     }
 
     public boolean isOpen() {
@@ -155,7 +218,10 @@ public final class OmniboxSheetView extends FrameLayout {
 
         String prefill = newTabMode || BrowserState.START_URL.equals(initialUrl) ? "" : initialUrl;
         input.setText(prefill);
-        input.setHint(newTabMode ? "New tab — search or URL" : "Search or enter URL");
+        applyColors();
+        eyes.setVisibility(newTabMode ? VISIBLE : GONE);
+        setIncognito(false);
+        sizePanel();
         input.selectAll();
         rebuildSuggestions(prefill);
 
@@ -180,7 +246,7 @@ public final class OmniboxSheetView extends FrameLayout {
         if (trimmed.isEmpty()) return;
         boolean nt = openInNewTab;
         hide();
-        if (listener != null) listener.onSubmit(trimmed, nt);
+        if (listener != null) listener.onSubmit(trimmed, nt, nt && incognito);
     }
 
     private void rebuildSuggestions(String queryRaw) {
@@ -267,7 +333,7 @@ public final class OmniboxSheetView extends FrameLayout {
     private void addSectionTitle(String title) {
         TextView tv = new TextView(getContext());
         tv.setText(title);
-        tv.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
+        tv.setTextColor(muted);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setLetterSpacing(0.08f);
         tv.setPadding(ThemePalette.dp(getContext(), 6), ThemePalette.dp(getContext(), 10), 0, ThemePalette.dp(getContext(), 6));
@@ -279,7 +345,7 @@ public final class OmniboxSheetView extends FrameLayout {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ThemePalette.SHEET_CARD);
+        bg.setColor(tint);
         bg.setCornerRadius(ThemePalette.dpf(ctx, 20));
         card.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -293,7 +359,7 @@ public final class OmniboxSheetView extends FrameLayout {
         Context ctx = getContext();
         if (dividerAbove) {
             View d = new View(ctx);
-            d.setBackgroundColor(ThemePalette.SHEET_DIVIDER);
+            d.setBackgroundColor(tint);
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, ThemePalette.dp(ctx, 0.7f)));
             dLp.leftMargin = ThemePalette.dp(ctx, 16);
@@ -317,13 +383,13 @@ public final class OmniboxSheetView extends FrameLayout {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(ctx);
         t.setText(title);
-        t.setTextColor(ThemePalette.SHEET_TEXT);
+        t.setTextColor(fg);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         TextView s = new TextView(ctx);
         s.setText(subtitle);
-        s.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
+        s.setTextColor(muted);
         s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         s.setSingleLine(true);
         s.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -333,12 +399,12 @@ public final class OmniboxSheetView extends FrameLayout {
 
         TextView pill = new TextView(ctx);
         pill.setText(tag);
-        pill.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
+        pill.setTextColor(muted);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         pill.setLetterSpacing(0.06f);
         pill.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3));
         GradientDrawable pBg = new GradientDrawable();
-        pBg.setColor(0xFF222228);
+        pBg.setColor(tint);
         pBg.setCornerRadius(ThemePalette.dpf(ctx, 8));
         pill.setBackground(pBg);
         row.addView(pill);

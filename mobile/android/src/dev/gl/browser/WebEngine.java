@@ -229,6 +229,10 @@ public final class WebEngine {
         ws.setUserAgentString(tab.desktopSite ? DESKTOP_UA : defaultUa);
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
+        // A private tab neither sends nor keeps cookies, site storage or cache.
+        CookieManager.getInstance().setAcceptCookie(!tab.incognito);
+        ws.setDomStorageEnabled(!tab.incognito);
+        ws.setCacheMode(tab.incognito ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
     }
 
     public void setNightShade(boolean enabled) {
@@ -653,7 +657,7 @@ public final class WebEngine {
             tab.url = url;
             if (!currentTitle.isEmpty()) tab.title = currentTitle;
 
-            state.rememberHistory(url, currentTitle);
+            if (!tab.incognito) state.rememberHistory(url, currentTitle);
             probePageTheme();
             injectCosmeticIfAllowed();
             if (state.activeTab().nightShade || state.nightShadeGlobal) {

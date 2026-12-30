@@ -34,6 +34,7 @@ public final class BrowserState {
         public String url;
         public String title;
         public int scrollY;
+        public boolean incognito; // never saved, no history, no cookies or site storage
         public boolean pinned;
         public boolean hibernated;
         public int zoomPct = 100;
@@ -391,7 +392,7 @@ public final class BrowserState {
                 int sel = 0;
                 for (int ti = 0; ti < sp.tabs.size(); ti++) {
                     Tab t = sp.tabs.get(ti);
-                    if (!isWebUrl(t.url)) continue;
+                    if (!isWebUrl(t.url) || t.incognito) continue;
                     if (ti == sp.selected) sel = outTabs.length();
                     JSONObject tObj = new JSONObject();
                     tObj.put("id", t.id);
