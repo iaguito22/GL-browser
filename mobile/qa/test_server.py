@@ -78,6 +78,9 @@ INDEX_HTML = """<!doctype html>
   <a class="card" href="/dark"><strong>/dark</strong><span>Blood-themed dark landing page + 27 embedded ad/tracker requests</span></a>
   <a class="card" href="/light"><strong>/light</strong><span>Wikipedia-style light article with diagram SVG for adaptive frosted bar</span></a>
   <a class="card" href="/scroll"><strong>/scroll</strong><span>Long ruler page with live window.scrollY readout</span></a>
+  <a class="card" href="/fixed-nav"><strong>/fixed-nav</strong><span>Web app with fixed 5-tab bottom navigation bar</span></a>
+  <a class="card" href="/sticky-modal"><strong>/sticky-modal</strong><span>GitHub-style modal with sticky bottom footer buttons</span></a>
+  <a class="card" href="/scroll-footer"><strong>/scroll-footer</strong><span>Tall page with distinct top/bottom colors + final button</span></a>
   <a class="card" href="/download"><strong>/download</strong><span>Downloads gl-test.txt attachment</span></a>
 </body>
 </html>
@@ -559,6 +562,175 @@ def build_scroll_html() -> str:
 """
 
 
+FIXED_NAV_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#111115">
+  <title>Fixed Bottom Nav QA</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: #111115; color: #ECECF2;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    main { padding: 24px 18px 96px; }
+    .chart {
+      height: 1180px; border-radius: 16px; padding: 20px;
+      background: linear-gradient(180deg, #17181E 0%, #111216 100%);
+      border: 1px solid #FFFFFF14;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .bottom-nav {
+      position: fixed; left: 0; right: 0; bottom: 0;
+      height: 58px;
+      background: #141418;
+      border-top: 1px solid #FFFFFF18;
+      display: flex; align-items: center; justify-content: space-around;
+      z-index: 999;
+    }
+    .bottom-nav button {
+      background: none; border: none; color: #A1A1AA;
+      font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+      padding: 6px 10px;
+    }
+    .bottom-nav button.active { color: #FFFFFF; font-weight: 700; }
+    .bottom-nav .dot { width: 18px; height: 18px; border-radius: 5px; border: 2px solid currentColor; }
+    #tapped { margin-top: 12px; color: #34C759; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="chart">
+      <div>
+        <h1 style="margin:0 0 8px;font-size:22px;">Benchmarks Overview</h1>
+        <p style="color:#8E8E98;margin:0;">Verifies a fixed 5-tab bottom bar clears BOTH GL's pill AND Android's gesture handle.</p>
+        <div id="tapped">Active tab: Data</div>
+      </div>
+      <div style="color:#60A5FA;font-size:14px;text-align:right;">Gemini 4 Neon &middot; bottom edge</div>
+    </div>
+  </main>
+  <nav class="bottom-nav" id="bnav">
+    <button class="active" onclick="pick('Data', this)"><span class="dot"></span>Data</button>
+    <button onclick="pick('Models', this)"><span class="dot"></span>Models</button>
+    <button onclick="pick('Benchmarks', this)"><span class="dot"></span>Benchmarks</button>
+    <button onclick="pick('Explore', this)"><span class="dot"></span>Explore</button>
+    <button onclick="pick('Search', this)"><span class="dot"></span>Search</button>
+  </nav>
+  <script>
+    function pick(name, btn) {
+      document.querySelectorAll('#bnav button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tapped').textContent = 'Active tab: ' + name;
+    }
+  </script>
+</body>
+</html>
+"""
+
+STICKY_MODAL_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0D1117">
+  <title>Sticky Modal Footer QA</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: #0D1117; color: #E6EDF3;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .modal {
+      height: 100%; display: flex; flex-direction: column;
+      background: #0D1117;
+    }
+    .hdr {
+      padding: 16px 18px; border-bottom: 1px solid #30363D;
+      font-weight: 700; font-size: 16px;
+    }
+    .body {
+      flex: 1; overflow-y: auto; padding: 18px;
+    }
+    .field {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid #30363D; background: #161B22; color: #E6EDF3;
+      margin-bottom: 16px; font-size: 15px;
+    }
+    .ftr {
+      position: sticky; bottom: 0;
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+      padding: 12px 16px;
+      background: #161B22; border-top: 1px solid #30363D;
+    }
+    .chk { margin-right: auto; font-size: 14px; color: #8B949E; display: flex; align-items: center; gap: 6px; }
+    .btn {
+      padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 600;
+      border: 1px solid #30363D; background: #21262D; color: #E6EDF3;
+    }
+    .btn-primary { background: #238636; border-color: #2EA043; color: #FFFFFF; }
+    #status { color: #3FB950; font-weight: 600; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="hdr">Create new issue</div>
+    <div class="body">
+      <input class="field" placeholder="Add a title" />
+      <textarea class="field" rows="6" placeholder="Add your description..."></textarea>
+      <p style="color:#8B949E;font-size:14px;">GitHub-style modal footer MUST remain 100% uncovered and tappable above GL's floating bar.</p>
+      <div id="status">Status: waiting</div>
+    </div>
+    <div class="ftr">
+      <label class="chk"><input type="checkbox" id="more"> Create more</label>
+      <button class="btn" onclick="document.getElementById('status').textContent='Status: CANCELLED'">Cancel</button>
+      <button class="btn btn-primary" onclick="document.getElementById('status').textContent='Status: CREATED'">Create</button>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+SCROLL_FOOTER_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Split Edge RGB &amp; Footer QA</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: #FFFFFF; color: #18181B;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    header { padding: 28px 20px; background: #FFFFFF; border-bottom: 1px solid #E4E4E7; }
+    main { padding: 24px 20px; min-height: 1500px; display: flex; flex-direction: column; justify-content: space-between; }
+    footer {
+      background: #18181B; color: #FFFFFF; padding: 22px 20px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .cta { background: #E8253E; color: #FFFFFF; border: none; border-radius: 10px; padding: 10px 18px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header><h1 style="margin:0;font-size:24px;">Light Top Header</h1></header>
+  <main>
+    <p style="color:#52525B;line-height:1.6;">Scroll down to verify the dark bottom footer button is never covered, and the top status bar stays white while the bottom nav bar turns dark when scrolled to the footer.</p>
+    <p style="color:#71717A;">Mid-page marker...</p>
+  </main>
+  <footer>
+    <span>Final Footer Action</span>
+    <button class="cta" onclick="this.textContent='CLICKED'">Finish</button>
+  </footer>
+</body>
+</html>
+"""
+
+
 class QaHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         print(f"[test_server] {self.address_string()} - {fmt % args}", flush=True)
@@ -586,6 +758,12 @@ class QaHandler(BaseHTTPRequestHandler):
             self._send(200, LIGHT_HTML.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/scroll":
             self._send(200, build_scroll_html().encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/fixed-nav":
+            self._send(200, FIXED_NAV_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/sticky-modal":
+            self._send(200, STICKY_MODAL_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        elif path == "/scroll-footer":
+            self._send(200, SCROLL_FOOTER_HTML.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/download":
             payload = (
                 "GL MOBILE QA download fixture\n"

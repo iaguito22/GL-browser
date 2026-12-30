@@ -46,6 +46,8 @@ public final class BrowserState {
         public Bitmap favicon;
         public boolean pageIsLight;
         public int pageBgColor = ThemePalette.DARK_BG;
+        public boolean pageBottomIsLight;
+        public int pageBottomBgColor = ThemePalette.DARK_BG;
 
         public Tab(long id, String url, String title) {
             this.id = id;
@@ -98,6 +100,7 @@ public final class BrowserState {
     public boolean javascriptEnabled = true;
     public boolean showHistoryOnNewTab = true;
     public boolean showFavoritesOnNewTab = false;
+    public boolean avoidBottomOverlap = true;
     public int sleepingCount = 0;
     public int zoomDefault = 100;
     public final Map<String, Integer> domainZooms = new HashMap<>();

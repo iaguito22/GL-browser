@@ -28,6 +28,7 @@ public final class ModalListSheetView extends FrameLayout {
         void onToggleJavaScript(boolean enabled);
         void onToggleShowHistoryOnNewTab(boolean enabled);
         void onToggleShowFavoritesOnNewTab(boolean enabled);
+        void onToggleAvoidBottomOverlap(boolean enabled);
         void onClearData();
         void onHibernateInactive();
         void onExportSync();
@@ -213,6 +214,12 @@ public final class ModalListSheetView extends FrameLayout {
         favToggle.setChecked(state.showFavoritesOnNewTab, false);
         favToggle.setOnToggleListener(cb::onToggleShowFavoritesOnNewTab);
         addSwitchRow(ntpCard, "Show Favorites on New Tab", favToggle);
+        addDivider(ntpCard);
+
+        ToggleSwitchView bottomClearToggle = new ToggleSwitchView(ctx);
+        bottomClearToggle.setChecked(state.avoidBottomOverlap, false);
+        bottomClearToggle.setOnToggleListener(cb::onToggleAvoidBottomOverlap);
+        addSwitchRow(ntpCard, "Reserve Space for Bottom Bar", bottomClearToggle);
 
         addSectionHeader("PRIVACY & RUNTIME");
         LinearLayout card = makeCard();

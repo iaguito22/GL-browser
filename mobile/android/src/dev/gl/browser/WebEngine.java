@@ -38,7 +38,7 @@ public final class WebEngine {
     public interface Callbacks {
         void onPageChanged(String url, String title);
         void onProgressChanged(int progress);
-        void onThemeDetected(int bgColorRgb, boolean isLight);
+        void onThemeDetected(int bgColorRgb, boolean isLight, int bottomBgColorRgb, boolean bottomIsLight);
         void onScrollDelta(int scrollY, int dy);
         void onBlockedRequest(int totalBlocked);
         void onFavicon(String host, Bitmap icon);
@@ -66,6 +66,7 @@ public final class WebEngine {
     private boolean pageHibernatedForBackground;
     private String currentUrl = BrowserState.START_URL;
     private String currentTitle = "New Tab";
+    private final Runnable scrollThemeProbeRunnable = this::probePageTheme;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     public WebEngine(Activity activity, BrowserState state, Callbacks callbacks) {
@@ -105,6 +106,8 @@ public final class WebEngine {
             lastScrollY = scrollY;
             state.activeTab().scrollY = scrollY;
             if (callbacks != null) callbacks.onScrollDelta(scrollY, dy);
+            webView.removeCallbacks(scrollThemeProbeRunnable);
+            webView.postDelayed(scrollThemeProbeRunnable, 220);
         });
 
         webView.setFindListener((activeOrdinal, numberOfMatches, isDoneCounting) -> {
@@ -198,11 +201,13 @@ public final class WebEngine {
         BrowserState.Tab tab = state.activeTab();
         tab.pageBgColor = ThemePalette.DARK_BG;
         tab.pageIsLight = false;
+        tab.pageBottomBgColor = ThemePalette.DARK_BG;
+        tab.pageBottomIsLight = false;
         webView.setBackgroundColor(ThemePalette.DARK_BG);
         String html = StartPageHtml.render(state);
         webView.loadDataWithBaseURL(BrowserState.START_URL, html, "text/html", "UTF-8", BrowserState.START_URL);
         if (callbacks != null) {
-            callbacks.onThemeDetected(ThemePalette.DARK_BG, false);
+            callbacks.onThemeDetected(ThemePalette.DARK_BG, false, ThemePalette.DARK_BG, false);
             callbacks.onPageChanged(currentUrl, currentTitle);
         }
     }
@@ -276,7 +281,9 @@ public final class WebEngine {
         webView.evaluateJavascript(js, null);
         state.activeTab().pageBgColor = 0xFF111114;
         state.activeTab().pageIsLight = false;
-        if (callbacks != null) callbacks.onThemeDetected(0xFF111114, false);
+        state.activeTab().pageBottomBgColor = 0xFF111114;
+        state.activeTab().pageBottomIsLight = false;
+        if (callbacks != null) callbacks.onThemeDetected(0xFF111114, false, 0xFF111114, false);
     }
 
     public void translateCurrentPage() {
@@ -368,6 +375,7 @@ public final class WebEngine {
     }
 
     public void destroy() {
+        webView.removeCallbacks(scrollThemeProbeRunnable);
         webView.stopLoading();
         webView.destroy();
     }
@@ -400,11 +408,19 @@ public final class WebEngine {
      *   3. getComputedStyle(document.body).backgroundColor
      *   4. getComputedStyle(document.documentElement).backgroundColor
      */
+    public void probeThemeNow() {
+        webView.removeCallbacks(scrollThemeProbeRunnable);
+        probePageTheme();
+    }
+
     private void probePageTheme() {
         if (BrowserState.START_URL.equals(currentUrl)) {
-            state.activeTab().pageBgColor = ThemePalette.DARK_BG;
-            state.activeTab().pageIsLight = false;
-            if (callbacks != null) callbacks.onThemeDetected(ThemePalette.DARK_BG, false);
+            BrowserState.Tab tab = state.activeTab();
+            tab.pageBgColor = ThemePalette.DARK_BG;
+            tab.pageIsLight = false;
+            tab.pageBottomBgColor = ThemePalette.DARK_BG;
+            tab.pageBottomIsLight = false;
+            if (callbacks != null) callbacks.onThemeDetected(ThemePalette.DARK_BG, false, ThemePalette.DARK_BG, false);
             return;
         }
         String js = "(function(){"
@@ -416,16 +432,20 @@ public final class WebEngine {
                 + "if(p.length>=4){var a=parseFloat(p[3]);if(p[3].indexOf('%')>=0)a/=100;return a>0.85;}"
                 + "return true;"
                 + "}"
+                + "function sampleY(y){"
+                + "try{"
+                + "var el=document.elementFromPoint(Math.max(1,Math.floor(window.innerWidth/2)),y);"
+                + "while(el){var bg=getComputedStyle(el).backgroundColor;if(isOpaque(bg)){return bg;}el=el.parentElement;}"
+                + "}catch(e){}"
+                + "return '';"
+                + "}"
                 + "var m=document.querySelector('meta[name=\"theme-color\"]');"
                 + "var tc=m?(m.getAttribute('content')||'').trim():'';"
-                + "var sampled='';"
-                + "try{"
-                + "var el=document.elementFromPoint(Math.max(1,Math.floor(window.innerWidth/2)),2);"
-                + "while(el){var bg=getComputedStyle(el).backgroundColor;if(isOpaque(bg)){sampled=bg;break;}el=el.parentElement;}"
-                + "}catch(e){}"
+                + "var topS=sampleY(2);"
+                + "var botS=sampleY(Math.max(2,window.innerHeight-3));"
                 + "var bbg=document.body?getComputedStyle(document.body).backgroundColor||'':'';"
                 + "var hbg=document.documentElement?getComputedStyle(document.documentElement).backgroundColor||'':'';"
-                + "return tc+'|'+sampled+'|'+bbg+'|'+hbg;"
+                + "return tc+'|'+topS+'|'+bbg+'|'+hbg+'|'+botS;"
                 + "})();";
         webView.evaluateJavascript(js, value -> {
             if (value == null || value.equals("null")) return;
@@ -436,35 +456,49 @@ public final class WebEngine {
             clean = clean.replace("\\\"", "\"");
             String[] parts = clean.split("\\|", -1);
 
-            int chosen = -1;
+            int topChosen = -1;
             // 1. Check <meta name="theme-color"> if present & valid
             if (parts.length >= 1 && !parts[0].isEmpty()) {
-                chosen = ThemePalette.parseOpaqueColor(parts[0], 0.85f, -1);
+                topChosen = ThemePalette.parseOpaqueColor(parts[0], 0.85f, -1);
             }
             // 2. Otherwise sampled top-edge elementFromPoint parent walk (alpha > 0.85)
-            if (chosen == -1 && parts.length >= 2 && !parts[1].isEmpty()) {
-                chosen = ThemePalette.parseOpaqueColor(parts[1], 0.85f, -1);
+            if (topChosen == -1 && parts.length >= 2 && !parts[1].isEmpty()) {
+                topChosen = ThemePalette.parseOpaqueColor(parts[1], 0.85f, -1);
             }
             // 3. Fallback to document.body backgroundColor
-            if (chosen == -1 && parts.length >= 3 && !parts[2].isEmpty()) {
-                chosen = ThemePalette.parseOpaqueColor(parts[2], 0.85f, -1);
+            if (topChosen == -1 && parts.length >= 3 && !parts[2].isEmpty()) {
+                topChosen = ThemePalette.parseOpaqueColor(parts[2], 0.85f, -1);
             }
             // 4. Fallback to document.documentElement backgroundColor
-            if (chosen == -1 && parts.length >= 4 && !parts[3].isEmpty()) {
-                chosen = ThemePalette.parseOpaqueColor(parts[3], 0.85f, -1);
+            if (topChosen == -1 && parts.length >= 4 && !parts[3].isEmpty()) {
+                topChosen = ThemePalette.parseOpaqueColor(parts[3], 0.85f, -1);
             }
             // Default to crisp white for web pages without explicit background
-            if (chosen == -1) {
-                chosen = 0xFFFFFFFF;
+            if (topChosen == -1) {
+                topChosen = 0xFFFFFFFF;
             }
+
+            int bottomChosen = -1;
+            if (parts.length >= 5 && !parts[4].isEmpty()) {
+                bottomChosen = ThemePalette.parseOpaqueColor(parts[4], 0.85f, -1);
+            }
+            if (bottomChosen == -1) {
+                bottomChosen = topChosen;
+            }
+
             if (state.activeTab().nightShade || state.nightShadeGlobal) {
-                chosen = 0xFF0D0D10;
+                topChosen = 0xFF0D0D10;
+                bottomChosen = 0xFF0D0D10;
             }
-            boolean isLight = ThemePalette.isLightColor(chosen);
-            state.activeTab().pageBgColor = chosen;
-            state.activeTab().pageIsLight = isLight;
-            webView.setBackgroundColor(chosen);
-            if (callbacks != null) callbacks.onThemeDetected(chosen, isLight);
+            boolean topIsLight = ThemePalette.isLightColor(topChosen);
+            boolean bottomIsLight = ThemePalette.isLightColor(bottomChosen);
+            BrowserState.Tab tab = state.activeTab();
+            tab.pageBgColor = topChosen;
+            tab.pageIsLight = topIsLight;
+            tab.pageBottomBgColor = bottomChosen;
+            tab.pageBottomIsLight = bottomIsLight;
+            webView.setBackgroundColor(bottomChosen);
+            if (callbacks != null) callbacks.onThemeDetected(topChosen, topIsLight, bottomChosen, bottomIsLight);
         });
     }
 

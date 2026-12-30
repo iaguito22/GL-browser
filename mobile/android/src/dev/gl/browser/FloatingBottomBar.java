@@ -33,6 +33,7 @@ public final class FloatingBottomBar extends LinearLayout {
         void onNewTabClicked();
         void onCycleTab(int delta);
         void onSwipeUpTabs();
+        default void onHideProgress(float hiddenFraction) {}
     }
 
     private final StackedTabsButton tabsBtn;
@@ -74,7 +75,7 @@ public final class FloatingBottomBar extends LinearLayout {
 
         int padH = ThemePalette.dp(ctx, 14);
         int padTop = ThemePalette.dp(ctx, 6);
-        int padBottom = ThemePalette.dp(ctx, 8);
+        int padBottom = ThemePalette.dp(ctx, 6);
         setPadding(padH, padTop, padH, padBottom);
 
         touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
@@ -178,11 +179,13 @@ public final class FloatingBottomBar extends LinearLayout {
 
         hideSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, SpringPhysics.DAMPING_SNAPPY);
         hideSpring.setUpdateListener(v -> {
+            float clamped = Math.max(0f, Math.min(1f, v));
             float travel = ThemePalette.dpf(ctx, 96);
             setTranslationY(travel * v);
             setAlpha(Math.max(0f, Math.min(1f, 1f - v * 0.85f)));
             setScaleX(1f - v * 0.04f);
             setScaleY(1f - v * 0.04f);
+            if (listener != null) listener.onHideProgress(clamped);
         });
 
         scrubSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 30f);
@@ -330,6 +333,11 @@ public final class FloatingBottomBar extends LinearLayout {
 
     public boolean isBarHidden() {
         return isHidden;
+    }
+
+    public int getDesiredHeightPx() {
+        int h = getHeight();
+        return h > 0 ? h : ThemePalette.dp(getContext(), 60);
     }
 
     public void setPage(String url, Bitmap favicon) {

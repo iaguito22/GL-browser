@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -42,9 +43,11 @@ public final class MainActivity extends Activity {
     private static final String PREFS_NAME = "gl_prefs";
     private static final String KEY_NTP_HISTORY = "ntp_show_history";
     private static final String KEY_NTP_FAVORITES = "ntp_show_favorites";
+    private static final String KEY_AVOID_BOTTOM_OVERLAP = "avoid_bottom_overlap";
 
     private FrameLayout root;
     private View statusBarFill;
+    private View navBarFill;
     private View bottomScrim;
     private BrowserState state;
     private WebEngine engine;
@@ -57,12 +60,21 @@ public final class MainActivity extends Activity {
 
     private int scrollAccum;
     private long backgroundedAtMs;
+    private int sysTopInset;
+    private int sysBottomInset;
+    private int imeBottomInset;
+    private long ignoreScrollUntilMs;
+    private boolean barHiddenForIme;
+    private final Runnable expandWebViewRunnable = () -> applyWebViewBottomLayout(true);
 
-    // Smooth status-bar & nav-bar RGB crossfade state
+    // Smooth status-bar & nav-bar RGB crossfade state (independent top & bottom edges)
     private SpringPhysics.SpringRunner chromeColorSpring;
-    private int fromChromeRgb = ThemePalette.DARK_BG;
-    private int toChromeRgb = ThemePalette.DARK_BG;
-    private int curChromeRgb = ThemePalette.DARK_BG;
+    private int fromTopChromeRgb = ThemePalette.DARK_BG;
+    private int toTopChromeRgb = ThemePalette.DARK_BG;
+    private int curTopChromeRgb = ThemePalette.DARK_BG;
+    private int fromBottomChromeRgb = ThemePalette.DARK_BG;
+    private int toBottomChromeRgb = ThemePalette.DARK_BG;
+    private int curBottomChromeRgb = ThemePalette.DARK_BG;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -73,6 +85,7 @@ public final class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         state.showHistoryOnNewTab = prefs.getBoolean(KEY_NTP_HISTORY, true);
         state.showFavoritesOnNewTab = prefs.getBoolean(KEY_NTP_FAVORITES, false);
+        state.avoidBottomOverlap = prefs.getBoolean(KEY_AVOID_BOTTOM_OVERLAP, true);
 
         setupEdgeToEdge();
 
@@ -93,10 +106,19 @@ public final class MainActivity extends Activity {
         root.addView(statusBarFill, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
 
-        // 1b. Subtle adaptive bottom edge scrim harmonized to exact webpage RGB
+        // 1a'. Dedicated bottom inset backing view behind Android gesture handle & docked bottom bar
+        navBarFill = new View(this);
+        navBarFill.setBackgroundColor(ThemePalette.DARK_BG);
+        navBarFill.setClickable(false);
+        navBarFill.setFocusable(false);
+        root.addView(navBarFill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, 0, Gravity.BOTTOM));
+
+        // 1b. Subtle adaptive bottom edge scrim (only used in optional Floating Overlay mode)
         bottomScrim = new View(this);
         bottomScrim.setClickable(false);
         bottomScrim.setFocusable(false);
+        bottomScrim.setAlpha(state.avoidBottomOverlap ? 0f : 1f);
         FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 108), Gravity.BOTTOM);
         root.addView(bottomScrim, scrimLp);
@@ -110,6 +132,11 @@ public final class MainActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
         root.addView(bottomBar, barLp);
+        bottomBar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                applyWebViewBottomLayout(false);
+            }
+        });
 
         // 3. Find-on-page pill
         findBar = new FindBarView(this);
@@ -149,24 +176,33 @@ public final class MainActivity extends Activity {
         root.addView(modalSheet, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Smooth crossfade spring driving status bar + statusBarFill + root + bottom scrim
+        // Smooth crossfade spring driving top & bottom seamless system chrome
         chromeColorSpring = new SpringPhysics.SpringRunner(1f, SpringPhysics.STIFFNESS_GENTLE, SpringPhysics.DAMPING_GENTLE);
         chromeColorSpring.setUpdateListener(t -> {
-            curChromeRgb = ThemePalette.lerpColor(fromChromeRgb, toChromeRgb, Math.max(0f, Math.min(1f, t)));
-            applyChromeRgbImmediate(curChromeRgb);
+            float c = Math.max(0f, Math.min(1f, t));
+            curTopChromeRgb = ThemePalette.lerpColor(fromTopChromeRgb, toTopChromeRgb, c);
+            curBottomChromeRgb = ThemePalette.lerpColor(fromBottomChromeRgb, toBottomChromeRgb, c);
+            applyChromeRgbImmediate(curTopChromeRgb, curBottomChromeRgb);
         });
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int top;
             int bottom;
+            int imeBottom = 0;
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
                 top = sys.top;
                 bottom = sys.bottom;
+                imeBottom = ime.bottom;
             } else {
                 top = getDeprecatedTopInset(insets);
                 bottom = getDeprecatedBottomInset(insets);
             }
+
+            sysTopInset = top;
+            sysBottomInset = bottom;
+            imeBottomInset = imeBottom;
 
             // Size top inset backing view cleanly behind status bar icons
             FrameLayout.LayoutParams sLp = (FrameLayout.LayoutParams) statusBarFill.getLayoutParams();
@@ -184,12 +220,25 @@ public final class MainActivity extends Activity {
 
             // Float bottom bar cleanly above gesture handle
             FrameLayout.LayoutParams bLp = (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
-            bLp.bottomMargin = Math.max(ThemePalette.dp(this, 4), bottom - ThemePalette.dp(this, 4));
-            bottomBar.setLayoutParams(bLp);
+            int targetBarBottomMargin = getBarBottomMarginPx();
+            if (bLp.bottomMargin != targetBarBottomMargin) {
+                bLp.bottomMargin = targetBarBottomMargin;
+                bottomBar.setLayoutParams(bLp);
+            }
 
-            FrameLayout.LayoutParams fLp = (FrameLayout.LayoutParams) findBar.getLayoutParams();
-            fLp.bottomMargin = bottom + ThemePalette.dp(this, 76);
-            findBar.setLayoutParams(fLp);
+            boolean keyboardOpen = imeBottomInset > ThemePalette.dp(this, 120)
+                    && !omniboxSheet.isOpen() && !modalSheet.isOpen();
+            if (keyboardOpen) {
+                if (!barHiddenForIme && !bottomBar.isBarHidden()) {
+                    barHiddenForIme = true;
+                    bottomBar.setHidden(true);
+                }
+            } else if (barHiddenForIme) {
+                barHiddenForIme = false;
+                bottomBar.setHidden(false);
+            }
+
+            applyWebViewBottomLayout(false);
 
             menuSheet.applyInsets(top, bottom);
             tabSwitcher.applyInsets(top, bottom);
@@ -359,6 +408,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (root != null) root.removeCallbacks(expandWebViewRunnable);
         if (engine != null) engine.destroy();
         super.onDestroy();
     }
@@ -415,6 +465,70 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private int getBarBottomMarginPx() {
+        return Math.max(ThemePalette.dp(this, 2), sysBottomInset - ThemePalette.dp(this, 6));
+    }
+
+    private int getBarClearancePx() {
+        return getBarBottomMarginPx() + bottomBar.getDesiredHeightPx();
+    }
+
+    private void applyWebViewBottomLayout(boolean isDeferredExpand) {
+        if (root == null || engine == null || bottomBar == null || navBarFill == null) return;
+        if (!isDeferredExpand) {
+            root.removeCallbacks(expandWebViewRunnable);
+        }
+
+        boolean keyboardOpen = imeBottomInset > ThemePalette.dp(this, 120)
+                && !omniboxSheet.isOpen() && !modalSheet.isOpen();
+        int targetWebBottom;
+        int targetNavFillHeight;
+
+        if (keyboardOpen) {
+            targetWebBottom = imeBottomInset;
+            targetNavFillHeight = sysBottomInset;
+        } else if (state.avoidBottomOverlap && !bottomBar.isBarHidden()) {
+            int clearance = getBarClearancePx();
+            targetWebBottom = clearance;
+            targetNavFillHeight = clearance;
+        } else {
+            // Always clear Android's gesture nav pill so web app bottom nav bars never collide with it.
+            targetWebBottom = sysBottomInset;
+            targetNavFillHeight = sysBottomInset;
+        }
+
+        FrameLayout.LayoutParams wLp = (FrameLayout.LayoutParams) engine.getView().getLayoutParams();
+        if (wLp.bottomMargin != targetWebBottom) {
+            wLp.bottomMargin = targetWebBottom;
+            engine.getView().setLayoutParams(wLp);
+            ignoreScrollUntilMs = SystemClock.uptimeMillis() + 360L;
+        }
+
+        FrameLayout.LayoutParams nLp = (FrameLayout.LayoutParams) navBarFill.getLayoutParams();
+        if (nLp.height != targetNavFillHeight) {
+            nLp.height = targetNavFillHeight;
+            navBarFill.setLayoutParams(nLp);
+        }
+        if (targetNavFillHeight <= sysBottomInset) {
+            navBarFill.setTranslationY(0f);
+        }
+
+        FrameLayout.LayoutParams fLp = (FrameLayout.LayoutParams) findBar.getLayoutParams();
+        int targetFindBottom = keyboardOpen
+                ? imeBottomInset + ThemePalette.dp(this, 12)
+                : getBarClearancePx() + ThemePalette.dp(this, 10);
+        if (fLp.bottomMargin != targetFindBottom) {
+            fLp.bottomMargin = targetFindBottom;
+            findBar.setLayoutParams(fLp);
+        }
+
+        if (bottomScrim != null) {
+            float targetScrimAlpha = (state.avoidBottomOverlap || bottomBar.isBarHidden() || keyboardOpen) ? 0f : 1f;
+            bottomScrim.animate().cancel();
+            bottomScrim.setAlpha(targetScrimAlpha);
+        }
+    }
+
     private void updateBottomScrim(int pageRgb) {
         if (bottomScrim == null) return;
         int opaque = ThemePalette.opaque(pageRgb);
@@ -429,47 +543,61 @@ public final class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private void applyChromeRgbImmediate(int rgb) {
-        int opaque = ThemePalette.opaque(rgb);
-        boolean lightIcons = ThemePalette.isLightColor(opaque);
+    private void applyChromeRgbImmediate(int topRgb, int bottomRgb) {
+        int topOpaque = ThemePalette.opaque(topRgb);
+        int bottomOpaque = ThemePalette.opaque(bottomRgb);
+        boolean lightStatusIcons = ThemePalette.isLightColor(topOpaque);
+        boolean lightNavIcons = ThemePalette.isLightColor(bottomOpaque);
 
         if (statusBarFill != null) {
-            statusBarFill.setBackgroundColor(opaque);
+            statusBarFill.setBackgroundColor(topOpaque);
+        }
+        if (navBarFill != null) {
+            navBarFill.setBackgroundColor(bottomOpaque);
         }
         if (root != null) {
-            root.setBackgroundColor(opaque);
+            root.setBackgroundColor(bottomOpaque);
         }
-        updateBottomScrim(opaque);
+        updateBottomScrim(bottomOpaque);
 
         Window w = getWindow();
-        w.setStatusBarColor(opaque);
+        w.setStatusBarColor(topOpaque);
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ctrl.setSystemBarsAppearance(lightIcons ? mask : 0, mask);
+                ctrl.setSystemBarsAppearance(
+                        lightStatusIcons ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                ctrl.setSystemBarsAppearance(
+                        lightNavIcons ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             }
         } else {
             int flags = w.getDecorView().getSystemUiVisibility();
-            if (lightIcons) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            } else {
-                flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-            }
+            if (lightStatusIcons) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            else flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (lightNavIcons) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            else flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             w.getDecorView().setSystemUiVisibility(flags);
         }
     }
 
     private void crossfadeSystemChrome(int targetRgb, boolean animate) {
-        int opaque = ThemePalette.opaque(targetRgb);
-        if (opaque == toChromeRgb && !chromeColorSpring.isRunning()) {
-            applyChromeRgbImmediate(opaque);
+        crossfadeSystemChrome(targetRgb, targetRgb, animate);
+    }
+
+    private void crossfadeSystemChrome(int targetTopRgb, int targetBottomRgb, boolean animate) {
+        int topOpaque = ThemePalette.opaque(targetTopRgb);
+        int bottomOpaque = ThemePalette.opaque(targetBottomRgb);
+        if (topOpaque == toTopChromeRgb && bottomOpaque == toBottomChromeRgb && !chromeColorSpring.isRunning()) {
+            applyChromeRgbImmediate(topOpaque, bottomOpaque);
             return;
         }
-        fromChromeRgb = curChromeRgb;
-        toChromeRgb = opaque;
+        fromTopChromeRgb = curTopChromeRgb;
+        toTopChromeRgb = topOpaque;
+        fromBottomChromeRgb = curBottomChromeRgb;
+        toBottomChromeRgb = bottomOpaque;
         if (animate) {
             chromeColorSpring.setImmediate(0f);
             chromeColorSpring.animateTo(1f);
@@ -482,7 +610,7 @@ public final class MainActivity extends Activity {
         BrowserState.Tab active = state.activeTab();
         Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(GLCore.displayHost(active.url));
         bottomBar.setPage(active.url, fav);
-        bottomBar.setPageBackground(active.pageBgColor, active.pageIsLight, true);
+        bottomBar.setPageBackground(active.pageBottomBgColor, active.pageBottomIsLight, true);
 
         BrowserState.Space sp = state.activeSpace();
         BrowserState.Tab back = null;
@@ -516,10 +644,10 @@ public final class MainActivity extends Activity {
         state.setActiveTab(spaceIdx, tabIdx);
         engine.loadTab(state.activeTab());
         bottomBar.setHidden(false);
-        if (bottomScrim != null) bottomScrim.setAlpha(1f);
+        applyWebViewBottomLayout(false);
         scrollAccum = 0;
         syncChrome();
-        crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+        crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
     }
 
     private void openUrlInCurrentOrNewTab(String rawInput, boolean newTab) {
@@ -532,7 +660,7 @@ public final class MainActivity extends Activity {
             engine.loadUrl(url);
         }
         bottomBar.setHidden(false);
-        if (bottomScrim != null) bottomScrim.setAlpha(1f);
+        applyWebViewBottomLayout(false);
         syncChrome();
     }
 
@@ -540,8 +668,32 @@ public final class MainActivity extends Activity {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putBoolean(KEY_NTP_HISTORY, state.showHistoryOnNewTab)
                 .putBoolean(KEY_NTP_FAVORITES, state.showFavoritesOnNewTab)
+                .putBoolean(KEY_AVOID_BOTTOM_OVERLAP, state.avoidBottomOverlap)
                 .apply();
         engine.refreshStartPageIfVisible();
+    }
+
+    private void setBottomBarHiddenWithLayout(boolean hidden) {
+        if (bottomBar.isBarHidden() == hidden) {
+            return;
+        }
+        bottomBar.setHidden(hidden);
+        if (hidden) {
+            if (bottomScrim != null && !state.avoidBottomOverlap) {
+                bottomScrim.animate().alpha(0f).setDuration(180).start();
+            }
+            if (state.avoidBottomOverlap) {
+                root.removeCallbacks(expandWebViewRunnable);
+                root.postDelayed(expandWebViewRunnable, 200);
+            }
+        } else {
+            root.removeCallbacks(expandWebViewRunnable);
+            applyWebViewBottomLayout(false);
+            engine.probeThemeNow();
+            if (bottomScrim != null && !state.avoidBottomOverlap) {
+                bottomScrim.animate().alpha(1f).setDuration(180).start();
+            }
+        }
     }
 
     private final class WebCallbacks implements WebEngine.Callbacks {
@@ -574,19 +726,20 @@ public final class MainActivity extends Activity {
         }
 
         @Override
-        public void onThemeDetected(int bgColorRgb, boolean isLight) {
-            bottomBar.setPageBackground(bgColorRgb, isLight, true);
+        public void onThemeDetected(int bgColorRgb, boolean isLight, int bottomBgColorRgb, boolean bottomIsLight) {
+            bottomBar.setPageBackground(bottomBgColorRgb, bottomIsLight, true);
             if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !omniboxSheet.isOpen() && !modalSheet.isOpen()) {
-                crossfadeSystemChrome(bgColorRgb, true);
+                crossfadeSystemChrome(bgColorRgb, bottomBgColorRgb, true);
             }
         }
 
         @Override
         public void onScrollDelta(int scrollY, int dy) {
+            if (barHiddenForIme) return;
+            if (SystemClock.uptimeMillis() < ignoreScrollUntilMs) return;
             if (scrollY <= 12) {
                 scrollAccum = 0;
-                bottomBar.setHidden(false);
-                if (bottomScrim != null) bottomScrim.animate().alpha(1f).setDuration(140).start();
+                setBottomBarHiddenWithLayout(false);
                 return;
             }
             if ((dy > 0 && scrollAccum < 0) || (dy < 0 && scrollAccum > 0)) {
@@ -596,11 +749,9 @@ public final class MainActivity extends Activity {
             int hideThreshold = ThemePalette.dp(MainActivity.this, 42);
             int showThreshold = -ThemePalette.dp(MainActivity.this, 18);
             if (scrollAccum > hideThreshold) {
-                bottomBar.setHidden(true);
-                if (bottomScrim != null) bottomScrim.animate().alpha(0f).setDuration(180).start();
+                setBottomBarHiddenWithLayout(true);
             } else if (scrollAccum < showThreshold) {
-                bottomBar.setHidden(false);
-                if (bottomScrim != null) bottomScrim.animate().alpha(1f).setDuration(180).start();
+                setBottomBarHiddenWithLayout(false);
             }
         }
 
@@ -671,6 +822,22 @@ public final class MainActivity extends Activity {
         @Override
         public void onSwipeUpTabs() {
             onTabsClicked();
+        }
+
+        @Override
+        public void onHideProgress(float hiddenFraction) {
+            if (navBarFill == null) return;
+            if (state.avoidBottomOverlap && !barHiddenForIme) {
+                float extra = Math.max(0f, getBarClearancePx() - sysBottomInset);
+                int h = navBarFill.getLayoutParams().height;
+                if (h > sysBottomInset) {
+                    navBarFill.setTranslationY(extra * hiddenFraction);
+                } else {
+                    navBarFill.setTranslationY(0f);
+                }
+            } else {
+                navBarFill.setTranslationY(0f);
+            }
         }
     }
 
@@ -760,6 +927,11 @@ public final class MainActivity extends Activity {
                     state.showFavoritesOnNewTab = enabled;
                     saveNtpPrefs();
                 }
+                @Override public void onToggleAvoidBottomOverlap(boolean enabled) {
+                    state.avoidBottomOverlap = enabled;
+                    saveNtpPrefs();
+                    applyWebViewBottomLayout(false);
+                }
                 @Override public void onClearData() {
                     engine.clearCacheAndCookies();
                     Toast.makeText(MainActivity.this, "Cache & cookies cleared", Toast.LENGTH_SHORT).show();
@@ -787,14 +959,14 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onDismissed() {
-            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+            crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
         }
     }
 
     private final class SwitcherListener implements TabSwitcherView.Listener {
         @Override public void onSelectTab(int spaceIdx, int tabIdx) {
             switchToTab(spaceIdx, tabIdx);
-            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+            crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
         }
         @Override public void onCloseTab(int spaceIdx, int tabIdx) {
             boolean wasActive = (spaceIdx == state.currentSpace && tabIdx == state.activeSpace().selected);
@@ -823,7 +995,7 @@ public final class MainActivity extends Activity {
             tabSwitcher.refresh();
         }
         @Override public void onDone() {
-            crossfadeSystemChrome(state.activeTab().pageBgColor, true);
+            crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
             syncChrome();
         }
     }
