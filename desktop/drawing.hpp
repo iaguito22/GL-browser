@@ -388,7 +388,7 @@ static void drawFaviconOrBrand(ID2D1DeviceContext *ctx, const wstring &h, float 
 }
 
 static DWORD spaceAccentColor(int i) {
-    static const DWORD colors[] = {0xffffbd72, 0xff76c8d6, 0xffb5a0fe, 0xffec96ac, 0xff96c2ff,
+    static const DWORD colors[] = {0xffb5a0fe, 0xff76c8d6, 0xffffbd72, 0xffec96ac, 0xff96c2ff,
                                    0xff94d2ac, 0xfffab185, 0xffda9ada, 0xffbecee1};
     return colors[std::clamp(i, 0, 8)];
 }
@@ -412,12 +412,12 @@ struct SpacePalette {
 
 static const SpacePalette &paletteForAccent(int acc) {
     static const SpacePalette palettes[9] = {
-        {{118, 108, 118}, {132, 112, 112}, {104, 88, 86}, {78, 34, 8}, {18, 44, 78},
-         {0x9c261d1c, 0x924a3023, 0x9f1c1d23}},
-        {{96, 112, 134}, {112, 118, 136}, {84, 92, 108}, {18, 48, 86}, {46, 26, 76},
-         {0x9c18212c, 0x92273a50, 0x9f151b24}},
         {{120, 104, 130}, {136, 106, 120}, {96, 82, 106}, {68, 22, 46}, {26, 40, 86},
          {0x9c221b28, 0x92452b3b, 0x9f1a1824}},
+        {{96, 112, 134}, {112, 118, 136}, {84, 92, 108}, {18, 48, 86}, {46, 26, 76},
+         {0x9c18212c, 0x92273a50, 0x9f151b24}},
+        {{118, 108, 118}, {132, 112, 112}, {104, 88, 86}, {78, 34, 8}, {18, 44, 78},
+         {0x9c261d1c, 0x924a3023, 0x9f1c1d23}},
         {{130, 102, 112}, {140, 106, 116}, {98, 78, 88}, {82, 28, 42}, {42, 32, 68},
          {0x9c2a1a22, 0x924c2a36, 0x9f1d1720}},
         {{94, 112, 138}, {108, 122, 144}, {78, 94, 116}, {16, 46, 92}, {32, 56, 86},

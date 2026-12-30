@@ -167,11 +167,11 @@ def issue1():
         a.key(188, CTRL, wait=.6)
         U, dialog, items = automation(a.hwnd)
         names = [e.CurrentName for e in items]
-        for want in ('Appearance', 'Privacy', 'Shortcuts', 'Close settings', 'Window transparency', 'Opacity', 'Reset appearance'):
+        for want in ('Appearance', 'Privacy', 'Shortcuts', 'Close settings', 'Window transparency', 'Glass density', 'Reset appearance'):
             assert want in names, (want, names)
         assert all(names) and 'Control' not in names, names
         roles = {e.CurrentName: e.CurrentControlType for e in items}
-        assert roles['Opacity'] == U.UIA_SliderControlTypeId and roles['Window transparency'] == U.UIA_CheckBoxControlTypeId
+        assert roles['Glass density'] == U.UIA_SliderControlTypeId and roles['Window transparency'] == U.UIA_CheckBoxControlTypeId
         toggle = next(e for e in items if e.CurrentName == 'Window transparency')
         pattern = toggle.GetCurrentPattern(U.UIA_TogglePatternId).QueryInterface(U.IUIAutomationTogglePattern)
         assert pattern.CurrentToggleState == 1
@@ -185,11 +185,11 @@ def issue1():
         a.shot('1-settings-focus')
         a.key(32); assert pattern.CurrentToggleState == 0, 'Space did not toggle'
         a.key(32); assert pattern.CurrentToggleState == 1
-        while focused() != ['Opacity']: a.key(TAB, wait=.12)
+        while focused() != ['Glass density']: a.key(TAB, wait=.12)
         before = a.session()['settings']['glass_opacity']
         a.key(RIGHT); a.key(RIGHT)
         assert a.session()['settings']['glass_opacity'] == before + 2
-        a.key(TAB, SHIFT); assert focused() != ['Opacity']
+        a.key(TAB, SHIFT); assert focused() != ['Glass density']
         for _ in range(40):
             if focused() == ['Appearance']: break
             a.key(TAB, SHIFT, wait=.08)

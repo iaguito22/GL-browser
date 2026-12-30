@@ -249,7 +249,7 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
 
     // Appearance Studio settings: transparency, bg_mode, 1-4 corner hex colors, blend, grain, padding, blur, styles, reset.
     assert s.settings.transparency
-    assert s.settings.bg_mode == 1
+    assert s.settings.bg_mode == 0
     assert s.settings.bg_colors.is_empty()
     apply(mut s, 37, 0, "transparency=false")
     assert !s.settings.transparency
@@ -276,7 +276,7 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { bg_colors: ["notacolor"] } })
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { card_padding: 20 } })
     apply(mut s, 37, 0, "reset_appearance=1")
-    assert s.settings.transparency && s.settings.bg_mode == 1 && s.settings.bg_colors.is_empty()
+    assert s.settings.transparency && s.settings.bg_mode == 0 && s.settings.bg_colors.is_empty()
     assert s.settings.card_padding == 6 && s.settings.overlay_blur == 18 && s.settings.tab_density == 1
     assert valid(s)
 

@@ -59,7 +59,7 @@ pub struct DomainZoom {
 pub struct Settings {
     glass_opacity: u64 = 68
     transparency: bool = true
-    bg_mode: u64 = 1
+    bg_mode: u64 = 0
     bg_colors: Vec<str> = []
     bg_blend: u64 = 65
     bg_grain: u64 = 12
@@ -424,7 +424,7 @@ pub fn parse_bg_colors_csv(raw: str) -> Vec<str> {
 pub fn reset_appearance(mut st: Settings) {
     st.glass_opacity = 68
     st.transparency = true
-    st.bg_mode = 1
+    st.bg_mode = 0
     st.bg_colors = []
     st.bg_blend = 65
     st.bg_grain = 12

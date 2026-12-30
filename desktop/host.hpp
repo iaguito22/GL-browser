@@ -224,7 +224,7 @@ struct DomainZoom {
 struct SettingsState {
     int glassOpacity = 68;
     bool transparency = true;
-    int bgMode = 1; // 0 = Full Transparent, 1 = Colors (1..4 corners)
+    int bgMode = 0; // 0 = Full Transparent, 1 = Colors (1..4 corners)
     vector<DWORD> bgColors; // 0x00RRGGBB, max 4
     int bgBlend = 65; // 0..100 softness
     int bgGrain = 12; // 0..100 subtle frosted film grain

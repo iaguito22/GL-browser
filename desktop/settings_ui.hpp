@@ -69,7 +69,7 @@ static const MoodPreset kMoodPresets[8] = {
     {L"Ember", 1, true, 62, 16, 12, 72, 3, {0x1c1112, 0x7f1d1d, 0x9a3412, 0}},
     {L"Sakura", 1, true, 75, 10, 12, 66, 3, {0x2d1b2e, 0x831843, 0x3b2f63, 0}},
     {L"Forest", 1, true, 70, 14, 10, 70, 3, {0x0f1f18, 0x1e3a2f, 0x0f2930, 0}},
-    {L"Obsidian", 1, true, 50, 8, 8, 84, 1, {0x0d0d11, 0, 0, 0}},
+    {L"Midnight", 1, true, 65, 6, 0, 84, 2, {0x040036, 0x1e0021, 0, 0}},
     {L"Clear", 0, true, 65, 6, 8, 44, 0, {0, 0, 0, 0}},
 };
 
@@ -417,9 +417,9 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
         drawModalSurface(ctx, m, 18.f, 0xd8141318, 0xe0100f14);
     }
 
-    const bool slim = m.Width < 600.f; // icons only
+    const bool slim = m.Width < 700.f; // icons only
     // A wide window gets a centred page, not controls stretched from edge to edge.
-    constexpr float PAGE_W = 860.f;
+    constexpr float PAGE_W = 1020.f;
     const RectF full = m;
     if (m.Width > PAGE_W + 222.f) {
         m.X += std::floor((m.Width - PAGE_W - 222.f) * 0.5f);
@@ -478,12 +478,13 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
     const RectF paneHits{px0 - 16.f, paneTop, pw + 32.f, paneH};
     const float fullW = pw;
     // Appearance keeps the simulator and the colours in a column of their own when there is room.
-    const bool wide = settingsCat == 0 && pw >= 600.f;
-    const float colW = wide ? std::clamp(std::floor(pw * 0.44f), 270.f, 340.f) : pw;
+    const bool wide = settingsCat == 0 && pw >= 440.f;
+    const float colW = wide ? std::clamp(std::floor(pw * 0.43f), 200.f, 420.f) : pw;
     const float colX = wide ? px0 + pw - colW : px0;
     if (wide)
-        pw -= colW + 36.f;
-    const float simH = std::clamp(colW * 0.66f, 130.f, 230.f);
+        pw -= colW + (pw < 560.f ? 20.f : 36.f);
+    // Stacked over the controls it stays low, so the first controls are on screen with it.
+    const float simH = wide ? std::clamp(colW * 0.66f, 130.f, 280.f) : std::clamp(colW * 0.4f, 110.f, 160.f);
     auto drawSimulator = [&](float top, RectF clip) {
         RectF canvas{colX, top, colW, simH};
         const float k = simH / 150.f, simW = canvas.Width;
@@ -666,7 +667,8 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
                                  {L"\uE8B1", T(L"Shuffle colors"), ACT_SET_CORNER_RANDOM, true},
                                  {L"\uE80F", T(L"Follow the Space"), ACT_SET_CORNER_USE_SPACE, cnt > 0}};
             const wchar_t *hint = nullptr;
-            float bx = colX + (colW - (5.f * 36.f + 4.f * 12.f)) * 0.5f;
+            const float gap = std::clamp((colW - 5.f * 36.f) / 4.f, 2.f, 12.f);
+            float bx = colX + (colW - (5.f * 36.f + 4.f * gap)) * 0.5f;
             for (const Act &act : acts) {
                 RectF r{bx, y, 36.f, 36.f};
                 if (act.en)
@@ -676,7 +678,7 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
                     hint = act.name;
                 dot(ctx, r.X + 18.f, r.Y + 18.f, 18.f, hot ? 0x2cffffff : 0x14ffffff);
                 glyph(ctx, act.icon, r.X + 18.f, r.Y + 18.f, 13.f, !act.en ? 0x40ffffffu : hot ? kText : kSub);
-                bx += 48.f;
+                bx += 36.f + gap;
             }
             y += 40.f;
             label(ctx, hint ? hint : cnt ? T(L"Click a corner on the preview to colour it") : T(L"Following the Space colour"),
@@ -727,10 +729,12 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
                 y += 30.f;
             }
         else {
-            const float cw = colW / 4.f, d = 46.f;
+            const bool oneRow = !wide && colW >= 320.f;
+            const int perRow = oneRow ? 8 : 4;
+            const float cw = colW / float(perRow), d = std::min(46.f, cw - 10.f), cellH = oneRow ? d + 8.f : d + 26.f;
             for (int i = 0; i < 8; i++) {
                 const auto &pr = kMoodPresets[i];
-                RectF cell{colX + float(i % 4) * cw, y + float(i / 4) * 72.f, cw, 68.f};
+                RectF cell{colX + float(i % perRow) * cw, y + float(i / perRow) * cellH, cw, cellH - 2.f};
                 RectF sw{cell.X + (cw - d) * 0.5f, cell.Y + 2.f, d, d};
                 addPaneHit(cell, ACT_SET_PRESET, i, T(pr.name));
                 vector<DWORD> cols(pr.colors, pr.colors + pr.count);
@@ -744,9 +748,10 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
                     ring(ctx, sw.X + d * 0.5f, sw.Y + d * 0.5f, d * 0.5f + 3.5f, matches ? kText : 0x50ffffff, 1.8f);
                 else
                     ring(ctx, sw.X + d * 0.5f, sw.Y + d * 0.5f, d * 0.5f, 0x22ffffff, 1.f);
-                label(ctx, T(pr.name), {cell.X, cell.Y + d + 6.f, cw, 15.f}, 10.4f, matches ? kText : kSub, matches, true);
+                if (!oneRow)
+                    label(ctx, T(pr.name), {cell.X, cell.Y + d + 6.f, cw, 15.f}, 10.4f, matches ? kText : kSub, matches, true);
             }
-            y += 146.f;
+            y += cellH * float(8 / perRow) + 4.f;
         }
         return y - top;
     };
@@ -799,9 +804,6 @@ static void drawSettingsModal(ID2D1DeviceContext *ctx) {
         drawSliderRow(2, T(L"Card radius"), std::to_wstring(settingsState.cornerRadius) + L" px");
         drawSliderRow(7, T(L"Edge sheen"),
                       settingsState.rimOpacity == 0 ? T(L"Off") : (std::to_wstring(settingsState.rimOpacity) + L"%"));
-        drawSliderRow(9, T(L"Overlay blur"),
-                      settingsState.overlayBlur == 0 ? T(L"Off")
-                                                     : (std::to_wstring(settingsState.overlayBlur) + L" px"));
 
         endGroup();
 

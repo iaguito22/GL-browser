@@ -942,8 +942,6 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
                   : settingsState.adblockLevel == 1                                          ? 0xffffbd72
                                                                                              : accCol;
     glyph(ctx, L"\uEA18", ox + curSideW - 28.f, 68.f, 13.5f, shCol);
-    if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0)
-        dot(ctx, ox + curSideW - 19.f, 59.f, 3.0f, accCol);
 
     // Favorites layout: 0 = grid (3x2), 1 = strip (6x1), 2 = hidden.
     float top = 99.f;
@@ -1325,7 +1323,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     line(ctx, x, cy - 9.f, x, cy + 9.f, 0x1cffffff);
     x += 8.f;
 
-    // Inactive tabs rest as 32 px icons and widen as the pointer gets close, like the macOS Dock.
+    // Tabs rest as 32 px icons. With the pointer on the strip they open so their titles can be read.
     float stripRight = rightStart - 38.f;
     float availW = std::max(60.f, stripRight - x);
     int n = int(tabs.size());
@@ -1333,12 +1331,32 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     if (n > 0) {
         constexpr float kGap = 4.f;
         constexpr float kIconW = 32.f;
-        constexpr float kExpandMax = 168.f;
-        constexpr float kProxRadius = 104.f;
+        constexpr float kExpandMax = 180.f;
         float totalGap = float(std::max(0, n - 1)) * kGap;
         bool barHover = !mode && !contextOpen && mx >= 0 && my >= 0 && (my / dpi) <= barH + 8.f &&
                         (mx / dpi) >= x - 16.f && (mx / dpi) <= stripRight + 24.f;
         float mxDip = mx / dpi;
+        // They stay open a moment after the pointer leaves, so a small slip does not close them.
+        static double openUntil = 0.0;
+        static int focus = -1;
+        static float focusX = -1.f;
+        if (barHover) {
+            openUntil = nowSec() + 1.2;
+            // Only a pointer that moves picks another tab: tabs sliding under a still one must not.
+            if (std::abs(mxDip - focusX) > 6.f)
+                for (const auto &sl : lastHTabSlots)
+                    if (mxDip >= sl.x && mxDip < sl.x + sl.w) {
+                        focus = sl.tabIdx;
+                        focusX = mxDip;
+                    }
+        }
+        const bool open = nowSec() < openUntil;
+        if (open && !barHover)
+            SetTimer(win, TIMER_REPAINT, UINT((openUntil - nowSec()) * 1000.0) + 20u, nullptr);
+        if (!open) {
+            focus = -1;
+            focusX = -1.f;
+        }
 
         // Resize per-tab width springs cleanly when tab count changes.
         if (int(hTabWidthSprings.size()) != n) {
@@ -1353,22 +1371,23 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             }
         }
 
-        // First pass: compute Dock-wave proximity target widths.
+        const float activeW = (n == 1) ? std::min(availW, 320.f) : std::clamp(availW * 0.3f, 168.f, 260.f);
+        const float share = n > 1 ? std::min(kExpandMax, (availW - totalGap - activeW) / float(n - 1)) : 0.f;
+        // Too many tabs to open them all: the one under the pointer and its two neighbours open fully.
+        const bool crowded = share < 110.f && focus >= 0 && focus < n;
+        int wide = 0;
+        for (int i = 0; crowded && i < n; i++)
+            wide += i != selected && std::abs(i - focus) <= 1;
+        const float rest = (availW - totalGap - activeW - float(wide) * 170.f) / float(std::max(1, n - 1 - wide));
         vector<float> tgtW(size_t(n), kIconW);
         float sumTgt = 0.f;
         for (int i = 0; i < n; i++) {
-            if (i == selected) {
-                tgtW[size_t(i)] = (n == 1) ? std::min(availW, 320.f)
-                                           : std::clamp(availW * 0.34f, 168.f, 290.f);
-            } else if (barHover && i < int(hTabPrevCenters.size())) {
-                float dist = std::abs(mxDip - hTabPrevCenters[size_t(i)]);
-                if (dist < kProxRadius) {
-                    float prox = 0.5f * (1.f + cosf(3.1415926f * dist / kProxRadius));
-                    // Sharpen the curve so the tab under the pointer wins.
-                    prox = prox * prox * (3.f - 2.f * prox);
-                    tgtW[size_t(i)] = kIconW + prox * (kExpandMax - kIconW);
-                }
-            }
+            if (i == selected)
+                tgtW[size_t(i)] = activeW;
+            else if (open)
+                tgtW[size_t(i)] = !crowded                     ? std::max(kIconW, share)
+                                  : std::abs(i - focus) <= 1 ? 170.f
+                                                             : std::clamp(rest, 24.f, kIconW);
             sumTgt += tgtW[size_t(i)];
         }
         float maxSum = std::max(float(n) * 24.f, availW - totalGap);
@@ -1491,8 +1510,6 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
                       : settingsState.adblockLevel == 1                                          ? 0xffffbd72
                                                                                                  : accCol;
         glyph(ctx, L"\uEA18", sx, cy, 13.5f, shCol);
-        if (blockedCount > 0 && blocking && settingsState.adblockLevel > 0)
-            dot(ctx, sx + 8.f, cy - 8.f, 2.8f, accCol);
     }
     drawDownloadsGlyph(ctx, rightStart + 46.f, cy, accCol);
     button(ctx, rightStart + 76.f, cy, L"\uE713", ACT_OPEN_SETTINGS);
