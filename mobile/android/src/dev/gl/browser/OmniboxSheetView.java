@@ -1,6 +1,10 @@
 package dev.gl.browser;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -39,7 +43,7 @@ public final class OmniboxSheetView extends FrameLayout {
     private final GradientDrawable barBg = new GradientDrawable();
     private final GradientDrawable eyesBg = new GradientDrawable();
     private final Icons.IconView searchIcon;
-    private final TextView eyes;
+    private final EyesView eyes;
     private int fg = ThemePalette.SHEET_TEXT;
     private int muted = ThemePalette.SHEET_TEXT_MUTED;
     private int tint = 0x12FFFFFF;
@@ -123,10 +127,7 @@ public final class OmniboxSheetView extends FrameLayout {
         clearBtn.setOnClickListener(v -> input.setText(""));
         searchBar.addView(clearBtn, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36)));
 
-        eyes = new TextView(ctx);
-        eyes.setText("\uD83D\uDC40");
-        eyes.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
-        eyes.setGravity(Gravity.CENTER);
+        eyes = new EyesView(ctx);
         eyes.setContentDescription("Private search");
         eyesBg.setShape(GradientDrawable.OVAL);
         eyes.setBackground(eyesBg);
@@ -200,7 +201,7 @@ public final class OmniboxSheetView extends FrameLayout {
     private void setIncognito(boolean on) {
         incognito = on;
         eyesBg.setColor(on ? (muted & 0x00FFFFFF) | 0x55000000 : 0);
-        eyes.setAlpha(on ? 1f : 0.45f);
+        eyes.close(on, open && isShown());
         eyes.setSelected(on);
         input.setHint(on ? "Private search" : openInNewTab ? "New tab \u2014 search or URL" : "Search or enter URL");
     }
@@ -325,6 +326,66 @@ public final class OmniboxSheetView extends FrameLayout {
                         if (listener != null) listener.onQuickAction(a[0]);
                     }, idx > 0);
                     idx++;
+                }
+            }
+        }
+    }
+
+    /** Two eyes that shut while the search is private. */
+    private static final class EyesView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+        private ValueAnimator blink;
+        private float shut;
+
+        EyesView(Context ctx) {
+            super(ctx);
+        }
+
+        void close(boolean closed, boolean animate) {
+            if (blink != null) blink.cancel();
+            float target = closed ? 1f : 0f;
+            if (!animate) {
+                shut = target;
+                invalidate();
+                return;
+            }
+            blink = ValueAnimator.ofFloat(shut, target);
+            blink.setDuration(180);
+            blink.addUpdateListener(a -> {
+                shut = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            blink.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float dp = getResources().getDisplayMetrics().density;
+            float cy = getHeight() / 2f;
+            float rx = 5.2f * dp, ry = 7.2f * dp * (1f - shut);
+            for (int side = -1; side <= 1; side += 2) {
+                float cx = getWidth() / 2f + side * 6f * dp;
+                if (ry > 1.4f * dp) {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(0xFFF4F4F6);
+                    oval.set(cx - rx, cy - ry, cx + rx, cy + ry);
+                    canvas.drawOval(oval, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp);
+                    paint.setColor(0xFF6E6E76);
+                    canvas.drawOval(oval, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(0xFF1C1C1E);
+                    canvas.drawCircle(cx - 1.2f * dp, cy, Math.min(2.6f * dp, ry), paint);
+                } else {
+                    // A shut eyelid, curving down.
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(2f * dp);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setColor(0xFF8E8E98);
+                    oval.set(cx - rx, cy - 4f * dp, cx + rx, cy + 3f * dp);
+                    canvas.drawArc(oval, 20f, 140f, false, paint);
                 }
             }
         }
