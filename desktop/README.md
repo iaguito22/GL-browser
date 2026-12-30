@@ -24,7 +24,7 @@ page is alive. A C++ host draws the interface on the GPU and hosts WebView2.
 | `lan_sync.hpp` | optional sync server, protected by a random token per run |
 
 The session lives in `%LOCALAPPDATA%\GL\session.json`. `session.json.bak` is the copy from the last good start and is
-used if the main file is damaged. Set `GL_HOME` to use another folder.
+used if the main file is damaged. `window.dat` keeps the window's size and position. Set `GL_HOME` to use another folder.
 
 ## Build and test
 

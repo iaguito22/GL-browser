@@ -30,7 +30,7 @@ static DWORD premultiplyARGB(DWORD rgb, float alpha) {
     DWORD b = DWORD(std::clamp(int(std::round(float(rgb & 0xff) * alpha)), 0, 255));
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
-// Scales base translucent colors smoothly with user's Glass Opacity setting (68 = exact reference look!).
+// Scales translucent colours with the Opacity setting. 68 leaves them unchanged.
 static DWORD glassScaled(DWORD c, float extra = 1.f) {
     float k = (float(std::clamp(settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
     return scaleAlpha(c, k);
@@ -95,24 +95,33 @@ static void topSheen(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD c = 0
                   D2D1::Point2F(r.GetRight() - inset, r.Y + 0.75f), gpu.solid.Get(), 1.f,
                   gpu.roundStroke.Get());
 }
-static void drawCachedModalShadow(ID2D1DeviceContext *ctx, RectF m, int keyW, int keyH, float alpha) {
-    if (gpu.shadowBmp && gpu.shadowKeyW == keyW && gpu.shadowKeyH == keyH) {
-        constexpr float pad = 28.f;
-        D2D1_RECT_F dst = D2D1::RectF(m.X - pad, m.Y - pad, m.GetRight() + pad, m.GetBottom() + pad);
-        ctx->DrawBitmap(gpu.shadowBmp.Get(), dst, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    }
+// The bitmap may be taller than the modal: its top and bottom halves meet in the middle.
+static void drawCachedModalShadow(ID2D1DeviceContext *ctx, RectF m) {
+    if (!gpu.shadowBmp)
+        return;
+    constexpr float pad = 28.f;
+    const auto size = gpu.shadowBmp->GetSize();
+    const float left = m.X - pad, right = m.GetRight() + pad, half = m.Height * 0.5f + pad, mid = m.Y + m.Height * 0.5f;
+    ctx->DrawBitmap(gpu.shadowBmp.Get(), D2D1::RectF(left, m.Y - pad, right, mid), 1.f,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0.f, 0.f, size.width, half * 0.25f));
+    ctx->DrawBitmap(gpu.shadowBmp.Get(), D2D1::RectF(left, mid, right, m.GetBottom() + pad), 1.f,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    D2D1::RectF(0.f, size.height - half * 0.25f, size.width, size.height));
 }
 // Fades, slides and gently grows everything drawn during its lifetime. Costs nothing once `p` reaches 1.
 struct Fade {
     ID2D1DeviceContext *ctx;
     bool on;
+    D2D1_MATRIX_3X2_F outer{};
     Fade(ID2D1DeviceContext *c, const RectF &r, float p, float dy) : ctx(c), on(p < 0.995f) {
         if (!on)
             return;
         p = std::clamp(p, 0.f, 1.f);
         float rest = (1.f - p) * (1.f - p), k = 1.f - 0.035f * rest;
+        ctx->GetTransform(&outer);
         ctx->SetTransform(D2D1::Matrix3x2F::Scale(k, k, {r.X + r.Width * 0.5f, r.Y + r.Height * 0.5f}) *
-                          D2D1::Matrix3x2F::Translation(0.f, dy * rest));
+                          D2D1::Matrix3x2F::Translation(0.f, dy * rest) *
+                          *D2D1::Matrix3x2F::ReinterpretBaseType(&outer));
         ctx->PushLayer(D2D1::LayerParameters1(D2D1::RectF(r.X - 32.f, r.Y - 32.f, r.GetRight() + 32.f, r.GetBottom() + 40.f),
                                               nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::Matrix3x2F::Identity(), p),
                        nullptr);
@@ -121,13 +130,13 @@ struct Fade {
         if (!on)
             return;
         ctx->PopLayer();
-        ctx->SetTransform(D2D1::Matrix3x2F::Identity());
+        ctx->SetTransform(outer);
     }
     Fade(const Fade &) = delete;
 };
 // Modal background: blurred window with a dark tint, or a solid panel when blur is off.
 static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad, DWORD top, DWORD bottom) {
-    drawCachedModalShadow(ctx, m, int(std::round(m.Width)), int(std::round(m.Height)), 1.f);
+    drawCachedModalShadow(ctx, m);
     if (!gpu.fillBlurredRounded(ctx, 0, m.toD2D(), rad, 1.f, true))
         box(ctx, m, rad, 0xf8121118);
     boxGradV(ctx, m, rad, top, bottom);
@@ -319,7 +328,7 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
         box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
         label(ctx, L"W", {-11.f, -11.f, 22.f, 23.f}, 15.f, 0xff1e1d24, false, true, 2);
     } else {
-        // Ultra-clean borderless thin line-art globe fallback (zero square box, zero border!).
+        // Globe for sites without an icon.
         bool isLocalOrIp = h.empty() || h == L"localhost" || std::iswdigit(h[0]);
         DWORD strokeCol = isLocalOrIp ? 0xc8cfcdd8 : 0xd8dfdde8;
         ring(ctx, 0.f, 0.f, 7.6f, strokeCol, 1.15f);
@@ -443,7 +452,7 @@ static SpacePalette blendedPalette() {
     return out;
 }
 
-// 24x18 bilinear atmospheric gradient mesh (~1.7 KB) — zero CPU stretch, drawn via ID2D1BitmapBrush!
+// 24x18 gradient mesh (about 1.7 KB) that the GPU stretches.
 static void sky(bool modalActive) {
     constexpr int W = 24, H = 18;
     if (wallData.w != W || wallData.h != H) {
@@ -547,7 +556,7 @@ static void drawCornerGradientPreview(ID2D1DeviceContext *ctx, RectF r, float ra
     if (showChecker)
         drawCheckerboard(ctx, r, rad, 6.f, 1.f);
     if (colors.empty()) {
-        // Pure neutral clear glass tint for Full Transparent preview.
+        // Neutral tint for the transparent preview.
         box(ctx, r, rad, premultiplyARGB(0x16141d, std::min(alpha, 0.32f)));
     } else {
         constexpr int MW = 16, MH = 12;
@@ -593,7 +602,7 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
     bool fullTrans = (settingsState.bgMode == 0);
     bool useCustomColors = !fullTrans && !settingsState.bgColors.empty();
 
-    // Base glass opacity scaled smoothly (with Full Transparent noticeably cleaner/clearer!).
+    // Opacity setting; fully transparent mode is clearer.
     float baseAlpha = 1.f;
     if (useTrans) {
         if (fullTrans) {
@@ -603,7 +612,7 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
             baseAlpha = std::clamp(float(settingsState.glassOpacity) / 100.f * 0.86f, 0.18f, 0.90f);
         }
     }
-    // Contrast scrim gently deepens readability on ultra-bright corners or clear glass.
+    // Contrast scrim for bright corners or clear glass.
     float contrastMix = float(std::clamp(settingsState.glassContrast, 0, 100) - 50) / 50.f; // -1..+1
     float scrimAlpha = useTrans ? std::clamp(0.06f + contrastMix * 0.16f, 0.f, 0.32f)
                                 : std::clamp(0.02f + contrastMix * 0.10f, 0.f, 0.18f);
@@ -614,7 +623,7 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
         box(ctx, {0.f, 0.f, w, h}, 0.f, 0xff100f16);
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     } else if (fullTrans) {
-        // Pure ultra-clean transparent DWM Acrylic glass with zero color wash!
+        // Transparent: only the system Acrylic.
         DWORD c = premultiplyARGB(0x111017, baseAlpha);
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
         box(ctx, {0.f, 0.f, w, h}, 0.f, c);
@@ -713,13 +722,11 @@ static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
         }
         previewDirty = false;
     } else if (settingsState.bgMode == 0 && useTrans) {
-        // Pure transparent empty card keeps DWM Acrylic ultra-clear!
         if (gpu.solid) {
             gpu.solid->SetColor(colorFromARGB(premultiplyARGB(0x100e16, 0.14f)));
             ctx->FillRoundedRectangle(rr, gpu.solid.Get());
         }
     } else if (settingsState.bgMode == 1 && !settingsState.bgColors.empty()) {
-        // Custom 1-4 corner gradient bleeds softly across the empty card too!
         float cardOp = useTrans ? std::clamp(0.24f * (float(settingsState.glassOpacity) / 68.f), 0.10f, 0.56f) : 0.92f;
         drawCornerGradientPreview(ctx, r, rad, settingsState.bgColors, settingsState.bgBlend, cardOp, false,
                                   settingsState.bgGrain);

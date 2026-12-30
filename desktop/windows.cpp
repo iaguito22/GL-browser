@@ -5,7 +5,7 @@
 static HANDLE lockFile = INVALID_HANDLE_VALUE;
 static int lastTabRowAdded = -1;
 
-// Dynamic comdlg32 dialogs (zero extra static link libs, loaded only when user clicks Export/Import).
+// comdlg32 is loaded only for Export and Import.
 struct OpenFileNameMinW {
     DWORD lStructSize;
     HWND hwndOwner;
@@ -349,6 +349,7 @@ static void fonts() {
 }
 
 static void kickAnim() {
+    animAgain = true; // also keeps a tick alive when drawing its last frame started something new
     if (animActive || minimized || !win)
         return;
     lastQpcSec = nowSec();
@@ -365,7 +366,11 @@ static void tickAnim() {
     lastQpcSec = now;
     bool more = false;
     bool anyDirty = animDirty;
-    animDirty = false;
+    animDirty = animAgain = false;
+    if (glidesMoving()) {
+        stepGlides(dt);
+        anyDirty = true;
+    }
     auto spring = [&](Spring &sp) {
         bool moving = sp.step(dt);
         anyDirty |= moving;
@@ -418,7 +423,7 @@ static void tickAnim() {
         spring(ws);
     }
 
-    // Inertial wheel scrolling + smooth scrollbar alpha fade-out (~800ms idle) & hover width expansion!
+    // Wheel scrolling, and scrollbars that fade out after 0.8 s.
     float scrollEase = 1.f - expf(-16.f * dt);
     if (std::abs(scrollTarget - offset) > 0.2f) {
         offset += (scrollTarget - offset) * scrollEase;
@@ -566,7 +571,7 @@ static void tickAnim() {
     if (anyDirty)
         renderChrome();
 
-    if (!more) {
+    if (!more && !animAgain) {
         KillTimer(win, TIMER_ANIM);
         animActive = false;
     }
@@ -1407,12 +1412,23 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             MONITORINFO info = {};
             info.cbSize = sizeof(info);
             GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &info);
-            reinterpret_cast<NCCALCSIZE_PARAMS *>(l)->rgrc[0] = info.rcWork;
+            RECT &area = reinterpret_cast<NCCALCSIZE_PARAMS *>(l)->rgrc[0];
+            area = info.rcWork;
+            // An auto-hidden taskbar needs one free pixel on its edge to notice the pointer.
+            for (UINT edge : {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM}) {
+                APPBARDATA bar = {sizeof(bar), nullptr, 0, edge, info.rcMonitor, 0};
+                if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar))
+                    continue;
+                area.left += edge == ABE_LEFT;
+                area.top += edge == ABE_TOP;
+                area.right -= edge == ABE_RIGHT;
+                area.bottom -= edge == ABE_BOTTOM;
+            }
         }
         return 0;
     case WM_GETMINMAXINFO: {
         auto p = reinterpret_cast<MINMAXINFO *>(l);
-        p->ptMinTrackSize = {px(680), px(460)};
+        p->ptMinTrackSize = {px(500), px(380)}; // small enough for thirds and quarters of a 1080p screen at 125%
         return 0;
     }
     case WM_NCHITTEST: {
@@ -1428,7 +1444,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (left || right)
                 return left ? HTLEFT : HTRIGHT;
         }
-        if (!mode && !draggingSplit && atPoint(p.x, p.y) < 0 && !overField(p.x, p.y) &&
+        const int at = mode || GetCapture() == h ? -1 : atPoint(p.x, p.y);
+        if (at >= 0 && hits[at].action == 52)
+            return HTMAXBUTTON; // Windows shows its Snap Layouts here
+        if (!mode && !draggingSplit && at < 0 && !overField(p.x, p.y) &&
             !cardRect().Contains(float(p.x) / dpi, float(p.y) / dpi))
             return HTCAPTION;
         return HTCLIENT;
@@ -1601,7 +1620,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
             return 0;
         }
-        // Sidebar / horizontal top-bar auto-reveal edge detection!
+        // Reveal a hidden sidebar or top bar at the window edge.
         if (!mode && !sidebar && settingsState.sidebarAutoReveal) {
             bool onEdge = isHorizontal()     ? (my <= px(8.f))
                           : isRightSidebar() ? (mx >= px(width - 8.f))
@@ -1649,7 +1668,36 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     }
+    case WM_NCLBUTTONDOWN:
+        if (w == HTMAXBUTTON)
+            return 0;
+        break;
+    case WM_NCLBUTTONUP:
+        if (w == HTMAXBUTTON) {
+            click(52, 0);
+            return 0;
+        }
+        break;
+    case WM_NCMOUSELEAVE:
+        mx = my = hover = -1;
+        kickAnim();
+        redraw();
+        break;
     case WM_NCMOUSEMOVE:
+        if (w == HTMAXBUTTON) {
+            POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ScreenToClient(h, &p);
+            mx = p.x;
+            my = p.y;
+            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, h, 0};
+            TrackMouseEvent(&track);
+            if (int i = atPoint(mx, my); i != hover) {
+                hover = i;
+                kickAnim();
+                redraw();
+            }
+            return 0;
+        }
         if (hover >= 0) {
             hover = mx = my = -1;
             if (effectiveAnim())
@@ -1803,6 +1851,28 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// The window reopens where it was closed. Windows moves it back on screen if that monitor is gone.
+static bool startMaximized = false;
+static wstring placementPath() { return folder + L"\\window.dat"; }
+static void savePlacement() {
+    WINDOWPLACEMENT at{};
+    at.length = sizeof(at);
+    if (GetWindowPlacement(win, &at))
+        lan::writeFileBytes(placementPath(), reinterpret_cast<const char *>(&at), sizeof(at));
+}
+static void restorePlacement() {
+    auto bytes = lan::readFileBytes(placementPath());
+    WINDOWPLACEMENT at;
+    if (bytes.size() != sizeof(at))
+        return;
+    memcpy(&at, bytes.data(), sizeof(at));
+    if (at.length != sizeof(at))
+        return;
+    startMaximized = at.showCmd == SW_SHOWMAXIMIZED || (at.flags & WPF_RESTORETOMAXIMIZED);
+    at.showCmd = SW_HIDE;
+    SetWindowPlacement(win, &at);
+}
+
 extern "C" bool gl_start(Bytes path, size_t n) {
     QueryPerformanceFrequency(&qpcFreq);
     updateAnimPref();
@@ -1858,6 +1928,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
                                 win, nullptr, instance, nullptr);
     edit = makeField();
     fonts();
+    restorePlacement();
     layout();
     return true;
 }
@@ -1984,7 +2055,7 @@ extern "C" void gl_present() {
         side = targetSide;
         topBarSpring.snap(targetTop);
         layout();
-        ShowWindow(win, SW_SHOWNORMAL);
+        ShowWindow(win, startMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     } else if (lastTabLayoutMode != settingsState.tabLayout ||
                std::abs(sideSpring.target - targetSide) > 0.5f ||
                std::abs(topBarSpring.target - targetTop) > 0.5f ||
@@ -2147,6 +2218,7 @@ extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsig
 }
 
 extern "C" void gl_finish() {
+    savePlacement();
     KillTimer(win, TIMER_ANIM);
     KillTimer(win, TIMER_AUTOREVEAL_HIDE);
     KillTimer(win, TIMER_FIND_DEBOUNCE);

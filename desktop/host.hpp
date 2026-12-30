@@ -228,8 +228,8 @@ struct SettingsState {
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
     int glassContrast = 50; // 0..100 text/card scrim boost
-    int rimOpacity = 0; // 0..100 hairline rim sheen (0 = seamless Zen, zero bright stroke!)
-    int cardPadding = 6; // 0..16 px glass frame wrapping around the webpage (6 = Zen default!)
+    int rimOpacity = 0; // 0..100, edge line
+    int cardPadding = 6; // 0..16 px of glass around the page
     int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
     int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow
     int tabDensity = 1; // 0 = Airy, 1 = Regular, 2 = Compact
@@ -403,7 +403,7 @@ static bool isViewSuspended = false;
 // High-refresh QPC animation state (0% idle CPU when settled).
 static LARGE_INTEGER qpcFreq{};
 static double lastQpcSec = 0.0;
-static bool animEnabled = true, animActive = false, modalClosing = false;
+static bool animEnabled = true, animActive = false, animAgain = false, modalClosing = false;
 static Spring sideSpring{SIDE_W, 0.f, SIDE_W, 420.f, 40.f, 0.35f};
 static Spring topBarSpring{0.f, 0.f, 0.f, 460.f, 40.f, 0.25f};
 static Spring modalSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.004f};
@@ -437,6 +437,46 @@ static double nowSec() {
 static int px(float n) { return int(std::round(n * dpi)); }
 static bool current() { return selected >= 0 && selected < int(tabs.size()); }
 static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion; }
+
+// Values that ease towards a target, keyed by what they animate. One that is not asked for during a frame is
+// forgotten, so whatever appears later starts again at `from`.
+enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, ModalHeight, RowY, RowIn, RowHover };
+struct Glide {
+    U key;
+    float pos, target;
+    bool used;
+};
+static vector<Glide> glides;
+static float glide(Ease kind, U id, float target, float from) {
+    if (!effectiveAnim())
+        return target;
+    const U key = U(kind) << 56 ^ id;
+    for (auto &g : glides)
+        if (g.key == key) {
+            g.target = target;
+            g.used = true;
+            return g.pos;
+        }
+    glides.push_back({key, from, target, true});
+    return from;
+}
+static float glide(Ease kind, U id, float target) { return glide(kind, id, target, target); }
+static bool glidesMoving() {
+    return std::any_of(glides.begin(), glides.end(), [](const Glide &g) { return g.pos != g.target; });
+}
+static void stepGlides(float dt) {
+    const float k = 1.f - expf(-17.f * dt);
+    for (auto &g : glides) {
+        g.pos += (g.target - g.pos) * k;
+        if (std::abs(g.target - g.pos) < 0.004f)
+            g.pos = g.target;
+    }
+}
+static void endGlideFrame() {
+    glides.erase(std::remove_if(glides.begin(), glides.end(), [](const Glide &g) { return !g.used; }), glides.end());
+    for (auto &g : glides)
+        g.used = false;
+}
 static bool isHorizontal() { return settingsState.tabLayout == 2; }
 static bool isRightSidebar() { return settingsState.tabLayout == 1; }
 static bool isSidebarLayout() { return settingsState.tabLayout != 2; }

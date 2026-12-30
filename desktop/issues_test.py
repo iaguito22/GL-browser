@@ -178,7 +178,11 @@ def issue1():
         focused = lambda: [e.CurrentName for e in items if e.CurrentHasKeyboardFocus]
         a.key(TAB); assert focused() == ['Appearance'], focused()
         a.key(TAB); assert focused() == ['Close settings'], focused()
-        a.key(TAB); assert focused() == ['Window transparency'], focused()
+        a.key(TAB); assert focused() == ['Aurora'], focused()
+        for _ in range(10):
+            if focused() == ['Window transparency']: break
+            a.key(TAB, wait=.12)
+        assert focused() == ['Window transparency'], focused()
         a.shot('1-settings-focus')
         a.key(32); assert pattern.CurrentToggleState == 0, 'Space did not toggle'
         a.key(32); assert pattern.CurrentToggleState == 1
@@ -191,7 +195,7 @@ def issue1():
             if focused() == ['Appearance']: break
             a.key(TAB, SHIFT, wait=.08)
         a.key(DOWN); a.key(DOWN); a.shot('1-settings-performance')
-        assert 'Auto-hibernate timeout' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
+        assert 'Put a page in the background to sleep after' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
         a.key(ESC, wait=.5); assert a.focus().startswith('Chrome'), a.focus()
 
 
@@ -219,7 +223,13 @@ def issue3():
     """Shortcuts fit at the minimum window size (one column, checked visually too)."""
     with App(EXE, tabs=()) as a:
         a.key(ESC); a.size(680, 460)
-        a.key(188, CTRL, wait=.5); a.click(100, 235 + 13); a.shot('3-shortcuts-680')
+        a.key(188, CTRL, wait=.5); a.click(100, 235 + 13); a.shot('3-shortcuts-680'); a.key(ESC, wait=.5)
+        # Windows must be able to snap GL to a quarter of a 1080p screen and offer its layouts on the maximise button.
+        a.size(500, 380); a.shot('3-smallest')
+        r = w.RECT(); u.GetWindowRect(a.hwnd, c.byref(r)); d = u.GetDpiForWindow(a.hwnd) / 96
+        assert abs(r.right - r.left - 500 * d) < 3 and abs(r.bottom - r.top - 380 * d) < 3
+        at = (r.top + int(26 * d)) << 16 | (r.left + int(43 * d))
+        assert u.SendMessageW(a.hwnd, 0x84, 0, at) == 9, 'no Snap Layouts on the maximise button'
 
 
 def issue4():

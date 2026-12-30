@@ -596,7 +596,7 @@ static void expandPeekToTab() {
         return;
     }
     if (peekController && peekWeb && panel) {
-        // State-preserving swap: reparent live Peek WebView2 directly into primary panel!
+        // Move the live Glance page into the main panel, so it keeps its state.
         ++peekEpoch;
         creatingPeek = false;
         peekOpen = false;

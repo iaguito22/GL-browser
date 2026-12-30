@@ -23,7 +23,7 @@ static inline D2D1_COLOR_F colorFromARGB(DWORD c, float alphaScale = 1.f) {
     return D2D1::ColorF(r, g, b, std::clamp(a, 0.f, 1.f));
 }
 
-// Inline CLSID_D2D1GaussianBlur so zero extra link library (dxguid) is required.
+// CLSID_D2D1GaussianBlur, written here to avoid linking dxguid.
 static constexpr GUID kClsidD2D1GaussianBlur = {
     0x1feb6d69, 0x2fe6, 0x4ac9, {0x8c, 0x58, 0x1d, 0x7f, 0x93, 0xe7, 0xa6, 0xa5}};
 
@@ -31,6 +31,7 @@ struct BlurSlot {
     ComPtr<ID2D1Bitmap1> outBmp;
     ComPtr<ID2D1BitmapBrush> brush;
     int w = 0, h = 0;
+    float dipW = 0.f, dipH = 0.f; // area it covers, which may be taller than what is filled with it
     void reset() {
         brush.Reset();
         outBmp.Reset();
@@ -88,7 +89,7 @@ struct GpuChrome {
     ComPtr<ID2D1Bitmap1> shadowBmp;
     int shadowKeyW = -1, shadowKeyH = -1;
 
-    // Lazy GPU GaussianBlur resources (allocated ONLY while a frosted overlay is open!).
+    // Blur resources, allocated only while an overlay is open.
     ComPtr<ID2D1Effect> blurEffect;
     ComPtr<ID3D11Texture2D> blurSrcTex;
     ComPtr<ID2D1Bitmap1> blurSrcBmp;
@@ -174,7 +175,7 @@ struct GpuChrome {
             return false;
         int pw = std::max(4, int(std::ceil(wDip * curDpi)));
         int ph = std::max(4, int(std::ceil(hDip * curDpi)));
-        // Half-res output gives silkier blur and 4x less GPU fill cost!
+        // Half resolution costs a quarter of the fill.
         int bw = std::max(4, (pw + 1) / 2);
         int bh = std::max(4, (ph + 1) / 2);
         auto &slot = blurSlots[slotIdx];
@@ -189,6 +190,8 @@ struct GpuChrome {
             slot.w = bw;
             slot.h = bh;
         }
+        slot.dipW = wDip;
+        slot.dipH = hDip;
         blurEffect->SetInput(0, blurSrcBmp.Get());
         blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma);
         d2dCtx->SetTarget(slot.outBmp.Get());
@@ -220,8 +223,8 @@ struct GpuChrome {
         float w = dst.right - dst.left, h = dst.bottom - dst.top;
         if (w <= 0.f || h <= 0.f)
             return false;
-        float sx = w / float(std::max(1, slot.w));
-        float sy = h / float(std::max(1, slot.h));
+        float sx = slot.dipW / float(std::max(1, slot.w));
+        float sy = slot.dipH / float(std::max(1, slot.h));
         br->SetTransform(D2D1::Matrix3x2F::Scale(sx, sy) *
                          D2D1::Matrix3x2F::Translation(dst.left, dst.top));
         float r = std::min({rad, w * 0.5f, h * 0.5f});
@@ -367,7 +370,7 @@ struct GpuChrome {
         if (SUCCEEDED(swapChain.As(&sc2)) && SUCCEEDED(sc2->SetMaximumFrameLatency(1)))
             frameReady = sc2->GetFrameLatencyWaitableObject();
 
-        // DirectComposition target with topmost=FALSE so child WebView2 HWNDs render ABOVE chrome!
+        // topmost=FALSE keeps the WebView2 child windows above the interface.
         if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&dcomp))))
             return false;
         if (FAILED(dcomp->CreateTargetForHwnd(hwnd, FALSE, &dcompTarget)))
@@ -409,7 +412,7 @@ struct GpuChrome {
         d2dCtx->SetTarget(targetBmp.Get());
         d2dCtx->SetDpi(96.f * curDpi, 96.f * curDpi);
         d2dCtx->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        // Grayscale AA is mandatory on transparent premultiplied alpha over DWM Acrylic!
+        // ClearType needs an opaque background.
         d2dCtx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         return true;
     }
@@ -419,7 +422,7 @@ struct GpuChrome {
             return false;
         if (physW == curW && physH == curH)
             return true;
-        // Must release targetBmp & SetTarget(nullptr) before ResizeBuffers!
+        // ResizeBuffers fails while the back buffer is still referenced.
         releaseBlurResources();
         d2dCtx->SetTarget(nullptr);
         targetBmp.Reset();
@@ -636,7 +639,7 @@ struct GpuChrome {
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
         if (FAILED(d2dCtx->CreateBitmap(D2D1::SizeU(UINT32(bw), UINT32(bh)), nullptr, 0, &sbp, &shadowBmp)))
             return nullptr;
-        // Must NOT be called while already inside BeginDraw!
+        // Must not run between BeginDraw and EndDraw.
         d2dCtx->SetTarget(shadowBmp.Get());
         d2dCtx->SetDpi(96.f, 96.f);
         d2dCtx->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -752,7 +755,7 @@ static inline bool decodeFilePBGRA(IWICImagingFactory *wic, const wchar_t *path,
     return decodeFramePBGRA(wic, decoder.Get(), maxW, maxH, false, outW, outH, outPixels);
 }
 
-// Shared WIC PNG encoder helper for disk favicon caching (zero GDI+ dependency!).
+// PNG encoder for the favicon cache on disk.
 static inline bool savePngPBGRA(IWICImagingFactory *wic, const wchar_t *path, int w, int h,
                                 const uint32_t *pixels) {
     if (!wic || !path || w <= 0 || h <= 0 || !pixels)

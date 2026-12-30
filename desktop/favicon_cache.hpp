@@ -5,7 +5,7 @@
 #include <unordered_set>
 
 // 32x32 max WIC + Direct2D LRU RAM cache (max 48 icons, ~200 KB) + disk cache under <GL_HOME>\favicons\.
-// CPU PBGRA pixel buffer survives D2DERR_RECREATE_TARGET device resets automatically!
+// Kept in CPU memory so it survives a GPU device reset.
 struct FaviconEntry {
     wstring host;
     int w = 0, h = 0;
