@@ -13,5 +13,6 @@ blood test --release --seeds 128
 if ($LASTEXITCODE) {throw 'Seeded release tests failed'}
 blood lint --dead
 if ($LASTEXITCODE) {throw 'Lint failed'}
-blood build --release --opt s -o GL.exe
+blood build --release --opt s -o GL-browser.exe
 if ($LASTEXITCODE) {throw 'Build failed'}
+& .\scripts\set_icon.ps1 GL-browser.exe icon.ico

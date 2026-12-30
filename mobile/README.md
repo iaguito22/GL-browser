@@ -1,4 +1,4 @@
-# GL Mobile v0.0.7
+# GL-browser Mobile v0.0.7
 
 Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_core.so`).
 
@@ -10,7 +10,7 @@ Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_co
   - `ffi.blood` — `@export("gl_*")` shared-box handle lifecycle (`std.hot.try_box_new_shared`)
   - `tests.blood` — unit, property, FFI round-trip, sync v1/v2, and zero-alloc budget tests
 - **`jni/`** — `gl_jni.c` JNI bridge (`dev.gl.browser.GLCore`) + `gl_core_x86_shim.c` (x86_64 emulator ABI shim) + `adblock_tables.h`
-- **`android/`** — pure Java + Android SDK `WebView` (`dev.gl.browser`, label `GL`, APK `dist/GL.apk`):
+- **`android/`** — pure Java + Android SDK `WebView` (`dev.gl.browser`, label `GL-browser`, APK `dist/GL-browser.apk`):
   - Single live `WebView` pool with 15s background hibernation & RGB_565 thumbnails
   - True seamless status bar RGB continuity (`<meta name="theme-color">` → `elementFromPoint` top-edge walk → `body` → `documentElement`) with perceptual luminance icon switching (`0.2126R + 0.7152G + 0.0722B > 140`)
   - Space vector icons (9 Desktop-aligned icons: home, briefcase, code, music, star, heart, globe, book, gamepad)
@@ -23,4 +23,4 @@ Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_co
 .\build-apk.ps1 -KeystorePath path\to\debug.keystore
 ```
 
-Output: `dist/GL.apk`
+Output: `dist/GL-browser.apk`

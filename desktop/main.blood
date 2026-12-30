@@ -210,7 +210,7 @@ pub fn main() -> u8 {
         if std.sys.Env.var("GL_PROFILE") is .Some(value) {
             if value == "session" { return profile_session() }
         }
-        let base = std.sys.Env.var("GL_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "GL")
+        let base = std.sys.Env.var("GL_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "GL-browser")
         std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
         if !Desktop.start(base) { return 2 }
         let filter_count = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)

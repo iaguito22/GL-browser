@@ -1,6 +1,6 @@
-# GL for Windows
+# GL-browser for Windows
 
-`GL.exe` is about 1.3 MB. The Blood core owns the session (spaces, tabs, folders, history, settings) and decides which
+`GL-browser.exe` is about 1.3 MB. The Blood core owns the session (spaces, tabs, folders, history, settings) and decides which
 page is alive. A C++ host draws the interface on the GPU and hosts WebView2.
 
 ## How it stays light
@@ -23,7 +23,7 @@ page is alive. A C++ host draws the interface on the GPU and hosts WebView2.
 | `accessibility.hpp` | UI Automation tree for Settings |
 | `lan_sync.hpp` | optional sync server, protected by a random token per run |
 
-The session lives in `%LOCALAPPDATA%\GL\session.json`. `session.json.bak` is the copy from the last good start and is
+The session lives in `%LOCALAPPDATA%\GL-browser\session.json`. `session.json.bak` is the copy from the last good start and is
 used if the main file is damaged. `window.dat` keeps the window's size and position. Set `GL_HOME` to use another folder.
 
 ## Build and test

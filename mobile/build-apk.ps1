@@ -33,7 +33,7 @@ $BloodExe = $env:BLOOD
 $ClangArm64 = $env:CLANG_ARM64
 $ClangX86 = $env:CLANG_X86_64
 
-Write-Host "=== GL Mobile v0.0.7 APK Build ===" -ForegroundColor Cyan
+Write-Host "=== GL-browser Mobile v0.0.7 APK Build ===" -ForegroundColor Cyan
 Write-Host "Build-Tools: $env:BUILD_TOOLS_DIR"
 Write-Host "Platform:    $AndroidJar"
 Write-Host "NDK:         $env:ANDROID_NDK_HOME"
@@ -184,7 +184,7 @@ if ($LASTEXITCODE -ne 0) { throw "APK packaging failed" }
 # 6. Align (4-byte + page-align uncompressed .so) and sign with debug keystore
 Write-Host "[6/6] Running zipalign and apksigner..." -ForegroundColor Yellow
 $AlignedApk = Join-Path $BuildDir 'gl-aligned.apk'
-$FinalApk = Join-Path $DistDir 'GL.apk'
+$FinalApk = Join-Path $DistDir 'GL-browser.apk'
 & $Zipalign -f -p 4 $UnalignedApk $AlignedApk
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 

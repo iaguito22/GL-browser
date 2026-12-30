@@ -13,7 +13,7 @@ import psutil
 
 u = c.windll.user32
 root = pathlib.Path(__file__).resolve().parent
-exe = root / "GL.exe"
+exe = root / "GL-browser.exe"
 output = pathlib.Path(os.environ.get("GL_QA_DIR", root / "qa"))
 output.mkdir(parents=True, exist_ok=True)
 u.SetThreadDpiAwarenessContext(c.c_void_p(-1))
@@ -86,6 +86,8 @@ def click(x, y, msg=513):
 
 def keyboard(key):
     # Refuse to send a key to another app.
+    if u.GetForegroundWindow() != hwnd:  # Windows only yields the keyboard after an ALT press
+        u.keybd_event(18, 0, 0, 0); u.SetForegroundWindow(hwnd); u.keybd_event(18, 0, 2, 0); time.sleep(.3)
     assert u.GetForegroundWindow() == hwnd
     events = [(17, 0), (key, 0), (key, 2), (17, 2)]
     for vk, up in events:
@@ -147,7 +149,7 @@ def close():
 
 
 if __name__ == "__main__":
-    assert not u.FindWindowW("GLBrowser", None), "Close other GL windows before UI tests"
+    assert not u.FindWindowW("GLBrowser", None), "Close other GL-browser windows before UI tests"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}"

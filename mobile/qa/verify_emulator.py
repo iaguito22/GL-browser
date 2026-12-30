@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""End-to-end Android emulator QA runner for GL MOBILE.
+"""End-to-end Android emulator QA runner for GL-browser MOBILE.
 
 Features:
 - Checks adb devices; starts AVD `oto10wh` if not running and waits for boot completion
 - Starts qa/test_server.py on 127.0.0.1:18080 if not already listening
 - Sets up `adb reverse tcp:18080 tcp:18080`
-- Installs gl-mobile/dist/GL.apk
+- Installs gl-mobile/dist/GL-browser.apk
 - Measures cold start (`am start -W`) and RAM (`dumpsys meminfo` + WebView processes)
 - Drives real UI interactions via uiautomator dump + adb input
 - Captures milestone PNG screenshots directly into the verifier artifact directory
@@ -30,7 +30,7 @@ from typing import Any
 WORKSPACE_ROOT = Path(r"C:\Users\iago\.t3\scratch\2026-12-30-goal-swarm-ves-el-hilo-4c334c2b")
 PROJECT_DIR = WORKSPACE_ROOT / "gl-mobile"
 QA_DIR = PROJECT_DIR / "qa"
-DEFAULT_APK = PROJECT_DIR / "dist" / "GL.apk"
+DEFAULT_APK = PROJECT_DIR / "dist" / "GL-browser.apk"
 DEFAULT_SDK = Path(r"C:\Users\iago\Documents\Codex\2026-11-02\files-pasted-by-the-user-encargo\work\tools\android-sdk")
 DEFAULT_OUT_DIR = Path(
     r"C:\Users\iago\.t3\userdata\providers\antigravity"
@@ -576,7 +576,7 @@ def run_qa(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify GL MOBILE APK on Android emulator")
+    parser = argparse.ArgumentParser(description="Verify GL-browser MOBILE APK on Android emulator")
     parser.add_argument("--apk", default=str(DEFAULT_APK))
     parser.add_argument("--avd", default="oto10wh")
     parser.add_argument("--gpu", default="swiftshader_indirect")

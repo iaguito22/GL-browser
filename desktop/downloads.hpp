@@ -89,7 +89,7 @@ static void attach(ICoreWebView2 *v) {
                 ComPtr<ICoreWebView2DownloadOperation> op;
                 if (FAILED(args->get_DownloadOperation(&op)) || !op)
                     return S_OK;
-                // Suppress default Edge download flyout so GL's Downloads Popover is the single UI.
+                // Suppress default Edge download flyout so GL-browser's Downloads Popover is the single UI.
                 args->put_Handled(TRUE);
 
                 Item it;

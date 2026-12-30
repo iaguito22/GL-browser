@@ -1,6 +1,6 @@
-"""End-to-end checks for issues #1-#10. Drives GL.exe with real keys, so keep hands off while it runs.
+"""End-to-end checks for issues #1-#10. Drives GL-browser.exe with real keys, so keep hands off while it runs.
 
-usage: python issues_test.py [GL.exe] [--shots DIR] [--only 5,9]
+usage: python issues_test.py [GL-browser.exe] [--shots DIR] [--only 5,9]
 """
 import argparse, ctypes as c, json, os, pathlib, subprocess, tempfile, threading, time
 from ctypes import wintypes as w
@@ -46,7 +46,7 @@ def until(check, seconds=5):
 
 class App:
     def __init__(self, exe, tabs=('dark1', 'light2'), split=False, recent=(), **settings):
-        assert not u.FindWindowW('GLBrowser', None), 'close GL first'
+        assert not u.FindWindowW('GLBrowser', None), 'close GL-browser first'
         self.home = tempfile.TemporaryDirectory(prefix='gl-issues-', ignore_cleanup_errors=True)
         page = lambda name: dict(url=BASE + name, title=name)
         self.path = pathlib.Path(self.home.name, 'session.json')
@@ -68,7 +68,7 @@ class App:
     def __exit__(self, *_):
         u.PostMessageW(self.hwnd, 0x10, 0, 0)
         try: self.process.wait(6)
-        except subprocess.TimeoutExpired: self.process.kill(); raise AssertionError('GL did not close')
+        except subprocess.TimeoutExpired: self.process.kill(); raise AssertionError('GL-browser did not close')
         self.home.cleanup()
 
     def foreground(self):
@@ -208,7 +208,7 @@ def issue2():
             for layout in (0, 2):
                 with App(EXE, bg_mode=0, transparency=True, glass_opacity=40, tab_layout=layout) as a:
                     a.size(1100, 700)
-                    u.SetWindowPos(int(back.frame(), 16), a.hwnd, 0, 0, 0, 0, 0x13)  # right behind GL
+                    u.SetWindowPos(int(back.frame(), 16), a.hwnd, 0, 0, 0, 0, 0x13)  # right behind GL-browser
                     back.update(); time.sleep(.4); back.update(); im = a.shot(f'2-clear-{color}-{layout}')
                     if layout == 0:
                         for e, y in (('inactive tab', 322), ('new tab', 368)):
@@ -223,7 +223,7 @@ def issue3():
     with App(EXE, tabs=()) as a:
         a.key(ESC); a.size(680, 460)
         a.key(188, CTRL, wait=.5); a.click(100, 235 + 13); a.shot('3-shortcuts-680'); a.key(ESC, wait=.5)
-        # Windows must be able to snap GL to a quarter of a 1080p screen and offer its layouts on the maximise button.
+        # Windows must be able to snap GL-browser to a quarter of a 1080p screen and offer its layouts on the maximise button.
         a.size(500, 380); a.shot('3-smallest')
         r = w.RECT(); u.GetWindowRect(a.hwnd, c.byref(r)); d = u.GetDpiForWindow(a.hwnd) / 96
         assert abs(r.right - r.left - 500 * d) < 3 and abs(r.bottom - r.top - 380 * d) < 3
@@ -314,7 +314,7 @@ def issue10():
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
-    p.add_argument('exe', nargs='?', default=str(pathlib.Path(__file__).with_name('GL.exe')))
+    p.add_argument('exe', nargs='?', default=str(pathlib.Path(__file__).with_name('GL-browser.exe')))
     p.add_argument('--shots', type=pathlib.Path)
     p.add_argument('--only', default='')
     args = p.parse_args()

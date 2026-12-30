@@ -400,7 +400,7 @@ static void resetController(U &ep, bool &creatingFlag, ComPtr<ICoreWebView2Contr
         ShowWindow(h, SW_HIDE);
 }
 
-// GL shortcuts work the same whichever page has the keyboard.
+// GL-browser shortcuts work the same whichever page has the keyboard.
 static void attachAccelerators(ICoreWebView2Controller *c, const U *epochPtr) {
     EventRegistrationToken t;
     c->add_AcceleratorKeyPressed(

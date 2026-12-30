@@ -7,7 +7,7 @@ import android.util.TypedValue;
 import java.util.Locale;
 
 /**
- * Ultra-clean borderless visual tokens for GL Mobile v0.0.5.
+ * Ultra-clean borderless visual tokens for GL-browser Mobile v0.0.5.
  * Relies on quiet soft surface elevation & spacing rather than boxy strokes.
  */
 public final class ThemePalette {

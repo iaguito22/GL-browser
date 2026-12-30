@@ -438,7 +438,7 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
               active ? kText : kSub, active);
     }
     if (!slim)
-        label(ctx, wstring(L"GL v") + GL_VERSION, {m.X + 22.f, m.GetBottom() - 32.f, railW - 36.f, 16.f}, 10.5f,
+        label(ctx, wstring(L"GL-browser v") + GL_VERSION, {m.X + 22.f, m.GetBottom() - 32.f, railW - 36.f, 16.f}, 10.5f,
           kDim);
 
     RectF clsBtn{full.GetRight() - 40.f, m.Y + 16.f, 26.f, 26.f};
@@ -902,7 +902,7 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         };
         Stat stats[4] = {
             {T(L"Page"), wvState},
-            {T(L"GL memory"), std::to_wstring(privateBytes() >> 20) + L" MB"},
+            {T(L"Memory"), std::to_wstring(privateBytes() >> 20) + L" MB"},
             {T(L"Blocked"), std::to_wstring(blockedCount)},
             {T(L"Tabs"), std::to_wstring(tabs.size())},
         };
@@ -947,7 +947,7 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         label(ctx, T(L"Import…"), impBtn, 12.f, kText, true, true);
         y += 46.f;
         bool lanOn = lan::isRunning();
-        drawRowToggle(T(L"Wi-Fi sync"), T(L"Share tabs with GL on your phone over this network"), lanOn,
+        drawRowToggle(T(L"Wi-Fi sync"), T(L"Share tabs with GL-browser on your phone over this network"), lanOn,
                       ACT_SET_LAN_TOGGLE, false);
         if (lanOn) {
             y += 6.f;

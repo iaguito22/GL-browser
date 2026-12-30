@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight local HTTP test server for GL MOBILE QA verification.
+"""Lightweight local HTTP test server for GL-browser MOBILE QA verification.
 
 Routes:
   /          Index page with links to all QA fixtures
@@ -53,7 +53,7 @@ INDEX_HTML = """<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#0C0C0C">
-  <title>GL MOBILE QA Suite</title>
+  <title>GL-browser MOBILE QA Suite</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -73,7 +73,7 @@ INDEX_HTML = """<!doctype html>
   </style>
 </head>
 <body>
-  <h1>GL QA</h1>
+  <h1>GL-browser QA</h1>
   <p>Local test fixtures for dark/light chrome adaptation, ad-blocking, scrolling, hibernation, and downloads.</p>
   <a class="card" href="/dark"><strong>/dark</strong><span>Blood-themed dark landing page + 27 embedded ad/tracker requests</span></a>
   <a class="card" href="/light"><strong>/light</strong><span>Wikipedia-style light article with diagram SVG for adaptive frosted bar</span></a>
@@ -282,7 +282,7 @@ def build_dark_html() -> str:
   <span class="kw">perform</span> Shield.should_block("doubleclick.net")
 }}</pre>
 
-    <h2>WHY GL MOBILE</h2>
+    <h2>WHY GL-browser MOBILE</h2>
     <p class="warn">
       Adaptive floating chrome slides cleanly out of your way while reading, switches effortlessly between dark glass and light frosted pills, and hibernates inactive tabs to stay lean on mobile RAM.
     </p>
@@ -473,7 +473,7 @@ LIGHT_HTML = """<!doctype html>
     </div>
 
     <div style="height: 820px; display:flex; align-items:flex-end; justify-content:center; color:#72777D; font-size:13px;">
-      Fin del artículo de prueba de GL MOBILE
+      Fin del artículo de prueba de GL-browser MOBILE
     </div>
   </main>
 </body>
@@ -606,7 +606,7 @@ FIXED_NAV_HTML = """<!doctype html>
     <div class="chart">
       <div>
         <h1 style="margin:0 0 8px;font-size:22px;">Benchmarks Overview</h1>
-        <p style="color:#8E8E98;margin:0;">Verifies a fixed 5-tab bottom bar clears BOTH GL's pill AND Android's gesture handle.</p>
+        <p style="color:#8E8E98;margin:0;">Verifies a fixed 5-tab bottom bar clears BOTH GL-browser's pill AND Android's gesture handle.</p>
         <div id="tapped">Active tab: Data</div>
       </div>
       <div style="color:#60A5FA;font-size:14px;text-align:right;">Gemini 4 Neon &middot; bottom edge</div>
@@ -681,7 +681,7 @@ STICKY_MODAL_HTML = """<!doctype html>
     <div class="body">
       <input class="field" placeholder="Add a title" />
       <textarea class="field" rows="6" placeholder="Add your description..."></textarea>
-      <p style="color:#8B949E;font-size:14px;">GitHub-style modal footer MUST remain 100% uncovered and tappable above GL's floating bar.</p>
+      <p style="color:#8B949E;font-size:14px;">GitHub-style modal footer MUST remain 100% uncovered and tappable above GL-browser's floating bar.</p>
       <div id="status">Status: waiting</div>
     </div>
     <div class="ftr">
@@ -766,7 +766,7 @@ class QaHandler(BaseHTTPRequestHandler):
             self._send(200, SCROLL_FOOTER_HTML.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/download":
             payload = (
-                "GL MOBILE QA download fixture\n"
+                "GL-browser MOBILE QA download fixture\n"
                 "File: gl-test.txt\n"
                 "Status: OK\n"
             ).encode("utf-8")
@@ -787,7 +787,7 @@ class QaHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GL MOBILE QA HTTP test server")
+    parser = argparse.ArgumentParser(description="GL-browser MOBILE QA HTTP test server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18080)
     args = parser.parse_args()

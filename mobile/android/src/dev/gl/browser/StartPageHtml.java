@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * Ultra-minimal Start / New Tab HTML page:
  * - ZERO curated recommendations, ZERO tagline bloat, ZERO heavy boxed tiles, ZERO external requests
- * - Minimal GL wordmark + clean search pill
+ * - Minimal GL-browser wordmark + clean search pill
  * - History-only by default (clean borderless rows: monochrome globe/initial, title, domain)
  * - Customizable via Site Settings (`Show History on New Tab` default true, `Show Favorites on New Tab` default false)
  */
@@ -62,12 +62,13 @@ public final class StartPageHtml {
         return "<!doctype html><html><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<meta name='theme-color' content='#09090B'>"
-                + "<title>GL</title>"
+                + "<title>GL-browser</title>"
                 + "<style>"
                 + "*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}"
                 + "html,body{min-height:100%;background:#09090B;color:#F2F2F7;font-family:system-ui,-apple-system,sans-serif}"
                 + "body{display:flex;flex-direction:column;align-items:center;padding:72px 20px 120px}"
-                + ".wordmark{font-size:34px;font-weight:800;letter-spacing:-0.04em;color:#F4F4F8;margin-bottom:26px}"
+                + ".logo{width:56px;height:56px;margin-bottom:14px}"
+                + ".wordmark{font-size:26px;font-weight:800;letter-spacing:-0.04em;color:#F4F4F8;margin-bottom:26px}"
                 + ".pill-wrap{width:100%;max-width:440px;margin-bottom:34px}"
                 + ".search-btn{width:100%;display:flex;align-items:center;gap:12px;padding:14px 18px;"
                 + "background:#151519;border-radius:26px;color:#8E8E98;font-size:15.5px;text-decoration:none}"
@@ -92,7 +93,11 @@ public final class StartPageHtml {
                 + "display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;color:#ECECF2}"
                 + ".fav span{font-size:11.5px;max-width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
                 + "</style></head><body>"
-                + "<div class='wordmark'>GL</div>"
+                + "<svg class='logo' viewBox='17 17 66 66' fill='none' stroke='url(#g)' stroke-width='8' stroke-linecap='round'"
+                + " stroke-linejoin='round'><defs><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='21' y1='21' x2='79' y2='79'>"
+                + "<stop stop-color='#fff'/><stop offset='1' stop-color='#b5a0fe'/></linearGradient></defs>"
+                + "<path d='M70.5 29.5A29 29 0 1 0 79 50H50M50 21A12.2 29 0 0 0 50 79'/></svg>"
+                + "<div class='wordmark'>GL-browser</div>"
                 + "<div class='pill-wrap'><a class='search-btn' href='gl://omnibox'>"
                 + "<svg width='17' height='17' viewBox='0 0 24 24' fill='none' stroke='#7E7E8A' stroke-width='2' stroke-linecap='round'>"
                 + "<circle cx='11' cy='11' r='7'/><line x1='20' y1='20' x2='16.2' y2='16.2'/></svg>"

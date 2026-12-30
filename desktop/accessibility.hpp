@@ -120,7 +120,7 @@ static CONTROLTYPEID typeOf(int a) {
 }
 static BSTR text(const wstring &s) { return SysAllocStringLen(s.data(), UINT(s.size())); }
 
-// action -2 = the GL window, -1 = the dialog, otherwise the control with that action and index.
+// action -2 = the GL-browser window, -1 = the dialog, otherwise the control with that action and index.
 class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawElementProviderSimple, IRawElementProviderFragment,
                                           IRawElementProviderFragmentRoot, IInvokeProvider, IToggleProvider,
                                           ISelectionItemProvider, IRangeValueProvider> {

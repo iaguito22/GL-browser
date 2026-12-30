@@ -319,7 +319,7 @@ public final class WebEngine {
     public void printPage() {
         PrintManager pm = (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
         if (pm == null) return;
-        String jobName = "GL - " + (currentTitle.isEmpty() ? GLCore.displayHost(currentUrl) : currentTitle);
+        String jobName = "GL-browser - " + (currentTitle.isEmpty() ? GLCore.displayHost(currentUrl) : currentTitle);
         PrintDocumentAdapter adapter = webView.createPrintDocumentAdapter(jobName);
         pm.print(jobName, adapter, new PrintAttributes.Builder().build());
     }
@@ -396,7 +396,7 @@ public final class WebEngine {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mimeType);
             req.setTitle(filename);
-            req.setDescription("Downloading with GL");
+            req.setDescription("Downloading with GL-browser");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
             DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);

@@ -46,7 +46,7 @@ static bool promptSyncFile(bool save, wstring &outPath) {
     ofn.lpstrFilter = L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = save ? L"Export GL Sync JSON" : L"Import GL Sync JSON";
+    ofn.lpstrTitle = save ? L"Export GL-browser Sync JSON" : L"Import GL-browser Sync JSON";
     ofn.lpstrDefExt = L"json";
     ofn.Flags = (save ? 0x00000002 : 0x00001000) | 0x00000800 | 0x00080000; // OVERWRITEPROMPT / FILEMUSTEXIST | PATHMUSTEXIST | EXPLORER
     bool ok = fn && fn(&ofn);
@@ -1991,10 +1991,29 @@ static void restorePlacement() {
     SetWindowPlacement(win, &at);
 }
 
+static bool exists(const wstring &path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+// Up to v0.0.7 the session and the web profile lived in %LOCALAPPDATA%\GL. Moves them here on the first start.
+static bool adoptOldFolder() {
+    const wstring old = folder.substr(0, folder.find_last_of(L"\\/") + 1) + L"GL";
+    if (GetEnvironmentVariableW(L"GL_HOME", nullptr, 0) || exists(folder + L"\\session.json") ||
+        !exists(old + L"\\session.json") || !RemoveDirectoryW(folder.c_str()))
+        return true;
+    for (int i = 0; i < 20; i++) { // the old version's web processes take a moment to let go of their files
+        if (MoveFileW(old.c_str(), folder.c_str()))
+            return true;
+        Sleep(100);
+    }
+    MessageBoxW(nullptr, T(L"Close the old GL window and open GL-browser again to keep your tabs."), L"GL-browser",
+                MB_ICONINFORMATION);
+    return false;
+}
+
 extern "C" bool gl_start(Bytes path, size_t n) {
     QueryPerformanceFrequency(&qpcFreq);
     updateAnimPref();
     folder = wide(path, n);
+    if (!adoptOldFolder())
+        return false;
     lockFile = CreateFileW((folder + L"\\session.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lockFile == INVALID_HANDLE_VALUE) {
@@ -2013,6 +2032,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = proc;
     wc.hInstance = instance;
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     wc.lpszClassName = L"GLBrowser";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     if (!RegisterClassExW(&wc))
@@ -2024,7 +2044,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     int h = std::min<int>(area.bottom - area.top - px(50), px(865));
     // No WS_SYSMENU: it would bring back the native caption buttons. No redirection surface: everything visible
     // is composed, and an unpainted GDI surface would show up as a grey block after resizing.
-    win = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"GL",
+    win = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"GL-browser",
                           WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
                               WS_CLIPCHILDREN,
                           (area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2, w, h, nullptr,
@@ -2161,7 +2181,7 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
 }
 
 extern "C" void gl_present() {
-    SetWindowTextW(win, current() ? (tabs[selected].name + L" · GL").c_str() : L"GL");
+    SetWindowTextW(win, current() ? (tabs[selected].name + L" · GL-browser").c_str() : L"GL-browser");
     if (splitActive())
         targetSplitView();
     else
@@ -2194,12 +2214,12 @@ extern "C" void gl_control(U code) {
     if (code == TIMER_SAVE)
         SetTimer(win, TIMER_SAVE, 650, nullptr);
     else if (code == 99)
-        SetWindowTextW(win, L"GL · Could not save session");
+        SetWindowTextW(win, L"GL-browser · Could not save session");
     else
         click(int(code), 0);
 }
 
-// GL shortcuts. Called for keys pressed in the window and for keys pressed inside a page.
+// GL-browser shortcuts. Called for keys pressed in the window and for keys pressed inside a page.
 static bool runAccelerator(UINT k) {
     const bool ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0, shift = GetKeyState(VK_SHIFT) < 0;
     if (ctrl && alt)

@@ -597,12 +597,12 @@ public final class TabSwitcherView extends FrameLayout {
 
             boolean isHome = "New Tab".equals(host);
             if (isHome) {
-                // Minimal GL Start Page wireframe (wordmark + search pill + history lines)
+                // Minimal GL-browser Start Page wireframe (wordmark + search pill + history lines)
                 paint.setColor(0xD8F2F2F7);
                 paint.setTextAlign(Paint.Align.CENTER);
                 paint.setTextSize(Math.min(w, h) * 0.14f);
                 paint.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD));
-                c.drawText("GL", w * 0.5f, h * 0.30f, paint);
+                c.drawText("GL-browser", w * 0.5f, h * 0.30f, paint);
 
                 paint.setColor(0x18FFFFFF);
                 float pr = ThemePalette.dpf(getContext(), 7);

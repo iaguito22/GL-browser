@@ -1,9 +1,9 @@
-# GL
+# GL-browser
 
 Ultra-lightweight browser built with **Blood 0.0.26**.
 
-- **[desktop/](desktop/)**: Windows x64 (`GL.exe`). Blood core, a Direct2D / DirectComposition / DirectWrite interface and WebView2.
-- **[mobile/](mobile/)**: Android (`GL.apk`). Blood core and the system WebView.
+- **[desktop/](desktop/)**: Windows x64 (`GL-browser.exe`). Blood core, a Direct2D / DirectComposition / DirectWrite interface and WebView2.
+- **[mobile/](mobile/)**: Android (`GL-browser.apk`). Blood core and the system WebView.
 
 Prebuilt binaries are on the [Releases](https://github.com/iaguito22/GL-browser/releases) page.
 

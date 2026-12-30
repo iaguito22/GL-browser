@@ -36,7 +36,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 /**
- * GL Mobile v0.0.5 — Minimal-RAM, silky 60/120fps native Android browser powered by Blood 0.0.26 core.
+ * GL-browser Mobile v0.0.5 — Minimal-RAM, silky 60/120fps native Android browser powered by Blood 0.0.26 core.
  * Single-WebView architecture with true seamless status-bar RGB continuity, History-only New Tab page,
  * borderless floating pill bar, Space vector icons, and rock-solid drag-to-dismiss sheets.
  */

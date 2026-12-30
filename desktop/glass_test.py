@@ -20,7 +20,10 @@ def settle(seconds):
 
 
 def capture(name, color):
+    if u.GetForegroundWindow() != hwnd:  # Windows only yields the keyboard after an ALT press
+        u.keybd_event(18, 0, 0, 0); u.SetForegroundWindow(hwnd); u.keybd_event(18, 0, 2, 0); time.sleep(.3)
     background.configure(bg=color)
+    u.SetWindowPos(int(background.frame(), 16), hwnd, 0, 0, 0, 0, 0x13)  # right behind the browser
     settle(.9)
     bounds = w.RECT()
     u.GetWindowRect(hwnd, c.byref(bounds))
