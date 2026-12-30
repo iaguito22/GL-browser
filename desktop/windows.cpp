@@ -98,6 +98,8 @@ static bool closeTopOverlay() {
         palette(0);
     } else if (findOpen) {
         closeFind();
+    } else if (settingsTabActive()) {
+        enqueue(Event(2, selected));
     } else if (peekOpen) {
         closePeek();
         restoreFocus();
@@ -419,6 +421,12 @@ static void tickAnim() {
         more = true;
     } else if (side != sideSpring.target) {
         side = sideSpring.target;
+        layoutPanelOnly();
+        anyDirty = true;
+    }
+
+    if (!topEdgeSpring.settled()) {
+        more |= topEdgeSpring.step(dt);
         layoutPanelOnly();
         anyDirty = true;
     }
@@ -787,6 +795,8 @@ static void click(int a, int i) {
         palette(a);
         break;
     case ACT_OPEN_SETTINGS:
+        if (mode)
+            palette(0); // Settings is a tab, so whatever was floating gets out of its way
         if (i >= 0 && i <= 4)
             settingsCat = i;
         settingsCatSpring.snap(float(settingsCat));
@@ -1461,8 +1471,14 @@ static void setTopEdgeHover(bool on) {
     if (on == topEdgeHover)
         return;
     topEdgeHover = on;
-    layoutPanelOnly();
-    redraw();
+    topEdgeSpring.target = on ? 1.f : 0.f;
+    if (effectiveAnim()) {
+        kickAnim();
+    } else {
+        topEdgeSpring.snap(topEdgeSpring.target);
+        layoutPanelOnly();
+        redraw();
+    }
 }
 static void cancelAutoHide(HWND h) {
     KillTimer(h, TIMER_AUTOREVEAL_HIDE);
@@ -1479,7 +1495,7 @@ static void armAutoHide(HWND h) {
 static void edgeHover(HWND h, int x, int y) {
     // The strip under the top edge grows into a comfortable drag handle while the pointer is on it.
     setTopEdgeHover(!mode && chromeShown() && !isHorizontal() && !IsZoomed(h) && !IsWindowArranged(h) &&
-                    y <= px(topEdgeHover ? 16.f : 10.f));
+                    y <= px(topEdgeHover ? TOP_GRAB + 2.f : 10.f));
     if (mode || sidebar || !settingsState.sidebarAutoReveal)
         return;
     const float zone = std::max(SIDE_MIN, activeCardPadding()); // the whole frame on that side
@@ -2135,6 +2151,8 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
     auto title = wide(name, n);
     if (title.empty() || title == u)
         title = host;
+    if (isSettingsUrl(u))
+        title = L"Settings";
     if (k == 30 && current()) {
         auto old = tabs[selected];
         tabs[selected] = {std::move(title), std::move(u), std::move(host), old.pinned, old.id, old.folderId,

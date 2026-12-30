@@ -372,6 +372,8 @@ static bool bgMeshDirty = true;
 // Sidebar / top-bar auto-reveal overlay when collapsed.
 static bool autoRevealing = false;
 static bool topEdgeHover = false;
+static Spring topEdgeSpring{0.f, 0.f, 0.f, 130.f, 23.f}; // 0..1, slow enough to watch the handle open
+constexpr float TOP_GRAB = 22.f;                          // DIPs of frame to drag the window by
 static bool autoRevealTimerArmed = false;
 
 // Drag-and-drop tab reordering state.
@@ -657,6 +659,7 @@ static bool splitActive() {
 static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
 static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
 static bool settingsTabActive() { return current() && isSettingsUrl(tabs[selected].url); }
+static bool settingsOpen() { return mode == MODE_SETTINGS || (!mode && settingsTabActive()); }
 static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
 // The native EDIT that owns the keyboard, or null when no text field is on screen.
 static HWND activeField() {
@@ -676,8 +679,8 @@ static RectF cardRect() {
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
-    else if (topEdgeHover && chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
-        top = std::max(pad, 14.f); // Expand the top drag strip only while hovering near it.
+    else if (chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
+        top = pad + (std::max(pad, TOP_GRAB) - pad) * topEdgeSpring.pos;
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
     float bot = pad;

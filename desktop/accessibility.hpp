@@ -129,7 +129,7 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
     int action, index;
 
     int find() const {
-        for (size_t i = 0; mode == MODE_SETTINGS && i < controls.size(); i++)
+        for (size_t i = 0; settingsOpen() && i < controls.size(); i++)
             if (controls[i].action == action && controls[i].index == index)
                 return int(i);
         return -1;
@@ -227,7 +227,7 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
     IFACEMETHODIMP Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
         *out = nullptr;
         const int n = int(controls.size());
-        if (mode != MODE_SETTINGS)
+        if (!settingsOpen())
             return S_OK;
         if (action == -2)
             return d == NavigateDirection_FirstChild || d == NavigateDirection_LastChild ? give(-1, 0, out) : S_OK;
@@ -278,14 +278,14 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         *out = nullptr;
         POINT p{LONG(x), LONG(y)};
         ScreenToClient(win, &p);
-        if (mode != MODE_SETTINGS || !settingsRect.Contains(float(p.x) / dpi, float(p.y) / dpi))
+        if (!settingsOpen() || !settingsRect.Contains(float(p.x) / dpi, float(p.y) / dpi))
             return S_OK;
         const int i = atPoint(p.x, p.y);
         return i >= 0 ? give(hits[size_t(i)].action, hits[size_t(i)].index, out) : give(-1, 0, out);
     }
     IFACEMETHODIMP GetFocus(IRawElementProviderFragment **out) override {
         *out = nullptr;
-        return mode == MODE_SETTINGS && kbFocus.action ? give(kbFocus.action, kbFocus.index, out) : S_OK;
+        return settingsOpen() && kbFocus.action ? give(kbFocus.action, kbFocus.index, out) : S_OK;
     }
 
     IFACEMETHODIMP Invoke() override { return activate(); }

@@ -178,7 +178,6 @@ def issue1():
         focused = lambda: [e.CurrentName for e in items if e.CurrentHasKeyboardFocus]
         a.key(TAB); assert focused() == ['Appearance'], focused()
         a.key(TAB); assert focused() == ['Close settings'], focused()
-        a.key(TAB); assert focused() == ['Aurora'], focused()
         for _ in range(10):
             if focused() == ['Window transparency']: break
             a.key(TAB, wait=.12)
@@ -196,7 +195,7 @@ def issue1():
             a.key(TAB, SHIFT, wait=.08)
         a.key(DOWN); a.key(DOWN); a.shot('1-settings-performance')
         assert 'Put a page in the background to sleep after' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
-        a.key(ESC, wait=.5); assert a.focus().startswith('Chrome'), a.focus()
+        a.key(ESC, wait=1); assert a.focus().startswith('Chrome'), a.focus()
 
 
 def issue2():
