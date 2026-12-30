@@ -1,6 +1,7 @@
 package dev.gl.browser;
 
 import android.graphics.Bitmap;
+import android.os.Bundle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -47,6 +48,10 @@ public final class BrowserState {
         // UI-only transient caches (never serialized)
         public Bitmap thumbnail;
         public Bitmap favicon;
+        public volatile byte[] cover; // JPEG shown while the page opens again
+        public Bundle history;        // back and forward list
+        public String pageState;      // see PageState
+        public int hold;
         public boolean pageIsLight;
         public int pageBgColor = ThemePalette.DARK_BG;
         public boolean pageBottomIsLight;
@@ -97,7 +102,7 @@ public final class BrowserState {
     public final List<Page> recent = new ArrayList<>();
     public final List<DownloadItem> downloads = new ArrayList<>();
     public boolean blocking = true;
-    public int adblockLevel = 2; // 0 off, 1 standard (199), 2 aggressive (381 + 19 path)
+    public int adblockLevel = 2; // 0 off, 1 standard (224), 2 aggressive (409 + 19 path)
     public int blockedTotal = 0;
     public boolean nightShadeGlobal = false;
     public boolean javascriptEnabled = true;

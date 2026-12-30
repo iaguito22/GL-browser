@@ -5,7 +5,7 @@ page is alive. A C++ host draws the interface on the GPU and hosts WebView2.
 
 ## How it stays light
 
-- One live page at a time, two in split view. Every other tab is only a saved address and scroll position.
+- One live page at a time, two in split view. The tab just left sleeps for up to 5 minutes and wakes untouched; older ones close and reopen as they were (picture, scroll, text, video position, history).
 - A page left in the background is closed after 15 seconds (configurable), which ends all WebView2 processes.
 - Animations are paced by the monitor and stop completely when nothing moves.
 - The LAN sync server, accessibility provider and image decoder load only when used.
@@ -30,6 +30,7 @@ used if the main file is damaged. `window.dat` keeps the window's size and posit
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # compile, check, test, lint, link
+python keep_test.py --video clip.webm                               # sleeping and reopened tabs (clip of a minute or so, with sound)
 python smoke.py                                                    # sessions, hibernation, memory
 python glass_test.py                                               # transparency
 python issues_test.py                                              # issues #1 to #10

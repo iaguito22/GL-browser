@@ -290,7 +290,7 @@ public final class MenuSheetView extends FrameLayout {
         blockTitle.setTextColor(ThemePalette.SHEET_TEXT);
         blockTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TextView blockSub = new TextView(ctx);
-        blockSub.setText("381 rules · 19 path tokens");
+        blockSub.setText("409 rules · 19 path tokens");
         blockSub.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
         blockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         blockLabels.addView(blockTitle);

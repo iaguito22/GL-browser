@@ -41,7 +41,6 @@ import java.nio.charset.StandardCharsets;
  * borderless floating pill bar, Space vector icons, and rock-solid drag-to-dismiss sheets.
  */
 public final class MainActivity extends Activity {
-    private static final long BACKGROUND_HIBERNATE_MS = 15_000L;
     private static final int REQ_EXPORT_SYNC = 1001;
     private static final int REQ_IMPORT_SYNC = 1002;
     private static final String PREFS_NAME = "gl_prefs";
@@ -63,7 +62,6 @@ public final class MainActivity extends Activity {
     private FindBarView findBar;
 
     private int scrollAccum;
-    private long backgroundedAtMs;
     private int sysTopInset;
     private int sysBottomInset;
     private int imeBottomInset;
@@ -313,20 +311,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        backgroundedAtMs = System.currentTimeMillis();
-        engine.onPause();
+        engine.onStop();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        if (backgroundedAtMs > 0L && (System.currentTimeMillis() - backgroundedAtMs) >= BACKGROUND_HIBERNATE_MS) {
-            engine.hibernateForBackground();
-            engine.resumeFromBackground();
-        } else {
-            engine.onResume();
-        }
-        backgroundedAtMs = 0L;
+        engine.onStart();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) engine.closeKept(level >= TRIM_MEMORY_BACKGROUND);
     }
 
     private void launchExportSync() {
@@ -737,9 +734,9 @@ public final class MainActivity extends Activity {
                 sp.tabs.size());
     }
 
-    private void snapshotCurrentTab() {
+    private void snapshotCurrentTab(boolean leaving) {
         BrowserState.Tab active = state.activeTab();
-        Bitmap bmp = engine.captureThumbnail();
+        Bitmap bmp = engine.captureThumbnail(leaving);
         if (bmp != null) {
             if (active.thumbnail != null && !active.thumbnail.isRecycled()) {
                 active.thumbnail.recycle();
@@ -749,7 +746,7 @@ public final class MainActivity extends Activity {
     }
 
     private void switchToTab(int spaceIdx, int tabIdx) {
-        snapshotCurrentTab();
+        snapshotCurrentTab(true);
         state.setActiveTab(spaceIdx, tabIdx);
         engine.loadTab(state.activeTab());
         bottomBar.setHidden(false);
@@ -766,7 +763,7 @@ public final class MainActivity extends Activity {
     private void openUrlInCurrentOrNewTab(String rawInput, boolean newTab, boolean incognito) {
         String url = GLCore.resolveUrl(rawInput);
         if (newTab) {
-            snapshotCurrentTab();
+            snapshotCurrentTab(true);
             state.addTab(url, GLCore.displayHost(url), true).incognito = incognito;
             engine.loadTab(state.activeTab());
         } else {
@@ -775,6 +772,11 @@ public final class MainActivity extends Activity {
         bottomBar.setHidden(false);
         applyWebViewBottomLayout(false);
         syncChrome();
+    }
+
+    private int hibernateInactive() {
+        engine.closeKept(true);
+        return state.hibernateInactive();
     }
 
     private void saveNtpPrefs() {
@@ -825,7 +827,7 @@ public final class MainActivity extends Activity {
             }
             if (progress == 100 && !BrowserState.START_URL.equals(engine.getCurrentUrl())) {
                 engine.getView().postDelayed(() -> {
-                    snapshotCurrentTab();
+                    snapshotCurrentTab(false);
                     syncChrome();
                 }, 260);
             }
@@ -890,7 +892,7 @@ public final class MainActivity extends Activity {
     private final class BarListener implements FloatingBottomBar.Listener {
         @Override
         public void onTabsClicked() {
-            snapshotCurrentTab();
+            snapshotCurrentTab(false);
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
             tabSwitcher.show(state);
         }
@@ -1019,7 +1021,7 @@ public final class MainActivity extends Activity {
         public void onToggleAdBlock(boolean enabled) {
             state.blocking = enabled;
             GLCore.setAdblockLevel(enabled ? state.adblockLevel : 0);
-            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (381 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (409 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
         }
 
         @Override
@@ -1044,7 +1046,7 @@ public final class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "Cache & cookies cleared", Toast.LENGTH_SHORT).show();
                 }
                 @Override public void onHibernateInactive() {
-                    int n = state.hibernateInactive();
+                    int n = hibernateInactive();
                     Toast.makeText(MainActivity.this, n + " tab(s) hibernated", Toast.LENGTH_SHORT).show();
                 }
                 @Override public void onExportSync() { launchExportSync(); }
@@ -1079,6 +1081,7 @@ public final class MainActivity extends Activity {
             boolean wasActive = (spaceIdx == state.currentSpace && tabIdx == state.activeSpace().selected);
             state.closeTab(spaceIdx, tabIdx);
             if (wasActive) engine.loadTab(state.activeTab());
+            engine.keepTick();
             syncChrome();
         }
         @Override public void onNewTab() { omniboxSheet.show(state, "", true); }
@@ -1092,7 +1095,7 @@ public final class MainActivity extends Activity {
             syncChrome();
         }
         @Override public void onHibernateInactive() {
-            int count = state.hibernateInactive();
+            int count = hibernateInactive();
             Toast.makeText(MainActivity.this, state.sleepingCount + " tab(s) sleeping (" + count + " newly)", Toast.LENGTH_SHORT).show();
             tabSwitcher.refresh();
         }
@@ -1122,7 +1125,7 @@ public final class MainActivity extends Activity {
         public void onQuickAction(String actionId) {
             switch (actionId) {
                 case "hibernate":
-                    int n = state.hibernateInactive();
+                    int n = hibernateInactive();
                     Toast.makeText(MainActivity.this, n + " tab(s) hibernated", Toast.LENGTH_SHORT).show();
                     break;
                 case "night_shade":
