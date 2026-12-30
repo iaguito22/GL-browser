@@ -672,6 +672,8 @@ static RectF cardRect() {
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
+    else if (chromeShown() && (!win || (!IsZoomed(win) && !IsWindowArranged(win))))
+        top = std::max(pad, 14.f); // Give the top edge a draggable strip above the page while the sidebar is open.
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
     return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - pad)};
