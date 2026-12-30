@@ -676,7 +676,16 @@ static RectF cardRect() {
         top = std::max(pad, 14.f); // Give the top edge a draggable strip above the page while the sidebar is open.
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
-    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - pad)};
+    float bot = pad;
+    if (!chromeShown() && !isHorizontal() && side <= SIDE_MIN + 0.5f) {
+        float e = std::max(pad, SIDE_MIN);
+        left = e;
+        right = width - e;
+        bot = e;
+        if (!findOpen && !compactFloatPillVisible())
+            top = e;
+    }
+    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - bot)};
 }
 // Splits a page area into the primary and secondary panes.
 static void splitPanes(const RectF &card, RectF &a, RectF &b) {
