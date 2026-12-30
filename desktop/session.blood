@@ -1,5 +1,10 @@
 namespace lumen
 
+pub const MAX_SPACES: u64 = 9
+pub const MAX_FAVORITES: u64 = 8
+pub const MAX_RECENT: u64 = 48
+const HIBERNATE_NS: u64 = 15000000000
+
 @derive(std.Json)
 pub struct Page {
     url: str
@@ -56,7 +61,7 @@ pub fn active(s: Session) -> u64 {
 
 pub fn add_space(mut s: Session) {
     let n = s.spaces.len()
-    if n < 9 {
+    if n < MAX_SPACES {
         s.spaces.push(Space { name: "Space ${n + 1}" })
         s.current = n
     }
@@ -100,7 +105,7 @@ pub fn visibility(mut lease: Lease, hidden: bool) needs { std.sys.Clock } {
 
 pub fn expired(lease: Lease) -> bool needs { std.sys.Clock } {
     let .Some(since) = lease.hidden_since else { return false }
-    lease.owner != 0 && std.sys.Clock.now() - since >= 15000000000
+    lease.owner != 0 && std.sys.Clock.now() - since >= HIBERNATE_NS
 }
 
 pub fn reconcile(mut lease: Lease, target: u64) -> bool {

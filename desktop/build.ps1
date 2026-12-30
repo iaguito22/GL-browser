@@ -9,7 +9,9 @@ blood check
 if ($LASTEXITCODE) {throw 'Check failed'}
 blood test
 if ($LASTEXITCODE) {throw 'Tests failed'}
-blood lint
+blood test --release --seeds 128
+if ($LASTEXITCODE) {throw 'Seeded release tests failed'}
+blood lint --dead
 if ($LASTEXITCODE) {throw 'Lint failed'}
-blood build -o Lumen.exe
+blood build --release --opt s -o Lumen.exe
 if ($LASTEXITCODE) {throw 'Build failed'}

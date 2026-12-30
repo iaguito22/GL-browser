@@ -38,6 +38,16 @@ pub fn bench_restore_100(mut b: std.perf.Bencher) -> u64 {
     count
 }
 
+pub fn bench_adblock(mut b: std.perf.Bencher) -> u64 {
+    let hits: u64 = 0
+    while b.step() {
+        if blocked_host("ads.doubleclick.net") { hits += 1 }
+        if blocked_host("blood-lang.org") { hits += 1 }
+        let _ = hits.black_box()
+    }
+    hits
+}
+
 pub fn profile_session() -> u8 {
     let s = populated()
     let lease = Lease {}
@@ -55,9 +65,19 @@ priv fn switch_hot(mut s: Session, mut l: Lease) {
     let _ = reconcile(mut l, active(s))
 }
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn block_hot(host: str) -> bool {
+    blocked_host(host)
+}
+
 test "switching 100 tabs does not allocate or copy buffers" {
     let s = populated()
     let l = Lease {}
     for _ in 0..100 { switch_hot(mut s, mut l) }
     assert l.owner == 100
+}
+
+test "ad blocker host check does not allocate or copy buffers" {
+    assert block_hot("AD.DoubleClick.NET")
+    assert !block_hot("blood-lang.org")
 }

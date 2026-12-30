@@ -12,6 +12,16 @@ extern service Desktop {
     fn finish() = "lumen_finish"
 }
 
+const URL_BUF_LEN: u64 = 8192
+const TITLE_BUF_LEN: u64 = 1024
+
+const FLAG_SIDEBAR: u64 = 1
+const FLAG_BLOCKING: u64 = 2
+const FLAG_FOLDED: u64 = 4
+const FLAG_PAUSED: u64 = 8
+const FLAG_REUSE: u64 = 16
+const FLAG_TITLE_UPDATE: u64 = 32
+
 @export("lumen_blocked")
 pub fn filter(host: [u8]) -> bool {
     let name = std.text.from_utf8_slice(host) ?? return false
@@ -22,16 +32,16 @@ pub fn filter(host: [u8]) -> bool {
 priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     let w = s.current
     let flags: u64 = 0
-    if s.sidebar { flags += 1 }
-    if s.blocking { flags += 2 }
-    if s.spaces[w].folded { flags += 4 }
-    if paused { flags += 8 }
+    if s.sidebar { flags += FLAG_SIDEBAR }
+    if s.blocking { flags += FLAG_BLOCKING }
+    if s.spaces[w].folded { flags += FLAG_FOLDED }
+    if paused { flags += FLAG_PAUSED }
     let reuse = match code {
         1 | 6 | 9 | 12 | 13 | 14 | 15 | 16 | 33 | 34 => true,
         _ => false,
     }
-    if reuse { flags += 16 }
-    if code == 30 { flags += 32 }
+    if reuse { flags += FLAG_REUSE }
+    if code == 30 { flags += FLAG_TITLE_UPDATE }
     Desktop.begin(w, s.spaces[w].selected, flags)
     if reuse { Desktop.present(); return }
     if code == 30 {
@@ -78,8 +88,8 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
     let hidden = false
-    let data = Vec.filled<u8>(32768, 0)
-    let title = Vec.filled<u8>(2048, 0)
+    let data = Vec.filled<u8>(URL_BUF_LEN, 0)
+    let title = Vec.filled<u8>(TITLE_BUF_LEN, 0)
     publish(s, paused, 0)
     if !paused { sync_view(s, mut lease, active(s), false) }
     if active(s) == 0 { Desktop.control(10) }

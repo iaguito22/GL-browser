@@ -14,8 +14,8 @@ import psutil
 u = c.windll.user32
 root = pathlib.Path(__file__).resolve().parent
 exe = root / "Lumen.exe"
-output = root / "qa"
-output.mkdir(exist_ok=True)
+output = pathlib.Path(os.environ.get("LUMEN_QA_DIR", root / "qa"))
+output.mkdir(parents=True, exist_ok=True)
 u.SetThreadDpiAwarenessContext(c.c_void_p(-1))
 
 
@@ -184,7 +184,7 @@ if __name__ == "__main__":
             assert not visible("Static")
             assert not psutil.Process(proc.pid).children(recursive=True)
             observed.clear()
-            click(100, 391)
+            click(100, 339)
             assert observed.wait(5), "wake did not scroll the page"
             wait(lambda: visible("Static") and title().startswith("first 875"))
             keyboard(83)
@@ -195,16 +195,17 @@ if __name__ == "__main__":
             wait(lambda: not visible("Static"))
             keyboard(49)
             wait(lambda: visible("Static"))
+            time.sleep(.35)
             keyboard(76)
             enter(base + "/third")
             wait(lambda: title().startswith("third"))
-            click(148, 27)
+            click(140, 26)
             wait(lambda: title().startswith("first"))
-            click(181, 27)
+            click(172, 26)
             wait(lambda: title().startswith("third"))
             keyboard(87)
             wait(lambda: title().startswith("second"))
-            click(100, 391, 517)
+            click(100, 339, 517)
             time.sleep(.85)
             assert session()["spaces"][0]["tabs"][0]["pinned"]
             close()

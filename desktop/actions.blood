@@ -1,27 +1,28 @@
 namespace lumen
 
-// Actions 1..19 correspond to sidebar and palette rows. All indexes are
+priv fn focus_tab(mut w: Space, index: u64) {
+    w.selected = index
+    if w.tabs[index].pinned { w.folded = false }
+}
+
+// Actions 1..21 correspond to sidebar and palette rows. All indexes are
 // checked again here since a WebView callback can invalidate a pending row.
 pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
     let w = s.current
     let i = s.spaces[w].selected
     let n = s.spaces[w].tabs.len()
     match code {
-        1 => if index < n {
-            s.spaces[w].selected = index
-            if s.spaces[w].tabs[index].pinned { s.spaces[w].folded = false }
-        },
+        1 => if index < n { focus_tab(mut s.spaces[w], index) },
         2 => close_tab(mut s.spaces[w], index),
         3 => if index < s.spaces.len() { s.current = index },
         4 => if index < s.favorites.len() {
-            let page = s.favorites[index].clone()
             for j in 0..n {
-                if s.spaces[w].tabs[j].page.url == page.url {
-                    s.spaces[w].selected = j
-                    if s.spaces[w].tabs[j].pinned { s.spaces[w].folded = false }
+                if s.spaces[w].tabs[j].page.url == s.favorites[index].url {
+                    focus_tab(mut s.spaces[w], j)
                     return
                 }
             }
+            let page = s.favorites[index].clone()
             open_tab(mut s, move page)
         },
         5 => if index < n {
@@ -52,7 +53,10 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             open_tab(mut s, move p)
         },
         18 => s.recent.clear(),
-        19 => if !text.is_empty() && text.len() <= 80 { s.spaces[w].name = text.clone() },
+        19 => {
+            let name = text.trim()
+            if !name.is_empty() && name.len() <= 80 { s.spaces[w].name = name.clone() }
+        },
         20 => if index < s.favorites.len() { let _ = s.favorites.try_remove(index) },
         21 => close_tab(mut s.spaces[w], i),
         _ => {},

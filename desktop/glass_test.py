@@ -39,8 +39,21 @@ def compare(prefix):
     center = (int(warm.width * .9), y)
     a, b = warm.getpixel(edge), cool.getpixel(edge)
     print(prefix, "sidebar", a, b, "content", warm.getpixel(center), cool.getpixel(center))
-    assert a[0] - b[0] > 15 and b[2] - a[2] > 15, "expected the backdrop to tint the sidebar"
-    assert warm.getpixel(center) == cool.getpixel(center), "backdrop changed the content"
+    if prefix == "":
+        cx = warm.width // 2
+        m_input = (cx, int(warm.height * .32))
+        m_body = (cx, int(warm.height * .66))
+        wi, ci = warm.getpixel(m_input), cool.getpixel(m_input)
+        wb, cb = warm.getpixel(m_body), cool.getpixel(m_body)
+        print("command bar input", wi, ci, "body", wb, cb)
+        assert a[0] - b[0] > 15 and b[2] - a[2] > 15, "expected the backdrop to tint the sidebar"
+        wc, cc = warm.getpixel(center), cool.getpixel(center)
+        assert wc[0] - cc[0] > 5 and cc[2] - wc[2] > 5, "expected the backdrop to tint the empty card"
+        assert wi[0] - ci[0] > 2 and ci[2] - wi[2] > 2, "expected the backdrop to tint the command bar input"
+        assert wb[0] - cb[0] > 2 and cb[2] - wb[2] > 2, "expected the backdrop to tint the command bar body"
+    else:
+        assert a[0] - b[0] > 15 and b[2] - a[2] > 15, "expected the backdrop to tint the sidebar"
+        assert warm.getpixel(center) == cool.getpixel(center), "backdrop changed the content"
 
 
 if __name__ == "__main__":

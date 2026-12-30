@@ -1,5 +1,6 @@
 #pragma once
 #include "host.hpp"
+#include <WebView2EnvironmentOptions.h>
 
 static void metadata() {
     if (!web || !owner)
@@ -25,13 +26,20 @@ static vector<wstring> patterns;
 extern "C" void lumen_block_rule(Bytes domain, size_t n) {
     patterns.push_back(L"*://*" + wide(domain, n) + L"/*");
 }
+static void syncMemoryTarget() {
+    ComPtr<ICoreWebView2_19> v19;
+    if (web && SUCCEEDED(web.As(&v19))) {
+        bool low = minimized || paused || !owner;
+        v19->put_MemoryUsageTargetLevel(low ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                                            : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    }
+}
 static void installFilter() {
     if (!web)
         return;
     // Only matched subresources cross the COM boundary. Recheck exact host in Blood.
-    for (const auto &pattern : patterns) {
+    for (const auto &pattern : patterns)
         web->AddWebResourceRequestedFilter(pattern.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-    }
     EventRegistrationToken t;
     web->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>([](auto *, auto *a) -> HRESULT {
@@ -73,6 +81,7 @@ static void attach() {
     ComPtr<ICoreWebView2Profile> profile;
     if (SUCCEEDED(web.As(&v13)) && SUCCEEDED(v13->get_Profile(&profile)))
         profile->put_PreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
+    syncMemoryTarget();
     installFilter();
     controller->add_AcceleratorKeyPressed(
         Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([id](auto *, auto *a) -> HRESULT {
@@ -169,7 +178,7 @@ static void attach() {
                            &t);
 }
 static void updateView() {
-    bool show = controller && !mode && !failed && owner && !paused && !IsIconic(win);
+    bool show = controller && !mode && !modalClosing && !failed && owner && !paused && !IsIconic(win);
     if (pendingBlur && mode && !IsIconic(win))
         return;
     if (controller)
@@ -199,8 +208,14 @@ static void targetView() {
         return;
     if (!env) {
         initializing = true;
+        auto options = Make<CoreWebView2EnvironmentOptions>();
+        if (options) {
+            options->put_AdditionalBrowserArguments(
+                L"--disable-background-networking --disable-default-apps --disable-component-update "
+                L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion");
+        }
         auto hr = CreateCoreWebView2EnvironmentWithOptions(
-            nullptr, (folder + L"\\WebView").c_str(), nullptr,
+            nullptr, (folder + L"\\WebView").c_str(), options.Get(),
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [](HRESULT hr, ICoreWebView2Environment *e) -> HRESULT {
                     initializing = false;
@@ -239,7 +254,7 @@ static void targetView() {
                        updateView();
                        if (FAILED(web->Navigate(address.c_str())))
                            report(L"Invalid address");
-                       if (!mode)
+                       if (!mode && !modalClosing)
                            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                        return S_OK;
                    })
@@ -262,8 +277,11 @@ extern "C" void lumen_render(U id, Bytes u, size_t n, U y) {
     if (owner) {
         loading = true;
         targetView();
-    } else if (!creating)
+    } else if (!creating) {
         env.Reset();
+        releaseDrawCache();
+        trimWorkingSet();
+    }
     redraw();
 }
 static void blurPage() {
@@ -273,7 +291,7 @@ static void blurPage() {
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &capture)))
         return;
     pendingBlur = true;
-    SetTimer(win, 35, 140, nullptr);
+    SetTimer(win, TIMER_BLUR, 140, nullptr);
     web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, capture.Get(),
                         Callback<ICoreWebView2CapturePreviewCompletedHandler>([capture, id = ++blurToken](
                                                                                   HRESULT hr) -> HRESULT {
@@ -290,7 +308,7 @@ static void blurPage() {
                                 g.DrawImage(&image, 0, 0, 48, 32);
                             }
                             preview = std::move(thumb);
-                            PostMessageW(win, WM_TIMER, 35, 0);
+                            PostMessageW(win, WM_TIMER, TIMER_BLUR, 0);
                             return S_OK;
                         }).Get());
 }

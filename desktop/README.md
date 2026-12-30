@@ -22,7 +22,7 @@ La compilación se probó en Windows 11 con WebView2 Runtime, las bibliotecas de
 | Crear o renombrar Space | Botón + inferior o engranaje y Rename space |
 | Bloqueo e historial | Engranaje inferior izquierdo |
 
-Puedes arrastrar la ventana desde un hueco de la barra lateral o desde el borde superior. El marco usa el material acrílico de Windows y responde al fondo del escritorio. Con el efecto desactivado o en alto contraste, el sistema puede mostrar un fondo sólido. La página mantiene su opacidad. La barra de comandos utiliza una miniatura temporal de 48 × 32 de la vista cuando está disponible y un fondo local difuminado en caso contrario.
+Puedes arrastrar la ventana desde un hueco de la barra lateral o desde el borde superior. El marco, la tarjeta vacía y la barra de comandos usan cristal acrílico translúcido de Windows que responde suavemente al fondo del escritorio. Con el efecto desactivado o en alto contraste, el sistema puede mostrar un fondo sólido. La página web activa mantiene su opacidad. La barra de comandos utiliza una miniatura temporal de 48 × 32 de la vista cuando está disponible o una malla atmosférica de 24 × 18 en caso contrario, con entrada de texto transparente integrada y sombra ambiental en caché.
 
 ## Memoria y sesión
 
@@ -32,7 +32,7 @@ Cambiar de pestaña destruye el controlador anterior. Una pestaña inactiva cons
 
 La recarga puede perder formularios sin enviar, reproducción, historial de atrás y adelante y estado de JavaScript. El desplazamiento se intenta restaurar en el documento principal. Puede variar en aplicaciones con scroll interno o contenido que tarda en cargar. Durante la captura del desplazamiento hay un límite de espera de 180 ms.
 
-El perfil se guarda en `%LOCALAPPDATA%\Lumen`. `session.json` contiene las pestañas, hasta 9 Spaces, 8 favoritos y las 48 direcciones recientes en texto plano. La escritura es atómica y se agrupa durante 650 ms. Los Spaces comparten el perfil de WebView2 y las cookies. Limpiar el historial de sugerencias solo borra la lista reciente de Lumen. El bloqueo básico filtra solicitudes secundarias de nueve dominios y sus subdominios. Los documentos principales están exentos.
+El perfil se guarda en `%LOCALAPPDATA%\Lumen`. `session.json` contiene las pestañas, hasta 9 Spaces, 8 favoritos y las 48 direcciones recientes en texto plano. La escritura es atómica y se agrupa durante 650 ms. Los Spaces comparten el perfil de WebView2 y las cookies. Limpiar el historial de sugerencias solo borra la lista reciente de Lumen. El bloqueo básico filtra solicitudes secundarias de 24 dominios y sus subdominios. Los documentos principales están exentos.
 
 ## Compilación desde las fuentes
 
@@ -71,20 +71,20 @@ python glass_test.py
 
 ## Resultados en este equipo
 
-El ejecutable ocupa 636 416 bytes. La ventana inicial respondió en 57 ms en la última prueba larga. La medición incluye crear el proceso y esperar a que la ventana sea visible y atienda un mensaje. La carga de red y la puesta en marcha de WebView2 ocurren después, al abrir una dirección.
+El ejecutable ocupa 608 256 bytes (compilado con `blood build --release --opt s`). La ventana inicial respondió en 32,3 ms en la prueba larga final (28,9–53,6 ms en reinicios). La medición incluye crear el proceso y esperar a que la ventana sea visible y atienda un mensaje. La carga de red y la puesta en marcha de WebView2 ocurren después, al abrir una dirección.
 
 | Escenario | Privada de Lumen | Residente de Lumen | Privada de procesos web |
 | --- | ---: | ---: | ---: |
-| Ventana inicial | 5,59 MiB | 18,50 MiB | 0 MiB |
-| Una página local | 6,98 MiB | 27,68 MiB | 127,01 MiB |
-| Dos pestañas tras un cambio | 7,07 MiB | 27,86 MiB | 168,78 MiB |
-| Hibernación manual | 8,36 MiB | 29,13 MiB | 0 MiB |
-| Restauración de 100 pestañas | 6,96 MiB | 26,79 MiB | 131,07 MiB |
+| Ventana inicial | 11,50 MiB | 24,00 MiB | 0 MiB |
+| Una página local | 7,03 MiB | 27,93 MiB | 130,34 MiB |
+| Dos pestañas tras un cambio | 7,14 MiB | 28,93 MiB | 162,94 MiB |
+| Hibernación manual | 7,28 MiB | 5,69 MiB | 0 MiB |
+| Restauración de 100 pestañas | 6,93 MiB | 26,83 MiB | 137,11 MiB |
 
-Son muestras puntuales de psutil. La memoria privada y la residente se solapan. WebView2 usó seis procesos con una sola página local activa, de los cuales uno era el renderizador. En sitios con otros orígenes, vídeo o marcos internos, el motor puede usar más procesos y memoria.
+Son muestras puntuales de psutil (`LUMEN_LONG_TEST=1`). La memoria privada y la residente se solapan. Al hibernar se recorta el working set del proceso anfitrión (`5,69 MiB` residentes) y se cierran todos los procesos web. WebView2 usó seis procesos con una sola página local activa, de los cuales uno era el renderizador. En sitios con otros orígenes, vídeo o marcos internos, el motor puede usar más procesos y memoria.
 
-Pasaron las nueve pruebas de Blood y las seis propiedades con 128 semillas por propiedad. La prueba de escritorio confirmó desde el propio documento la recuperación de 875 píxeles de desplazamiento tras cambiar de pestaña y reabrir el programa. También verificó la liberación de los procesos web al hibernar.
+Pasaron las 10 pruebas de Blood, las 6 propiedades con 128 semillas por propiedad (768 casos nativos en release) y `blood lint --dead` con cero hallazgos y cero código muerto. La prueba de escritorio confirmó desde el propio documento la recuperación de 875 píxeles de desplazamiento tras cambiar de pestaña y reabrir el programa, la hibernación tras 15 s minimizado y la restauración de 100 pestañas con un único proceso renderizador. `glass_test.py` confirmó la respuesta acrílica al fondo cálido/frío en la barra lateral (`(96, 52, 34)` frente a `(43, 64, 88)`), la tarjeta vacía (`(96, 62, 46)` frente a `(66, 69, 77)`) y la barra de comandos (entrada `(68, 57, 58)` frente a `(59, 59, 68)` y cuerpo `(50, 33, 28)` frente a `(38, 36, 39)`), manteniendo la opacidad exacta de la página web activa (`(60, 119, 127)` en ambos).
 
-En nueve muestras de `blood bench`, la mediana al deserializar y validar una sesión de 100 pestañas fue 20,88 µs. La transición de selección y asignación del modelo midió 3,73 ns sin dibujar ni cargar la web. El test de presupuesto limita esta operación a cero asignaciones y cero copias de buffers de Blood. En Windows, el perfilador de Blood 0.0.26 solo da información estática de asignaciones. Los datos de memoria de la tabla proceden de los procesos reales.
+En nueve muestras de `blood bench` (`-O3`), la mediana al deserializar y validar una sesión de 100 pestañas fue 20,91 µs (p95 21,55 µs). La transición de selección y asignación del modelo midió 3,67 ns (p95 3,73 ns), el comprobador de bloqueo sobre 24 reglas midió 23,43 ns (p95 24,06 ns) y `bench_startup` midió 49,34 ns (p95 50,95 ns). Los tests `@budget` limitan el cambio de pestaña y el comprobador de bloqueo a cero asignaciones y cero copias de buffers de Blood. En Windows, el perfilador de Blood 0.0.26 solo da información estática de asignaciones. Los datos de memoria de la tabla proceden de los procesos reales.
 
 Los avisos de Blood y WebView2 se incluyen en `licenses`.

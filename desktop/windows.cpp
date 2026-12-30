@@ -3,6 +3,7 @@
 #include "chrome.hpp"
 
 static HANDLE lockFile = INVALID_HANDLE_VALUE;
+
 static void applyGlass(HWND window) {
     HIGHCONTRASTW contrast = {};
     contrast.cbSize = sizeof(contrast);
@@ -16,6 +17,27 @@ static void applyGlass(HWND window) {
         glass = false;
     InvalidateRect(window, nullptr, FALSE);
 }
+static void layoutPanelOnly() {
+    if (!panel || IsIconic(win))
+        return;
+    RECT r;
+    GetClientRect(win, &r);
+    int pw = std::max<int>(1, int(r.right) - px(side) - px(8));
+    int ph = std::max<int>(1, int(r.bottom) - 2 * px(8));
+    MoveWindow(panel, px(side), px(8), pw, ph, TRUE);
+    if (pw != lastPanelW || ph != lastPanelH || dpi != lastPanelDpi) {
+        HRGN rgn = CreateRoundRectRgn(0, 0, pw + 1, ph + 1, px(22), px(22));
+        if (rgn && !SetWindowRgn(panel, rgn, TRUE))
+            DeleteObject(rgn);
+        lastPanelW = pw;
+        lastPanelH = ph;
+        lastPanelDpi = dpi;
+    }
+    if (controller && IsWindowVisible(panel)) {
+        RECT cr{0, 0, pw, ph};
+        controller->put_Bounds(cr);
+    }
+}
 static void layout() {
     if (!panel || !edit || IsIconic(win))
         return;
@@ -23,10 +45,17 @@ static void layout() {
     GetClientRect(win, &r);
     width = r.right / dpi;
     height = r.bottom / dpi;
-    side = sidebar ? 248.f : 8.f;
-    int w = r.right - px(side) - px(8), h = r.bottom - 2 * px(8);
-    MoveWindow(panel, px(side), px(8), w, h, TRUE);
-    SetWindowRgn(panel, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(22), px(22)), TRUE);
+    float targetSide = sidebar ? SIDE_W : SIDE_MIN;
+    sideSpring.target = targetSide;
+    if (!animEnabled || !IsWindowVisible(win)) {
+        sideSpring.snap(targetSide);
+        side = targetSide;
+    } else if (std::abs(sideSpring.pos - targetSide) > 0.35f) {
+        kickAnim();
+    } else {
+        side = targetSide;
+    }
+    layoutPanelOnly();
     if (mode)
         suggestions();
     updateView();
@@ -35,9 +64,157 @@ static void layout() {
 static void fonts() {
     if (editFont)
         DeleteObject(editFont);
-    editFont = CreateFontW(-px(18), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
-                           L"Segoe UI");
+    editFont = CreateFontW(-px(17.5f), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
+                           0, L"Segoe UI");
     SendMessageW(edit, WM_SETFONT, WPARAM(editFont), TRUE);
+}
+static void kickAnim() {
+    if (animActive || minimized)
+        return;
+    lastQpcSec = nowSec();
+    animActive = true;
+    SetTimer(win, TIMER_ANIM, 12, nullptr);
+}
+static void tickAnim() {
+    double now = nowSec();
+    float dt = std::clamp(float(now - lastQpcSec), 0.001f, 0.05f);
+    lastQpcSec = now;
+    bool more = false;
+    bool fullDirty = false;
+    bool sideDirty = false;
+    bool modalDirty = false;
+
+    // 1. Sidebar collapse/expand spring.
+    if (sideSpring.step(dt)) {
+        side = sideSpring.pos;
+        layoutPanelOnly();
+        fullDirty = true;
+        more = true;
+    } else if (side != sideSpring.target) {
+        side = sideSpring.target;
+        layoutPanelOnly();
+        fullDirty = true;
+    }
+
+    // 2. Command Bar open/close spring (full card repaints so backdrop dimmer stays seamless).
+    float prevModalPos = modalSpring.pos;
+    if (modalSpring.step(dt)) {
+        fullDirty = true;
+        more = true;
+    } else if (modalClosing) {
+        modalClosing = false;
+        modalSpring.snap(0.f);
+        preview.reset();
+        resetModalShadow();
+        updateView();
+        if (controller && !paused)
+            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        else
+            SetFocus(win);
+        fullDirty = true;
+    } else if (std::abs(modalSpring.pos - prevModalPos) > 0.0001f) {
+        fullDirty = true;
+    }
+
+    // 3. Command Bar selection pill glide (across any distance!).
+    if (rowSpring.step(dt)) {
+        modalDirty = true;
+        more = true;
+    }
+
+    // 4. Active tab pill glide.
+    if (tabPillValid && tabPillSpring.step(dt)) {
+        sideDirty = true;
+        more = true;
+    }
+
+    // 5. Space switch ambient gradient crossfade.
+    if (spaceBlend < 1.f) {
+        spaceBlend = std::min(1.f, spaceBlend + dt * 3.8f);
+        fullDirty = true;
+        if (spaceBlend < 1.f)
+            more = true;
+    }
+
+    // 6. Hover fade & Favorites 1.045x micro-pop scale + traffic-light bloom.
+    float ease = 1.f - expf(-16.f * dt);
+    bool tTarget = !mode && RectF{8.f, 12.f, 64.f, 28.f}.Contains(mx / dpi, my / dpi);
+    float tGoal = tTarget ? 1.f : 0.f;
+    if (std::abs(trafficHover - tGoal) > 0.008f) {
+        trafficHover += (tGoal - trafficHover) * ease;
+        if (std::abs(trafficHover - tGoal) <= 0.008f)
+            trafficHover = tGoal;
+        else
+            more = true;
+        sideDirty = true;
+    }
+    int cols = favs.size() > 6 ? 4 : 3;
+    float fw = (side - 20.f - 7.f * float(cols - 1)) / float(cols);
+    for (int i = 0; i < 8; i++) {
+        float goal = 0.f;
+        if (!mode && i < int(favs.size())) {
+            RectF r{10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
+            if (r.Contains(mx / dpi, my / dpi))
+                goal = 1.f;
+        }
+        if (std::abs(favHover[i] - goal) > 0.008f) {
+            favHover[i] += (goal - favHover[i]) * ease;
+            if (std::abs(favHover[i] - goal) <= 0.008f)
+                favHover[i] = goal;
+            else
+                more = true;
+            sideDirty = true;
+        }
+    }
+
+    // 7. Hibernation sleep moon breathing pulse (tightly invalidated at ~20fps — zero 4.5MB full-frame churn!).
+    static double lastBreathSec = 0.0;
+    if (paused && !minimized && !mode) {
+        if (now - lastBreathSec >= 0.05) {
+            lastBreathSec = now;
+            breathPhase += 0.12f;
+            if (breathPhase > 6.2831853f)
+                breathPhase -= 6.2831853f;
+            float cx = side + std::max(1.f, width - side - 8.f) * 0.5f, cy = height * 0.5f;
+            RECT cardMoon{px(cx - 120.f), px(cy - 18.f), px(cx - 82.f), px(cy + 18.f)};
+            InvalidateRect(win, &cardMoon, FALSE);
+            if (tabPillValid && sidebar) {
+                RECT sideMoon{px(side - 44.f), px(tabPillSpring.pos + 2.f), px(side - 10.f),
+                              px(tabPillSpring.pos + 36.f)};
+                InvalidateRect(win, &sideMoon, FALSE);
+            }
+        }
+        more = true;
+    }
+
+    // 8. Owner-drawn caret blink while Command Bar is focused.
+    if (mode && GetFocus() == edit) {
+        bool nextCaret = (int((now - caretEpoch) / 0.53) % 2) == 0;
+        if (nextCaret != caretOn) {
+            caretOn = nextCaret;
+            invalidateModalHeader();
+        }
+        more = true;
+    }
+
+    if (fullDirty) {
+        redraw();
+    } else {
+        if (sideDirty) {
+            RECT r{0, 0, px(side) + 2, px(height)};
+            InvalidateRect(win, &r, FALSE);
+        }
+        if (modalDirty) {
+            RECT r{px(modal.X - 30.f), px(modal.Y - 30.f), px(modal.GetRight() + 30.f),
+                   px(modal.GetBottom() + 42.f)};
+            InvalidateRect(win, &r, FALSE);
+        }
+    }
+
+    if (!more) {
+        KillTimer(win, TIMER_ANIM);
+        animActive = false;
+    }
 }
 static void nav(int k) {
     if (!web)
@@ -105,23 +282,14 @@ static void click(int a, int i) {
         enqueue(Event(a, i));
     }
 }
+static void pokeCaret() {
+    caretEpoch = nowSec();
+    caretOn = true;
+    invalidateModalHeader();
+    if (mode)
+        kickAnim();
+}
 static LRESULT CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
-    if ((m == WM_PAINT || m == WM_PRINTCLIENT) && !GetWindowTextLengthW(h)) {
-        auto value = DefSubclassProc(h, m, w, l);
-        auto dc = m == WM_PRINTCLIENT ? HDC(w) : GetDC(h);
-        auto old = SelectObject(dc, editFont);
-        SetTextColor(dc, RGB(163, 160, 174));
-        SetBkMode(dc, TRANSPARENT);
-        RECT r;
-        GetClientRect(h, &r);
-        r.left += px(3);
-        DrawTextW(dc, mode == 90 ? L"Search actions" : L"Search with Google or enter address", -1, &r,
-                  DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        SelectObject(dc, old);
-        if (m == WM_PAINT)
-            ReleaseDC(h, dc);
-        return value;
-    }
     if (m == WM_GETDLGCODE)
         return DLGC_WANTALLKEYS;
     if (m == WM_KEYDOWN) {
@@ -141,11 +309,21 @@ static LRESULT CALLBACK editProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, D
         }
         if (w == 'A' && GetKeyState(VK_CONTROL) < 0) {
             SendMessageW(h, EM_SETSEL, 0, -1);
+            pokeCaret();
             return 0;
         }
+        auto res = DefSubclassProc(h, m, w, l);
+        pokeCaret();
+        return res;
     }
     if (m == WM_CHAR && (w == 13 || w == 27 || w == 1))
         return 0;
+    if (m == WM_KEYUP || m == WM_CHAR || m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_SETFOCUS ||
+        m == WM_KILLFOCUS || m == WM_PASTE || m == WM_CUT || (m == WM_MOUSEMOVE && (w & MK_LBUTTON))) {
+        auto res = DefSubclassProc(h, m, w, l);
+        pokeCaret();
+        return res;
+    }
     return DefSubclassProc(h, m, w, l);
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -184,19 +362,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 1;
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_SETTINGCHANGE:
+        updateAnimPref();
         applyGlass(h);
         break;
     case WM_PAINT:
         paint(h);
         return 0;
-    case WM_CTLCOLOREDIT:
-        SetTextColor(HDC(w), RGB(245, 244, 249));
-        SetBkColor(HDC(w), RGB(20, 18, 21));
-        return LRESULT(field);
     case WM_COMMAND:
         if (HWND(l) == edit && HIWORD(w) == EN_CHANGE && mode) {
             choice = 0;
             suggestions();
+            pokeCaret();
         }
         return 0;
     case WM_DPICHANGED: {
@@ -213,41 +389,48 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             controller->NotifyParentWindowPositionChanged();
         return 0;
     case WM_SIZE: {
-        static bool minimized = false;
         bool next = w == SIZE_MINIMIZED;
         if (next != minimized) {
             minimized = next;
-            if (next)
-                SetTimer(h, 34, 15030, nullptr);
-            else
-                KillTimer(h, 34);
-            ComPtr<ICoreWebView2_19> v19;
-            if (web && SUCCEEDED(web.As(&v19)))
-                v19->put_MemoryUsageTargetLevel(next ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-                                                     : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            if (next) {
+                SetTimer(h, TIMER_SLEEP, 15030, nullptr);
+                KillTimer(h, TIMER_ANIM);
+                animActive = false;
+                trimWorkingSet();
+            } else {
+                KillTimer(h, TIMER_SLEEP);
+                if (paused || mode)
+                    kickAnim();
+            }
+            syncMemoryTarget();
             enqueue(Event(next ? 32 : 33));
         }
         layout();
         return 0;
     }
     case WM_TIMER:
+        if (w == TIMER_ANIM) {
+            tickAnim();
+            return 0;
+        }
         KillTimer(h, w);
-        if (w == 31 || w == 34)
+        if (w == TIMER_SAVE || w == TIMER_SLEEP)
             enqueue(Event(w));
-        if (w == 35) {
+        if (w == TIMER_BLUR) {
             pendingBlur = false;
             updateView();
             redraw();
         }
-        if (w == 36 && mode)
-            animateChoice();
         return 0;
     case WM_CLOSE:
         enqueue(Event(0));
         return 0;
     case WM_MOUSELEAVE:
         mx = my = hover = -1;
-        redraw();
+        if (animEnabled && !mode)
+            kickAnim();
+        else
+            redraw();
         return 0;
     case WM_MOUSEMOVE: {
         if (mode && mx == GET_X_LPARAM(l) && my == GET_Y_LPARAM(l))
@@ -261,12 +444,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (i != hover) {
             hover = i;
             if (mode) {
-                if (i >= 0 && hits[i].action == 80) {
+                if (i >= 0 && hits[i].action == 80)
                     selectChoice(hits[i].index);
-                }
             } else {
-                RECT r{0, 0, px(side), px(height)};
+                RECT r{0, 0, px(side) + 2, px(height)};
                 InvalidateRect(h, &r, FALSE);
+                if (animEnabled)
+                    kickAnim();
             }
         }
         return 0;
@@ -274,12 +458,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCMOUSEMOVE:
         if (hover >= 0) {
             hover = mx = my = -1;
-            redraw();
+            if (animEnabled)
+                kickAnim();
+            else
+                redraw();
         }
         break;
     case WM_MOUSEWHEEL:
         if (!mode && sidebar) {
             offset = std::clamp(offset - GET_WHEEL_DELTA_WPARAM(w) * .65f, 0.f, limit);
+            tabPillValid = false;
             redraw();
         }
         return 0;
@@ -287,7 +475,6 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_RBUTTONUP:
     case WM_MBUTTONUP: {
         int i = atPoint(GET_X_LPARAM(l), GET_Y_LPARAM(l));
-
         if (i < 0) {
             if (mode && !modal.Contains(GET_X_LPARAM(l) / dpi, GET_Y_LPARAM(l) / dpi))
                 palette(0);
@@ -313,7 +500,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
+
 extern "C" bool lumen_start(Bytes path, size_t n) {
+    QueryPerformanceFrequency(&qpcFreq);
+    updateAnimPref();
     folder = wide(path, n);
     lockFile = CreateFileW((folder + L"\\session.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -359,12 +549,12 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     applyGlass(win);
     panel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, win,
                             nullptr, instance, nullptr);
-    // GDI edit controls do not write an alpha channel. Give just the input
-    // its own opaque surface so the system backdrop cannot bleed through.
+    // Keep the real Win32 EDIT control transparent (alpha=0) so native focus, IME,
+    // selection, clipboard, and UI automation work seamlessly while GDI+ renders
+    // crisp anti-aliased text directly onto the frosted translucent Command Bar!
     edit = CreateWindowExW(WS_EX_LAYERED, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, win, nullptr,
                            instance, nullptr);
-    SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
-    field = CreateSolidBrush(RGB(20, 18, 21));
+    SetLayeredWindowAttributes(edit, 0, 0, LWA_ALPHA);
     fonts();
     SendMessageW(edit, EM_SETLIMITTEXT, 8192, 0);
     SetWindowSubclass(edit, editProc, 1, 0);
@@ -372,17 +562,28 @@ extern "C" bool lumen_start(Bytes path, size_t n) {
     return true;
 }
 extern "C" void lumen_begin(U w, U i, U flags) {
-    if (space != int(w)) {
-        wall.reset();
-        offset = 0;
+    int nextSpace = int(w);
+    if (space != nextSpace) {
+        prevColorSpace = space;
+        space = nextSpace;
+        spaceBlend = animEnabled && IsWindowVisible(win) ? 0.f : 1.f;
+        offset = 0.f;
+        tabPillValid = false;
+        if (spaceBlend < 1.f)
+            kickAnim();
     }
-    reveal = reveal || space != int(w) || selected != int(i) || !(flags & 48);
-    space = int(w);
+    reveal = reveal || selected != int(i) || !(flags & 48);
     selected = int(i);
-    sidebar = flags & 1;
-    blocking = flags & 2;
-    folded = flags & 4;
-    paused = flags & 8;
+    sidebar = (flags & 1) != 0;
+    blocking = (flags & 2) != 0;
+    folded = (flags & 4) != 0;
+    bool nextPaused = (flags & 8) != 0;
+    if (nextPaused != paused) {
+        paused = nextPaused;
+        syncMemoryTarget();
+        if (paused)
+            kickAnim();
+    }
     if (flags & 16)
         return;
     recent.clear();
@@ -401,25 +602,30 @@ extern "C" void lumen_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
         title = host;
     if (k == 30 && current()) {
         tabs[selected] = {std::move(title), std::move(u), std::move(host), tabs[selected].pinned};
-    } else
+    } else {
         list.push_back({std::move(title), std::move(u), std::move(host), k == 5});
+    }
 }
 extern "C" void lumen_present() {
     SetWindowTextW(win, current() ? (tabs[selected].name + L" · Lumen").c_str() : L"Lumen");
-    if (side != (sidebar ? 248.f : 8.f) || !IsWindowVisible(win))
+    float targetSide = sidebar ? SIDE_W : SIDE_MIN;
+    if (!IsWindowVisible(win)) {
+        sideSpring.snap(targetSide);
+        side = targetSide;
         layout();
-    else {
+        ShowWindow(win, SW_SHOWNORMAL);
+    } else if (std::abs(sideSpring.target - targetSide) > 0.5f) {
+        layout();
+    } else {
         if (mode)
             suggestions();
         updateView();
         redraw();
     }
-    if (!IsWindowVisible(win))
-        ShowWindow(win, SW_SHOWNORMAL);
 }
 extern "C" void lumen_control(U code) {
-    if (code == 31)
-        SetTimer(win, 31, 650, nullptr);
+    if (code == TIMER_SAVE)
+        SetTimer(win, TIMER_SAVE, 650, nullptr);
     else if (code == 99)
         SetWindowTextW(win, L"Lumen · Could not save session");
     else
@@ -471,10 +677,10 @@ static U captureScroll() {
     if (FAILED(hr))
         return UINT64_MAX;
     auto deadline = GetTickCount64() + 180;
-    SetTimer(win, 98, 180, nullptr);
+    SetTimer(win, TIMER_SCROLL_GUARD, 180, nullptr);
     while (!result->ready && GetTickCount64() < deadline)
         pump();
-    KillTimer(win, 98);
+    KillTimer(win, TIMER_SCROLL_GUARD);
     return result->y;
 }
 extern "C" U lumen_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsigned char *title,
@@ -504,14 +710,16 @@ extern "C" U lumen_next(U *index, U *id, U *y, unsigned char *data, size_t n, un
     return e.code;
 }
 extern "C" void lumen_finish() {
+    KillTimer(win, TIMER_ANIM);
+    animActive = false;
     owner = 0;
     releaseView();
     env.Reset();
     wall.reset();
     preview.reset();
+    releaseDrawCache();
     DestroyWindow(win);
     DeleteObject(editFont);
-    DeleteObject(field);
     GdiplusShutdown(token);
     CoUninitialize();
     CloseHandle(lockFile);

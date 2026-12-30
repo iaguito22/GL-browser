@@ -18,6 +18,10 @@ test "stale web callbacks never replace another tab" (seed: u64, mut t: std.Tape
     assert s.spaces[0].folded && s.spaces[0].tabs[0].pinned
     apply(mut s, 11, 0, "three.org")
     assert s.spaces[0].tabs[0].scroll == 0
+    apply(mut s, 19, 0, "   ")
+    assert s.spaces[0].name == "Personal"
+    apply(mut s, 19, 0, "  Focus  ")
+    assert s.spaces[0].name == "Focus"
     assert valid(s)
 }
 

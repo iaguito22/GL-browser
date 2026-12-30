@@ -25,15 +25,32 @@ pub fn resolve(input: str) -> str {
     out
 }
 
-pub const BLOCK_RULES: [str; 9] = [
-    "doubleclick.net", "googlesyndication.com", "google-analytics.com", "adnxs.com",
-    "scorecardresearch.com", "adsrvr.org", "taboola.com", "outbrain.com", "hotjar.com",
+pub const BLOCK_RULES: [str; 24] = [
+    "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+    "googletagmanager.com", "googletagservices.com", "googleadservices.com",
+    "adservice.google.com", "adnxs.com", "scorecardresearch.com", "adsrvr.org",
+    "taboola.com", "outbrain.com", "hotjar.com", "criteo.com", "criteo.net",
+    "pubmatic.com", "rubiconproject.com", "openx.net", "amazon-adsystem.com",
+    "moatads.com", "quantserve.com", "adroll.com", "connect.facebook.net",
+    "ads-twitter.com",
 ]
 
+priv fn host_matches(host: str, domain: str) -> bool {
+    let hlen = host.len()
+    let dlen = domain.len()
+    if hlen < dlen { return false }
+    let start = hlen - dlen
+    if start > 0 && host.byte(start - 1) != 46 { return false }
+    for i in 0..dlen {
+        if std.text.ascii_lower(host.byte(start + i)) != domain.byte(i) { return false }
+    }
+    true
+}
+
 pub fn blocked_host(host: str) -> bool {
+    if host.is_empty() { return false }
     for domain in BLOCK_RULES {
-        if host == domain || (host.len() > domain.len() && host.ends_with(domain) &&
-            host.byte(host.len() - domain.len() - 1) == 46) { return true }
+        if host_matches(host, domain) { return true }
     }
     false
 }
@@ -55,18 +72,20 @@ pub fn shortcut(key: u64, shift: bool) -> u64 {
 }
 
 pub fn remember(mut s: Session, page: Page) {
-    if !s.recent.is_empty() && s.recent[s.recent.len() - 1].url == page.url {
-        let i = s.recent.len() - 1
-        s.recent[i].title = page.title.clone()
+    let n = s.recent.len()
+    if n > 0 && s.recent[n - 1].url == page.url {
+        if s.recent[n - 1].title != page.title {
+            s.recent[n - 1].title = page.title.clone()
+        }
         return
     }
-    for i in 0..s.recent.len() {
+    for i in 0..n {
         if s.recent[i].url == page.url {
             let _ = s.recent.try_remove(i)
             break
         }
     }
-    if s.recent.len() >= 48 { let _ = s.recent.try_remove(0) }
+    if s.recent.len() >= MAX_RECENT { let _ = s.recent.try_remove(0) }
     s.recent.push(page.clone())
 }
 
@@ -77,5 +96,5 @@ pub fn toggle_favorite(mut s: Session, page: Page) {
             return
         }
     }
-    if s.favorites.len() < 8 { s.favorites.push(page.clone()) }
+    if s.favorites.len() < MAX_FAVORITES { s.favorites.push(page.clone()) }
 }

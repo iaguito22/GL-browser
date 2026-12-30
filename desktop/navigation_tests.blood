@@ -9,8 +9,10 @@ test "address resolution and domain boundaries" {
     assert !web("https://evil@site.com")
     assert resolve("https://user:pass@example.org") == ""
     assert blocked_host("ad.doubleclick.net")
+    assert blocked_host("AD.DoubleClick.NET")
     assert !blocked_host("nondoubleclick.net")
     assert !blocked_host("doubleclick.net.test")
+    assert !blocked_host("")
     for host in BLOCK_RULES {
         assert blocked_host(host)
         assert blocked_host("ads.$host")
