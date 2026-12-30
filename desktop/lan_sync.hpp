@@ -1,6 +1,7 @@
 #pragma once
 #include "host.hpp"
 #include <atomic>
+#include <bcrypt.h>
 #include <type_traits>
 
 // Tiny optional WinSock2 HTTP LAN sync server.
@@ -10,7 +11,7 @@ namespace lan {
 using SocketT = UINT_PTR;
 static constexpr SocketT INVALID_SOCK = ~SocketT(0);
 static constexpr int AF_INET_V = 2, SOCK_STREAM_V = 1, SOL_SOCKET_V = 0xFFFF;
-static constexpr int SO_REUSEADDR_V = 0x0004, SO_RCVTIMEO_V = 0x1006;
+static constexpr int SO_RCVTIMEO_V = 0x1006;
 
 struct WsaDataMin {
     WORD wVersion, wHighVersion;
@@ -170,7 +171,7 @@ static void sendJson(SocketT c, const char *status, const char *body, size_t len
     char hdr[256];
     int n = sprintf_s(hdr,
                       "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
-                      "Connection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+                      "Connection: close\r\n\r\n",
                       status, len);
     if (n > 0)
         sendAll(c, hdr, size_t(n));
@@ -194,8 +195,8 @@ static size_t parseContentLength(const std::string &req, size_t headerEnd) {
 
 static DWORD WINAPI serverProc(LPVOID) {
     const std::string token = utf8(authToken);
-    const std::string queryAuth = "/sync?token=" + token;
-    const std::string headerAuth = "X-GL-Token: " + token;
+    const std::string queryAuth = " /sync?token=" + token + " ";
+    const std::string headerAuth = "\r\nX-GL-Token: " + token + "\r\n";
     while (running.load()) {
         SocketT ls = listenSock.load();
         if (ls == INVALID_SOCK)
@@ -225,7 +226,7 @@ static DWORD WINAPI serverProc(LPVOID) {
         size_t lineEnd = req.find("\r\n");
         size_t endPos = lineEnd == std::string::npos ? req.size() : lineEnd;
         size_t qPos = req.find(queryAuth);
-        size_t sPos = req.find("/sync ");
+        size_t sPos = req.find(" /sync ");
         bool okPath = (qPos != std::string::npos && qPos < endPos) ||
                       (sPos != std::string::npos && sPos < endPos && req.find(headerAuth) != std::string::npos);
         if (!okPath) {
@@ -300,8 +301,6 @@ static bool start(const wstring &homeDir) {
     };
     if (s == INVALID_SOCK)
         return fail(INVALID_SOCK);
-    int one = 1;
-    api.setsockopt(s, SOL_SOCKET_V, SO_REUSEADDR_V, reinterpret_cast<const char *>(&one), sizeof(one));
     SockAddrInMin addr{};
     addr.sin_family = AF_INET_V;
     addr.sin_port = api.htons(47821);
@@ -316,9 +315,11 @@ static bool start(const wstring &homeDir) {
     api.getsockname(s, &addr, &len);
     port = int(api.ntohs(addr.sin_port));
 
-    DWORD tick = GetTickCount() ^ (GetCurrentProcessId() << 8) ^ DWORD(reinterpret_cast<uintptr_t>(win));
-    wchar_t tok[16] = {};
-    swprintf_s(tok, L"%08x", tick);
+    U secret[2]; // anyone holding the token can read and replace the session, so it must be unguessable
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(secret), sizeof(secret), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+        return fail(s);
+    wchar_t tok[33] = {};
+    swprintf_s(tok, L"%016llx%016llx", secret[0], secret[1]);
     authToken = tok;
     exportPath = homeDir + L"\\lan-sync-export.json";
     importPath = homeDir + L"\\lan-sync-import.json";

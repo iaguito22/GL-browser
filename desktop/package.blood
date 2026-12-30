@@ -1,11 +1,11 @@
 Package {
     name: "gl"
-    version: "0.1.0"
+    version: "0.0.7"
     entry: "gl.main"
     ffi: .Some { value: Ffi {
         symbols: ["gl_*"]
         windows: Link {
-            libs: ["glhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "d3d11", "dxgi", "d2d1", "dwrite", "dcomp", "comctl32", "windowscodecs", "urlmon", "uuid"]
+            libs: ["glhost", "WebView2LoaderStatic", "user32", "gdi32", "ole32", "oleaut32", "dwmapi", "shlwapi", "shell32", "version", "advapi32", "d3d11", "dxgi", "d2d1", "dwrite", "dcomp", "comctl32", "windowscodecs", "urlmon", "uuid", "bcrypt"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }

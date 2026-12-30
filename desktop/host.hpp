@@ -63,6 +63,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
+constexpr const wchar_t *GL_VERSION = L"0.0.7";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -73,6 +74,8 @@ constexpr UINT_PTR TIMER_BLUR = 35;
 constexpr UINT_PTR TIMER_ANIM = 36;
 constexpr UINT_PTR TIMER_AUTOREVEAL_HIDE = 37;
 constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
+constexpr UINT_PTR TIMER_CARET = 39;
+constexpr UINT_PTR TIMER_REPAINT = 40;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
 constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
@@ -83,9 +86,11 @@ constexpr U FLAG_PAUSED = 8;
 constexpr U FLAG_REUSE = 16;
 constexpr U FLAG_TITLE_UPDATE = 32;
 constexpr U FLAG_SPLIT = 64;
-constexpr U FLAG_COMPACT = 128;
-constexpr U FLAG_REDUCED_MOTION = 256;
-constexpr U FLAG_AUTO_REVEAL = 512;
+
+// `mode` values. The others (10, 11, 19, 90, 92, 93) are flavours of the command bar.
+constexpr int MODE_ACTIONS = 90;
+constexpr int MODE_SETTINGS = 91;
+constexpr int MODE_HISTORY = 94;
 
 struct Spring {
     float pos = 0.f, vel = 0.f, target = 0.f;
@@ -223,8 +228,8 @@ struct SettingsState {
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
     int glassContrast = 50; // 0..100 text/card scrim boost
-    int rimOpacity = 0; // 0..100 hairline rim sheen (0 = seamless Zen, zero bright stroke!)
-    int cardPadding = 6; // 0..16 px glass frame wrapping around the webpage (6 = Zen default!)
+    int rimOpacity = 0; // 0..100, edge line
+    int cardPadding = 6; // 0..16 px of glass around the page
     int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
     int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow
     int tabDensity = 1; // 0 = Airy, 1 = Regular, 2 = Compact
@@ -240,10 +245,47 @@ struct SettingsState {
     bool reducedMotion = false;
     bool compactFloatUrl = false;
     int tabLayout = 0; // 0 = Left Sidebar, 1 = Right Sidebar, 2 = Single-Row Horizontal
-    bool showFavoritesNewTab = false;
     vector<wstring> allowlist;
     vector<DomainZoom> zooms;
     vector<wstring> nightShadeHosts;
+};
+// One row per scalar setting: JSON key, field and accepted range.
+struct IntSetting {
+    const char *key;
+    int SettingsState::*field;
+    int lo, hi;
+};
+struct BoolSetting {
+    const char *key;
+    bool SettingsState::*field;
+};
+static constexpr IntSetting kIntSettings[] = {
+    {"glass_opacity", &SettingsState::glassOpacity, 25, 95},
+    {"bg_mode", &SettingsState::bgMode, 0, 1},
+    {"bg_blend", &SettingsState::bgBlend, 0, 100},
+    {"bg_grain", &SettingsState::bgGrain, 0, 100},
+    {"glass_contrast", &SettingsState::glassContrast, 0, 100},
+    {"rim_opacity", &SettingsState::rimOpacity, 0, 100},
+    {"card_padding", &SettingsState::cardPadding, 0, 16},
+    {"overlay_blur", &SettingsState::overlayBlur, 0, 32},
+    {"active_tab_style", &SettingsState::activeTabStyle, 0, 2},
+    {"tab_density", &SettingsState::tabDensity, 0, 2},
+    {"fav_layout", &SettingsState::favLayout, 0, 2},
+    {"sidebar_width", &SettingsState::sidebarWidth, 200, 320},
+    {"corner_radius", &SettingsState::cornerRadius, 0, 20},
+    {"hibernate_secs", &SettingsState::hibernateSecs, 0, 300},
+    {"adblock_level", &SettingsState::adblockLevel, 0, 2},
+    {"search_engine", &SettingsState::searchEngine, 0, 3},
+    {"tab_layout", &SettingsState::tabLayout, 0, 2},
+};
+static constexpr BoolSetting kBoolSettings[] = {
+    {"transparency", &SettingsState::transparency},
+    {"bg_per_space", &SettingsState::bgPerSpace},
+    {"sidebar_auto_reveal", &SettingsState::sidebarAutoReveal},
+    {"cosmetic_filter", &SettingsState::cosmeticFilter},
+    {"compact_tabs", &SettingsState::compactTabs},
+    {"reduced_motion", &SettingsState::reducedMotion},
+    {"compact_float_url", &SettingsState::compactFloatUrl},
 };
 struct Event {
     U code = 0, index = 0, owner = 0, y = UINT64_MAX;
@@ -264,8 +306,8 @@ struct ContextItem {
 };
 
 static HWND win = nullptr, panel = nullptr, edit = nullptr;
-static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr, splitCloseWin = nullptr;
-static HFONT editFont = nullptr, findFont = nullptr;
+static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr;
+static HFONT fieldFont = nullptr;
 static float dpi = 1.f, width = 0.f, height = 0.f, side = SIDE_W, offset = 0.f, limit = 0.f;
 static float scrollTarget = 0.f, scrollBarAlpha = 0.f, scrollThumbW = 2.5f;
 static double scrollLastSec = 0.0;
@@ -279,17 +321,15 @@ static vector<Hit> hits;
 static std::deque<Event> queue;
 static wstring folder, address, errorText;
 static U owner = 0, epoch = 0, restoreY = 0, blockedCount = 0;
-static bool flagSplit = false, flagCompact = false, flagReducedMotion = false, flagAutoReveal = true;
+static bool flagSplit = false;
 static SettingsState settingsState;
 static U splitTabId = 0, splitEpoch = 0, splitScrollY = 0;
 static int splitRatio = 50, closedCount = 0;
 static wstring splitUrl;
-static bool cosmeticMeta = true;
 
 // Popover / overlay states.
 static bool shieldOpen = false;
 static bool downloadsOpen = false;
-static bool historyOpen = false;
 static bool findOpen = false;
 static int findMatchCur = 0, findMatchTotal = 0;
 static wstring findLastQuery;
@@ -301,18 +341,15 @@ static RectF contextRect{};
 static vector<ContextItem> contextItems;
 static bool audioPlaying = false, audioMuted = false;
 static int currentZoomPct = 100;
-static wstring historyQuery;
 static float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
 static float historyLimit = 0.f;
 static double historyScrollLastSec = 0.0;
-static HWND historyEdit = nullptr;
-static HFONT historyFont = nullptr;
 
 // Settings UI state.
 static int settingsCat = 0;
 static int activeSlider = -1;
 static RectF settingsRect{};
-static RectF settingsSliderRects[12] = {};
+static RectF settingsSliderRects[10] = {};
 static float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
 static float settingsScrollBarAlpha = 0.f;
 static double settingsScrollLastSec = 0.0;
@@ -342,55 +379,50 @@ static int dragStartX = 0, dragStartY = 0;
 static int dragDropTo = -1;
 static bool dragDropPinned = false;
 static U dragDropFolder = 0;
-static float dragInsertY = -1.f;
+static float dragInsertAt = -1.f; // DIPs along the tab strip (y in sidebars, x in the top bar)
 static wstring dragLabel, dragHost;
 
 // Split View divider dragging state.
 static bool draggingSplit = false;
 static float splitDividerX = 0.f;
 static float splitHoverAlpha = 0.f;
-static bool splitCloseHover = false;
 
 static ComPtr<ICoreWebView2Environment> env;
 static ComPtr<ICoreWebView2Controller> controller, splitController, peekController;
 static ComPtr<ICoreWebView2> web, splitWeb, peekWeb;
-static RawImage previewData;
+static RawImage previewData[2]; // blurred stand-ins for the primary and split pages while a modal is open
 static bool previewDirty = false;
 static RawImage wallData;
 static bool wallDirty = false;
 static bool creating = false, creatingSplit = false, creatingPeek = false;
-static bool initializing = false, pendingBlur = false, reveal = true;
+static bool initializing = false, reveal = true;
+static int pendingCaptures = 0;
 static U blurToken = 0;
 static bool isViewSuspended = false;
 
 // High-refresh QPC animation state (0% idle CPU when settled).
 static LARGE_INTEGER qpcFreq{};
 static double lastQpcSec = 0.0;
-static bool animEnabled = true, animActive = false, modalClosing = false;
+static bool animEnabled = true, animActive = false, animAgain = false, modalClosing = false;
 static Spring sideSpring{SIDE_W, 0.f, SIDE_W, 420.f, 40.f, 0.35f};
 static Spring topBarSpring{0.f, 0.f, 0.f, 460.f, 40.f, 0.25f};
 static Spring modalSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.004f};
 static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
 static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
-static Spring hTabPillX{0.f, 0.f, 0.f, 480.f, 40.f, 0.25f};
-static Spring hTabPillW{120.f, 0.f, 120.f, 480.f, 40.f, 0.25f};
+static Spring popSpring{0.f, 0.f, 0.f, 620.f, 44.f, 0.004f};
 static vector<Spring> hTabWidthSprings;
 static vector<float> hTabPrevCenters;
 static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
-static bool hTabPillValid = false;
 static int lastTabLayoutMode = 0;
 static float spaceBlend = 1.f;
 static int prevColorSpace = 0;
 static float favHover[8] = {};
 static float trafficHover = 0.f;
 static float breathPhase = 0.f;
+static int breathsLeft = 0;
 static bool caretOn = true;
-static double caretEpoch = 0.0;
-static int lastPanelW = -1, lastPanelH = -1;
-static int lastSplitW = -1, lastSplitH = -1;
-static int lastPeekW = -1, lastPeekH = -1;
-static float lastPanelDpi = -1.f;
+static bool animDirty = false; // a repaint is owed on the next animation frame
 static int lastWallSpace = -1, lastWallPrev = -1;
 static bool lastWallMode = false;
 static float lastWallBlend = -1.f;
@@ -404,7 +436,47 @@ static double nowSec() {
 }
 static int px(float n) { return int(std::round(n * dpi)); }
 static bool current() { return selected >= 0 && selected < int(tabs.size()); }
-static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion && !flagReducedMotion; }
+static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion; }
+
+// Values that ease towards a target, keyed by what they animate. One that is not asked for during a frame is
+// forgotten, so whatever appears later starts again at `from`.
+enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, ModalHeight, RowY, RowIn, RowHover };
+struct Glide {
+    U key;
+    float pos, target;
+    bool used;
+};
+static vector<Glide> glides;
+static float glide(Ease kind, U id, float target, float from) {
+    if (!effectiveAnim())
+        return target;
+    const U key = U(kind) << 56 ^ id;
+    for (auto &g : glides)
+        if (g.key == key) {
+            g.target = target;
+            g.used = true;
+            return g.pos;
+        }
+    glides.push_back({key, from, target, true});
+    return from;
+}
+static float glide(Ease kind, U id, float target) { return glide(kind, id, target, target); }
+static bool glidesMoving() {
+    return std::any_of(glides.begin(), glides.end(), [](const Glide &g) { return g.pos != g.target; });
+}
+static void stepGlides(float dt) {
+    const float k = 1.f - expf(-17.f * dt);
+    for (auto &g : glides) {
+        g.pos += (g.target - g.pos) * k;
+        if (std::abs(g.target - g.pos) < 0.004f)
+            g.pos = g.target;
+    }
+}
+static void endGlideFrame() {
+    glides.erase(std::remove_if(glides.begin(), glides.end(), [](const Glide &g) { return !g.used; }), glides.end());
+    for (auto &g : glides)
+        g.used = false;
+}
 static bool isHorizontal() { return settingsState.tabLayout == 2; }
 static bool isRightSidebar() { return settingsState.tabLayout == 1; }
 static bool isSidebarLayout() { return settingsState.tabLayout != 2; }
@@ -580,11 +652,72 @@ static void toggleLocalNightShade(const wstring &rawHost) {
 static bool splitActive() {
     return flagSplit && splitTabId != 0 && !splitUrl.empty() && current() && tabs[selected].id != splitTabId;
 }
+static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
+static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
+// The native EDIT that owns the keyboard, or null when no text field is on screen.
+static HWND activeField() {
+    if (mode)
+        return mode == MODE_SETTINGS ? nullptr : edit;
+    return findOpen ? findEdit : nullptr;
+}
+static bool compactFloatPillVisible() {
+    return isSidebarLayout() && settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode && !findOpen;
+}
+// Page area in DIPs, shared by the native panels and everything painted around them.
+static RectF cardRect() {
+    float pad = activeCardPadding(), top = pad;
+    if (isHorizontal())
+        top = findOpen && !mode ? topBarSpring.pos + 40.f + pad * 0.5f : std::max(pad, topBarSpring.pos);
+    else if (findOpen && !mode)
+        top = 40.f + pad;
+    else if (compactFloatPillVisible())
+        top = 32.f + pad;
+    float left = isHorizontal() || isRightSidebar() ? pad : side;
+    float right = isRightSidebar() ? width - side : width - pad;
+    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - pad)};
+}
+// Splits a page area into the primary and secondary panes.
+static void splitPanes(const RectF &card, RectF &a, RectF &b) {
+    float avail = std::max(2.f, card.Width - SPLIT_GAP);
+    a = b = card;
+    a.Width = std::max(1.f, avail * float(std::clamp(splitRatio, 25, 75)) / 100.f);
+    b.X = a.GetRight() + SPLIT_GAP;
+    b.Width = std::max(1.f, avail - a.Width);
+}
+// Glance card: a 38 DIP header followed by the page.
+static RectF peekRect() {
+    RectF c = cardRect();
+    float w = std::max(200.f, std::min(c.Width - 44.f, 820.f));
+    float h = std::max(138.f, std::min(c.Height - 44.f, 560.f));
+    return {c.X + (c.Width - w) * 0.5f, c.Y + (c.Height - h) * 0.5f, w, h};
+}
 static void redraw() {
-    if (win)
+    if (animActive)
+        animDirty = true;
+    else if (win)
         InvalidateRect(win, nullptr, FALSE);
 }
 static void enqueue(Event e) { queue.push_back(std::move(e)); }
+static void sendSetting(const wstring &kv) { enqueue(Event(37, 0, kv)); }
+static void sendSetting(int SettingsState::*field) {
+    for (const auto &e : kIntSettings)
+        if (e.field == field)
+            sendSetting(wstring(e.key, e.key + strlen(e.key)) + L"=" + std::to_wstring(settingsState.*field));
+}
+static void setSetting(int SettingsState::*field, int value) {
+    for (const auto &e : kIntSettings)
+        if (e.field == field)
+            settingsState.*field = std::clamp(value, e.lo, e.hi);
+    sendSetting(field);
+    redraw();
+}
+static void toggleSetting(bool SettingsState::*field) {
+    settingsState.*field = !(settingsState.*field);
+    for (const auto &e : kBoolSettings)
+        if (e.field == field)
+            sendSetting(wstring(e.key, e.key + strlen(e.key)) + (settingsState.*field ? L"=true" : L"=false"));
+    redraw();
+}
 static void trimWorkingSet() {
     SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
 }
@@ -673,187 +806,102 @@ static void skipJsonVal(const std::string &j, size_t &i) {
             ++i;
     }
 }
-static void parseSettingsJson(const std::string &j) {
-    size_t i = 0;
+// Calls `item` at the start of each array element; skips anything it leaves unread.
+template <typename F> static void readJsonArray(const std::string &j, size_t &i, F item) {
+    skipWs(j, i);
+    if (i >= j.size() || j[i] != '[') {
+        skipJsonVal(j, i);
+        return;
+    }
+    ++i;
+    while (true) {
+        skipWs(j, i);
+        if (i >= j.size() || j[i] == ']')
+            break;
+        size_t before = i;
+        if (j[i] != ',')
+            item();
+        if (i == before)
+            ++i;
+    }
+    ++i;
+}
+template <typename F> static void readJsonObject(const std::string &j, size_t &i, F field) {
     skipWs(j, i);
     if (i >= j.size() || j[i] != '{')
         return;
     ++i;
-    while (i < j.size()) {
+    std::string key;
+    while (true) {
         skipWs(j, i);
-        if (i >= j.size() || j[i] == '}')
-            break;
-        std::string key;
+        if (i < j.size() && j[i] == ',')
+            ++i;
         if (!readJsonStr(j, i, key))
             break;
         skipWs(j, i);
         if (i >= j.size() || j[i] != ':')
             break;
         ++i;
-        int iv = 0;
-        bool bv = false;
-        if (key == "glass_opacity" && readJsonInt(j, i, iv))
-            settingsState.glassOpacity = std::clamp(iv, 25, 95);
-        else if (key == "transparency" && readJsonBool(j, i, bv))
-            settingsState.transparency = bv;
-        else if (key == "bg_mode" && readJsonInt(j, i, iv))
-            settingsState.bgMode = std::clamp(iv, 0, 1);
-        else if (key == "bg_blend" && readJsonInt(j, i, iv))
-            settingsState.bgBlend = std::clamp(iv, 0, 100);
-        else if (key == "bg_grain" && readJsonInt(j, i, iv))
-            settingsState.bgGrain = std::clamp(iv, 0, 100);
-        else if (key == "bg_per_space" && readJsonBool(j, i, bv))
-            settingsState.bgPerSpace = bv;
-        else if (key == "glass_contrast" && readJsonInt(j, i, iv))
-            settingsState.glassContrast = std::clamp(iv, 0, 100);
-        else if (key == "rim_opacity" && readJsonInt(j, i, iv))
-            settingsState.rimOpacity = std::clamp(iv, 0, 100);
-        else if (key == "card_padding" && readJsonInt(j, i, iv))
-            settingsState.cardPadding = std::clamp(iv, 0, 16);
-        else if (key == "overlay_blur" && readJsonInt(j, i, iv))
-            settingsState.overlayBlur = std::clamp(iv, 0, 32);
-        else if (key == "active_tab_style" && readJsonInt(j, i, iv))
-            settingsState.activeTabStyle = std::clamp(iv, 0, 2);
-        else if (key == "tab_density" && readJsonInt(j, i, iv))
-            settingsState.tabDensity = std::clamp(iv, 0, 2);
-        else if (key == "fav_layout" && readJsonInt(j, i, iv))
-            settingsState.favLayout = std::clamp(iv, 0, 2);
-        else if (key == "bg_colors") {
-            skipWs(j, i);
-            if (i < j.size() && j[i] == '[') {
-                ++i;
-                settingsState.bgColors.clear();
-                while (i < j.size()) {
-                    skipWs(j, i);
-                    if (i >= j.size() || j[i] == ']') {
-                        if (i < j.size())
-                            ++i;
-                        break;
-                    }
-                    std::string item;
-                    DWORD rgb = 0;
-                    if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) &&
-                        settingsState.bgColors.size() < 4)
-                        settingsState.bgColors.push_back(rgb);
-                    skipWs(j, i);
-                    if (i < j.size() && j[i] == ',')
-                        ++i;
-                }
-            } else {
-                skipJsonVal(j, i);
+        field(key);
+    }
+    if (i < j.size() && j[i] == '}')
+        ++i;
+}
+static void parseSettingsJson(const std::string &j) {
+    size_t i = 0;
+    auto readHosts = [&](vector<wstring> &dst) {
+        dst.clear();
+        readJsonArray(j, i, [&] {
+            std::string item;
+            if (readJsonStr(j, i, item) && !item.empty())
+                dst.push_back(wide(reinterpret_cast<Bytes>(item.data()), item.size()));
+        });
+    };
+    readJsonObject(j, i, [&](const std::string &key) {
+        for (const auto &e : kIntSettings) {
+            int v = 0;
+            if (key == e.key && readJsonInt(j, i, v)) {
+                settingsState.*e.field = std::clamp(v, e.lo, e.hi);
+                return;
             }
-        } else if (key == "sidebar_width" && readJsonInt(j, i, iv))
-            settingsState.sidebarWidth = std::clamp(iv, 200, 320);
-        else if (key == "sidebar_auto_reveal" && readJsonBool(j, i, bv))
-            settingsState.sidebarAutoReveal = bv;
-        else if (key == "corner_radius" && readJsonInt(j, i, iv))
-            settingsState.cornerRadius = std::clamp(iv, 0, 20);
-        else if (key == "hibernate_secs" && readJsonInt(j, i, iv))
-            settingsState.hibernateSecs = std::clamp(iv, 0, 300);
-        else if (key == "adblock_level" && readJsonInt(j, i, iv))
-            settingsState.adblockLevel = std::clamp(iv, 0, 2);
-        else if (key == "cosmetic_filter" && readJsonBool(j, i, bv))
-            settingsState.cosmeticFilter = bv;
-        else if (key == "search_engine" && readJsonInt(j, i, iv))
-            settingsState.searchEngine = std::clamp(iv, 0, 3);
-        else if (key == "compact_tabs" && readJsonBool(j, i, bv))
-            settingsState.compactTabs = bv;
-        else if (key == "reduced_motion" && readJsonBool(j, i, bv))
-            settingsState.reducedMotion = bv;
-        else if (key == "compact_float_url" && readJsonBool(j, i, bv))
-            settingsState.compactFloatUrl = bv;
-        else if (key == "tab_layout" && readJsonInt(j, i, iv))
-            settingsState.tabLayout = std::clamp(iv, 0, 2);
-        else if (key == "show_favorites_newtab" && readJsonBool(j, i, bv))
-            settingsState.showFavoritesNewTab = bv;
-        else if (key == "allowlist" || key == "night_shade_hosts") {
-            auto &dst = (key == "allowlist") ? settingsState.allowlist : settingsState.nightShadeHosts;
-            skipWs(j, i);
-            if (i < j.size() && j[i] == '[') {
-                ++i;
-                dst.clear();
-                while (i < j.size()) {
-                    skipWs(j, i);
-                    if (i >= j.size() || j[i] == ']') {
-                        if (i < j.size())
-                            ++i;
-                        break;
-                    }
-                    std::string item;
-                    if (readJsonStr(j, i, item) && !item.empty())
-                        dst.push_back(wide(reinterpret_cast<Bytes>(item.data()), item.size()));
-                    skipWs(j, i);
-                    if (i < j.size() && j[i] == ',')
-                        ++i;
-                }
-            } else {
-                skipJsonVal(j, i);
-            }
+        }
+        for (const auto &e : kBoolSettings)
+            if (key == e.key && readJsonBool(j, i, settingsState.*e.field))
+                return;
+        if (key == "bg_colors") {
+            settingsState.bgColors.clear();
+            readJsonArray(j, i, [&] {
+                std::string item;
+                DWORD rgb = 0;
+                if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) && settingsState.bgColors.size() < 4)
+                    settingsState.bgColors.push_back(rgb);
+            });
+        } else if (key == "allowlist") {
+            readHosts(settingsState.allowlist);
+        } else if (key == "night_shade_hosts") {
+            readHosts(settingsState.nightShadeHosts);
         } else if (key == "zooms") {
-            skipWs(j, i);
-            if (i < j.size() && j[i] == '[') {
-                ++i;
-                settingsState.zooms.clear();
-                while (i < j.size()) {
-                    skipWs(j, i);
-                    if (i >= j.size() || j[i] == ']') {
-                        if (i < j.size())
-                            ++i;
-                        break;
-                    }
-                    if (j[i] == '{') {
-                        ++i;
-                        std::string zhost;
-                        int zpct = 100;
-                        while (i < j.size()) {
-                            skipWs(j, i);
-                            if (i >= j.size() || j[i] == '}') {
-                                if (i < j.size())
-                                    ++i;
-                                break;
-                            }
-                            std::string zk;
-                            if (!readJsonStr(j, i, zk))
-                                break;
-                            skipWs(j, i);
-                            if (i < j.size() && j[i] == ':')
-                                ++i;
-                            if (zk == "host")
-                                readJsonStr(j, i, zhost);
-                            else if (zk == "pct")
-                                readJsonInt(j, i, zpct);
-                            else
-                                skipJsonVal(j, i);
-                            skipWs(j, i);
-                            if (i < j.size() && j[i] == ',')
-                                ++i;
-                        }
-                        if (!zhost.empty())
-                            settingsState.zooms.push_back(
-                                {wide(reinterpret_cast<Bytes>(zhost.data()), zhost.size()),
-                                 std::clamp(zpct, 50, 200)});
-                    } else {
+            settingsState.zooms.clear();
+            readJsonArray(j, i, [&] {
+                std::string host;
+                int pct = 100;
+                readJsonObject(j, i, [&](const std::string &k) {
+                    if (!(k == "host" && readJsonStr(j, i, host)) && !(k == "pct" && readJsonInt(j, i, pct)))
                         skipJsonVal(j, i);
-                    }
-                    skipWs(j, i);
-                    if (i < j.size() && j[i] == ',')
-                        ++i;
-                }
-            } else {
-                skipJsonVal(j, i);
-            }
+                });
+                if (!host.empty())
+                    settingsState.zooms.push_back(
+                        {wide(reinterpret_cast<Bytes>(host.data()), host.size()), std::clamp(pct, 50, 200)});
+            });
         } else {
             skipJsonVal(j, i);
         }
-        skipWs(j, i);
-        if (i < j.size() && j[i] == ',')
-            ++i;
-    }
+    });
 }
 
-static void applyGlass(HWND window);
 static void layout();
 static void layoutPanelOnly();
+static bool runAccelerator(UINT k);
 static void palette(int kind);
 static void suggestions();
 static void updateView();
@@ -865,16 +913,15 @@ static void closePeek();
 static void openFind();
 static void closeFind();
 static void runFind(bool forward = true, bool reset = false);
-static void openHistory();
-static void closeHistory();
 static void applyZoomForActive(int pct = -1);
 static void applyNightShade(ICoreWebView2 *v, const wstring &url);
 static void copyTextToClipboard(const wstring &text);
 static void blurPage();
+static void restoreFocus();
+static void nav(int k);
 static void renderChrome();
 static void kickAnim();
 static void tickAnim();
-static void invalidateModalHeader();
 static void resetModalShadow();
 static void releaseDrawCache();
 static void syncMemoryTarget();
@@ -882,20 +929,9 @@ static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void openSpaceContextMenu(int spaceIdx, float x, float y);
 static void closeContextMenu();
 static bool closeTopOverlay();
-static bool compactFloatPillVisible();
-static void updateSplitCloseButton();
-static void sendSetting(const wstring &kv);
-static bool promptSaveSyncFile(wstring &outPath);
-static bool promptOpenSyncFile(wstring &outPath);
 static void keyEvent(UINT key) {
     bool shift = GetKeyState(VK_SHIFT) < 0;
     enqueue(Event(40, key + (shift ? 256 : 0)));
-}
-static bool accelerator(UINT k) {
-    if (GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0)
-        return false;
-    return k == 9 || (k >= 49 && k <= 57) || k == VK_OEM_COMMA || k == VK_OEM_PLUS || k == VK_OEM_MINUS ||
-           k == '0' || k == 'Y' || wcschr(L"TLWSRDHFP", wchar_t(k));
 }
 static void report(const wchar_t *message) {
     failed = true;

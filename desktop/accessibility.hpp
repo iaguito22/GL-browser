@@ -1,0 +1,360 @@
+#pragma once
+#include "chrome.hpp"
+#include <UIAutomation.h>
+
+// 1 = on or selected, 0 = off, -1 = the control has no state.
+static int controlState(int action, int i) {
+    const auto &s = settingsState;
+    switch (action) {
+    case ACT_SET_CAT:
+        return settingsCat == i;
+    case ACT_SET_ADBLOCK:
+        return s.adblockLevel == i;
+    case ACT_SET_ENGINE:
+        return s.searchEngine == i;
+    case ACT_SET_TAB_LAYOUT:
+        return s.tabLayout == i;
+    case ACT_SET_BG_MODE:
+        return s.bgMode == i;
+    case ACT_SET_TAB_STYLE:
+        return s.activeTabStyle == i;
+    case ACT_SET_TAB_DENSITY:
+        return s.tabDensity == i;
+    case ACT_SET_FAV_LAYOUT:
+        return s.favLayout == i;
+    case ACT_SET_SPACE_ICON:
+        return spaceIconIndex(space) == i;
+    case 29:
+        return spaceAccentIndex(space) == i;
+    case ACT_SET_CORNER_NODE:
+        return selectedCornerIdx == i;
+    case ACT_SET_TRANSPARENCY:
+        return s.transparency;
+    case ACT_SET_BG_PER_SPACE:
+        return s.bgPerSpace;
+    case ACT_SET_AUTOREVEAL:
+        return s.sidebarAutoReveal;
+    case ACT_SET_COMPACT_FLOAT:
+        return s.compactFloatUrl;
+    case ACT_SET_REDUCED:
+        return s.reducedMotion;
+    case ACT_SET_COSMETIC:
+        return s.cosmeticFilter;
+    case ACT_SET_NIGHT_SHADE:
+        return currentPageNightShade();
+    case ACT_SET_LAN_TOGGLE:
+        return lan::isRunning();
+    }
+    return -1;
+}
+
+// UI Automation for the Settings dialog, which is drawn and therefore invisible to screen readers otherwise.
+// UIAutomationCore.dll is loaded the first time an assistive tool asks, so nobody else pays for it.
+namespace uia {
+static decltype(&UiaReturnRawElementProvider) returnProvider = nullptr;
+static decltype(&UiaHostProviderFromHwnd) hostProvider = nullptr;
+static decltype(&UiaRaiseAutomationEvent) raiseEvent = nullptr;
+
+static bool load() {
+    if (!raiseEvent) {
+        if (HMODULE m = LoadLibraryW(L"UIAutomationCore.dll")) {
+            auto get = [m](const char *name) { return reinterpret_cast<void *>(GetProcAddress(m, name)); };
+            returnProvider = reinterpret_cast<decltype(returnProvider)>(get("UiaReturnRawElementProvider"));
+            hostProvider = reinterpret_cast<decltype(hostProvider)>(get("UiaHostProviderFromHwnd"));
+            raiseEvent = reinterpret_cast<decltype(raiseEvent)>(get("UiaRaiseAutomationEvent"));
+        }
+    }
+    return returnProvider && hostProvider && raiseEvent;
+}
+
+static wstring nameOf(const Control &c) {
+    if (c.name)
+        return c.name;
+    const wstring n = std::to_wstring(c.index + 1);
+    switch (c.action) {
+    case ACT_SET_CLOSE:
+        return L"Close settings";
+    case ACT_SET_CORNER_NODE:
+        return L"Corner color " + n;
+    case ACT_SET_PICKER_SV:
+        return L"Saturation and brightness";
+    case ACT_SET_PICKER_HUE:
+        return L"Hue";
+    case ACT_SET_PICKER_SWATCH:
+        return L"Color swatch " + n;
+    case ACT_SET_PICKER_COPY:
+        return L"Copy color code";
+    case ACT_SET_PICKER_PASTE:
+        return L"Paste color code";
+    case ACT_SET_PICKER_CLOSE:
+        return L"Close color picker";
+    case ACT_SET_SPACE_ICON:
+        return L"Space icon " + n;
+    case 29:
+        return L"Space accent " + n;
+    case ACT_SET_RESET_APPEARANCE:
+        return L"Reset appearance";
+    case ACT_SET_ALLOW_CUR:
+        return currentPageAllowlisted() ? L"Remove current site from allowlist" : L"Allow current site";
+    case ACT_SET_ALLOW_DEL:
+        return c.index < int(settingsState.allowlist.size()) ? L"Remove " + settingsState.allowlist[size_t(c.index)]
+                                                             : wstring{};
+    case ACT_SET_HIBERNATE_NOW:
+        return paused ? L"Wake active tab" : L"Hibernate active tab";
+    case ACT_SET_EXPORT:
+        return L"Export JSON";
+    case ACT_SET_IMPORT:
+        return L"Import JSON";
+    case ACT_SET_LAN_COPY:
+        return L"Copy sync address";
+    }
+    return L"Control";
+}
+static bool isSlider(int a) { return a == ACT_SET_SLIDER || a == ACT_SET_PICKER_HUE; }
+static CONTROLTYPEID typeOf(int a) {
+    if (isSlider(a))
+        return UIA_SliderControlTypeId;
+    if (a == ACT_SET_CAT)
+        return UIA_TabItemControlTypeId;
+    if (controlState(a, 0) < 0)
+        return UIA_ButtonControlTypeId;
+    return isRadio(a) || a == ACT_SET_CORNER_NODE ? UIA_RadioButtonControlTypeId : UIA_CheckBoxControlTypeId;
+}
+static BSTR text(const wstring &s) { return SysAllocStringLen(s.data(), UINT(s.size())); }
+
+// action -2 = the GL window, -1 = the dialog, otherwise the control with that action and index.
+class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawElementProviderSimple, IRawElementProviderFragment,
+                                          IRawElementProviderFragmentRoot, IInvokeProvider, IToggleProvider,
+                                          ISelectionItemProvider, IRangeValueProvider> {
+    int action, index;
+
+    int find() const {
+        for (size_t i = 0; mode == MODE_SETTINGS && i < controls.size(); i++)
+            if (controls[i].action == action && controls[i].index == index)
+                return int(i);
+        return -1;
+    }
+    HRESULT activate() const {
+        if (find() < 0)
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        click(action, index);
+        return S_OK;
+    }
+
+  public:
+    Element(int a, int i) : action(a), index(i) {}
+    template <typename T> static HRESULT give(int a, int i, T **out) {
+        *out = Make<Element>(a, i).Detach();
+        return S_OK;
+    }
+    template <typename T> static HRESULT giveControl(int i, T **out) {
+        *out = nullptr;
+        return i >= 0 && i < int(controls.size()) ? give(controls[size_t(i)].action, controls[size_t(i)].index, out)
+                                                  : S_OK;
+    }
+
+    IFACEMETHODIMP get_ProviderOptions(ProviderOptions *o) override {
+        *o = ProviderOptions(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading);
+        return S_OK;
+    }
+    IFACEMETHODIMP GetPatternProvider(PATTERNID id, IUnknown **out) override {
+        *out = nullptr;
+        if (action < 0)
+            return S_OK;
+        const bool state = controlState(action, index) >= 0, radio = isRadio(action) || action == ACT_SET_CORNER_NODE;
+        if (id == UIA_RangeValuePatternId && isSlider(action))
+            *out = static_cast<IRangeValueProvider *>(this);
+        else if (id == UIA_TogglePatternId && state && !radio)
+            *out = static_cast<IToggleProvider *>(this);
+        else if (id == UIA_SelectionItemPatternId && radio)
+            *out = static_cast<ISelectionItemProvider *>(this);
+        else if (id == UIA_InvokePatternId && !state && !isSlider(action) && action != ACT_SET_PICKER_SV)
+            *out = static_cast<IInvokeProvider *>(this);
+        if (*out)
+            AddRef();
+        return S_OK;
+    }
+    IFACEMETHODIMP GetPropertyValue(PROPERTYID id, VARIANT *v) override {
+        VariantInit(v);
+        auto flag = [v](bool on) {
+            v->vt = VT_BOOL;
+            v->boolVal = on ? VARIANT_TRUE : VARIANT_FALSE;
+        };
+        auto str = [v](const wstring &s) {
+            v->vt = VT_BSTR;
+            v->bstrVal = text(s);
+        };
+        if (action == -2)
+            return S_OK; // the window describes itself
+        const int at = find();
+        switch (id) {
+        case UIA_NamePropertyId:
+            str(action == -1 ? L"Settings" : at < 0 ? L"" : nameOf(controls[size_t(at)]));
+            break;
+        case UIA_AutomationIdPropertyId:
+            str(action == -1 ? L"settings" : L"settings-" + std::to_wstring(action) + L"-" + std::to_wstring(index));
+            break;
+        case UIA_ControlTypePropertyId:
+            v->vt = VT_I4;
+            v->lVal = action == -1 ? UIA_WindowControlTypeId : typeOf(action);
+            break;
+        case UIA_IsDialogPropertyId:
+            flag(action == -1);
+            break;
+        case UIA_IsControlElementPropertyId:
+        case UIA_IsContentElementPropertyId:
+        case UIA_IsEnabledPropertyId:
+            flag(true);
+            break;
+        case UIA_IsKeyboardFocusablePropertyId:
+            flag(action >= 0);
+            break;
+        case UIA_HasKeyboardFocusPropertyId:
+            flag(action >= 0 && kbFocus.action == action && kbFocus.index == index);
+            break;
+        case UIA_IsOffscreenPropertyId:
+            flag(at >= 0 && action != ACT_SET_CAT && action != ACT_SET_CLOSE &&
+                 (controls[size_t(at)].rect.GetBottom() < settingsPaneTop || controls[size_t(at)].rect.Y > settingsPaneBottom));
+            break;
+        }
+        return S_OK;
+    }
+    IFACEMETHODIMP get_HostRawElementProvider(IRawElementProviderSimple **out) override {
+        *out = nullptr;
+        return action == -2 ? hostProvider(win, out) : S_OK;
+    }
+
+    IFACEMETHODIMP Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
+        *out = nullptr;
+        const int n = int(controls.size());
+        if (mode != MODE_SETTINGS)
+            return S_OK;
+        if (action == -2)
+            return d == NavigateDirection_FirstChild || d == NavigateDirection_LastChild ? give(-1, 0, out) : S_OK;
+        if (action == -1)
+            return d == NavigateDirection_Parent       ? give(-2, 0, out)
+                   : d == NavigateDirection_FirstChild ? giveControl(0, out)
+                   : d == NavigateDirection_LastChild  ? giveControl(n - 1, out)
+                                                       : S_OK;
+        const int at = find();
+        return d == NavigateDirection_Parent                       ? give(-1, 0, out)
+               : at >= 0 && d == NavigateDirection_NextSibling     ? giveControl(at + 1, out)
+               : at >= 0 && d == NavigateDirection_PreviousSibling ? giveControl(at - 1, out)
+                                                                   : S_OK;
+    }
+    IFACEMETHODIMP GetRuntimeId(SAFEARRAY **out) override {
+        *out = nullptr;
+        if (action == -2)
+            return S_OK;
+        int id[3] = {UiaAppendRuntimeId, action, index};
+        *out = SafeArrayCreateVector(VT_I4, 0, 3);
+        for (LONG i = 0; *out && i < 3; i++)
+            SafeArrayPutElement(*out, &i, &id[i]);
+        return S_OK;
+    }
+    IFACEMETHODIMP get_BoundingRectangle(UiaRect *out) override {
+        *out = {};
+        const int at = find();
+        if (action == -2 || (action >= 0 && at < 0))
+            return S_OK;
+        const RectF r = action == -1 ? settingsRect : controls[size_t(at)].rect;
+        POINT p{};
+        ClientToScreen(win, &p);
+        *out = {double(p.x) + r.X * dpi, double(p.y) + r.Y * dpi, double(r.Width) * dpi, double(r.Height) * dpi};
+        return S_OK;
+    }
+    IFACEMETHODIMP GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
+        *out = nullptr;
+        return S_OK;
+    }
+    IFACEMETHODIMP SetFocus() override {
+        const int at = find();
+        if (at >= 0)
+            focusControl(at);
+        return S_OK;
+    }
+    IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot **out) override { return give(-2, 0, out); }
+    IFACEMETHODIMP ElementProviderFromPoint(double x, double y, IRawElementProviderFragment **out) override {
+        *out = nullptr;
+        POINT p{LONG(x), LONG(y)};
+        ScreenToClient(win, &p);
+        if (mode != MODE_SETTINGS || !settingsRect.Contains(float(p.x) / dpi, float(p.y) / dpi))
+            return S_OK;
+        const int i = atPoint(p.x, p.y);
+        return i >= 0 ? give(hits[size_t(i)].action, hits[size_t(i)].index, out) : give(-1, 0, out);
+    }
+    IFACEMETHODIMP GetFocus(IRawElementProviderFragment **out) override {
+        *out = nullptr;
+        return mode == MODE_SETTINGS && kbFocus.action ? give(kbFocus.action, kbFocus.index, out) : S_OK;
+    }
+
+    IFACEMETHODIMP Invoke() override { return activate(); }
+    IFACEMETHODIMP Toggle() override { return activate(); }
+    IFACEMETHODIMP get_ToggleState(ToggleState *s) override {
+        *s = controlState(action, index) == 1 ? ToggleState_On : ToggleState_Off;
+        return S_OK;
+    }
+    IFACEMETHODIMP Select() override { return controlState(action, index) == 1 ? S_OK : activate(); }
+    IFACEMETHODIMP AddToSelection() override { return Select(); }
+    IFACEMETHODIMP RemoveFromSelection() override { return UIA_E_INVALIDOPERATION; }
+    IFACEMETHODIMP get_IsSelected(BOOL *on) override {
+        *on = controlState(action, index) == 1;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_SelectionContainer(IRawElementProviderSimple **out) override { return give(-1, 0, out); }
+
+    const SliderDef *slider() const { return action == ACT_SET_SLIDER ? &kSliders[index] : nullptr; }
+    IFACEMETHODIMP SetValue(double v) override {
+        if (find() < 0)
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        if (auto *d = slider()) {
+            setSliderValue(index, int(std::lround(v)));
+            sendSetting(d->field);
+        } else {
+            pickerH = std::clamp(float(v), 0.f, 359.5f);
+            setPickedColor();
+            commitBgColors();
+        }
+        return S_OK;
+    }
+    IFACEMETHODIMP get_Value(double *v) override {
+        *v = slider() ? sliderValue(index) : double(pickerH);
+        return S_OK;
+    }
+    IFACEMETHODIMP get_IsReadOnly(BOOL *v) override {
+        *v = FALSE;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_Maximum(double *v) override {
+        *v = slider() ? slider()->hi : 359.5;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_Minimum(double *v) override {
+        *v = slider() ? slider()->lo : 0;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_LargeChange(double *v) override {
+        *v = slider() ? std::max(1, (slider()->hi - slider()->lo) / 10) : 36;
+        return S_OK;
+    }
+    IFACEMETHODIMP get_SmallChange(double *v) override {
+        *v = slider() ? 1 : 4;
+        return S_OK;
+    }
+};
+
+static LRESULT getObject(WPARAM w, LPARAM l) {
+    if (long(l) != long(UiaRootObjectId) || !load())
+        return 0;
+    return returnProvider(win, w, l, Make<Element>(-2, 0).Get());
+}
+static void raise(EVENTID id) {
+    if (raiseEvent && kbFocus.action)
+        raiseEvent(Make<Element>(kbFocus.action, kbFocus.index).Get(), id);
+}
+static void focusChanged() { raise(UIA_AutomationFocusChangedEventId); }
+static void dialogOpened() {
+    if (raiseEvent)
+        raiseEvent(Make<Element>(-1, 0).Get(), UIA_Window_WindowOpenedEventId);
+}
+} // namespace uia

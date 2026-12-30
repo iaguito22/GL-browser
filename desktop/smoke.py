@@ -206,6 +206,7 @@ if __name__ == "__main__":
             keyboard(87)
             wait(lambda: title().startswith("second"))
             click(100, 339, 517)
+            click(140, 358)
             time.sleep(.85)
             assert session()["spaces"][0]["tabs"][0]["pinned"]
             close()

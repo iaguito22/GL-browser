@@ -22,9 +22,6 @@ const FLAG_PAUSED: u64 = 8
 const FLAG_REUSE: u64 = 16
 const FLAG_TITLE_UPDATE: u64 = 32
 const FLAG_SPLIT: u64 = 64
-const FLAG_COMPACT: u64 = 128
-const FLAG_REDUCED_MOTION: u64 = 256
-const FLAG_AUTO_REVEAL: u64 = 512
 
 @export("gl_blocked")
 pub fn filter(host: [u8]) -> bool {
@@ -72,9 +69,6 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     if s.spaces[w].folded { flags += FLAG_FOLDED }
     if paused { flags += FLAG_PAUSED }
     if s.split_tab != 0 { flags += FLAG_SPLIT }
-    if s.settings.compact_tabs { flags += FLAG_COMPACT }
-    if s.settings.reduced_motion { flags += FLAG_REDUCED_MOTION }
-    if s.settings.sidebar_auto_reveal { flags += FLAG_AUTO_REVEAL }
     let reuse = match code {
         1 | 6 | 12 | 13 | 14 | 15 | 16 | 33 | 34 => true,
         _ => false,
@@ -138,6 +132,7 @@ priv fn persist(path: str, s: Session) needs { Desktop, std.sys.Fs } {
 priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
     let path = std.path.join(dir, "session.json")
     let s = load(path)
+    persist(backup_path(path), s)
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
     let hidden = false
