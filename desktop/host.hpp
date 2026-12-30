@@ -223,7 +223,7 @@ struct SettingsState {
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
     int glassContrast = 50; // 0..100 text/card scrim boost
-    int rimOpacity = 12; // 0..100 hairline rim sheen
+    int rimOpacity = 0; // 0..100 hairline rim sheen (0 = seamless Zen, zero border!)
     int cardPadding = 0; // 0..16 px around WebView card (0 = seamless Zen edge-to-edge!)
     int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
     int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow

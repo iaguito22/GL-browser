@@ -384,8 +384,38 @@ static void layoutPanelOnly() {
     }
     int totalW = std::max<int>(1, int(r.right) - cardX - rightMargin);
     int ph = std::max<int>(1, int(r.bottom) - topInset - px(pad));
-    // Seamless Zen integration: flush edge-to-edge (pad == 0) uses crisp square panel corners!
-    int radPx = pad <= 0.5f ? 0 : px(activeCornerRadius() * 2.f);
+    // Seamless Zen panel region:
+    // - Full Compact (chrome hidden): 100% flush square corners.
+    // - card_padding == 0: flush outer window edges, rounded ONLY on the chrome-facing seam!
+    // - card_padding > 0: all 4 corners softly rounded.
+    bool showChromeEdge = sidebar || (autoRevealing && settingsState.sidebarAutoReveal);
+    int radPx = showChromeEdge ? px(activeCornerRadius() * 2.f) : 0;
+    auto makePanelRgn = [&](int w, int h) -> HRGN {
+        if (radPx <= 0)
+            return nullptr;
+        if (pad > 0.5f)
+            return CreateRoundRectRgn(0, 0, w + 1, h + 1, radPx, radPx);
+        HRGN rounded = CreateRoundRectRgn(0, 0, w + 1, h + 1, radPx, radPx);
+        if (!rounded)
+            return nullptr;
+        int half = std::max(1, radPx / 2 + 2);
+        HRGN sq = nullptr;
+        if (isHorizontal()) {
+            // Curve top-left & top-right (meeting top 40px bar); keep bottom flush!
+            sq = CreateRectRgn(0, std::min(h, half), w + 1, h + 1);
+        } else if (isRightSidebar()) {
+            // Curve top-right & bottom-right (meeting right sidebar); keep left flush!
+            sq = CreateRectRgn(0, 0, std::max(0, w - half), h + 1);
+        } else {
+            // Curve top-left & bottom-left (meeting left sidebar); keep right flush!
+            sq = CreateRectRgn(std::min(w, half), 0, w + 1, h + 1);
+        }
+        if (sq) {
+            CombineRgn(rounded, rounded, sq, RGN_OR);
+            DeleteObject(sq);
+        }
+        return rounded;
+    };
 
     if (splitActive()) {
         int ratio = std::clamp(splitRatio, 25, 75);
@@ -417,11 +447,15 @@ static void layoutPanelOnly() {
         lastPanelDpi = dpi;
     } else {
         MoveWindow(panel, cardX, topInset, totalW, ph, TRUE);
-        int keyRad = radPx;
-        if (totalW != lastPanelW || ph != lastPanelH || dpi != lastPanelDpi || lastSplitW != -1) {
-            if (keyRad > 0) {
-                HRGN rgn = CreateRoundRectRgn(0, 0, totalW + 1, ph + 1, keyRad, keyRad);
-                if (rgn && !SetWindowRgn(panel, rgn, TRUE))
+        static int lastKeyRad = -1;
+        static int lastKeyLayout = -1;
+        static bool lastKeyPadFlush = true;
+        bool padFlush = pad <= 0.5f;
+        if (totalW != lastPanelW || ph != lastPanelH || dpi != lastPanelDpi || lastSplitW != -1 ||
+            radPx != lastKeyRad || settingsState.tabLayout != lastKeyLayout || padFlush != lastKeyPadFlush) {
+            HRGN rgn = makePanelRgn(totalW, ph);
+            if (rgn) {
+                if (!SetWindowRgn(panel, rgn, TRUE))
                     DeleteObject(rgn);
             } else {
                 SetWindowRgn(panel, nullptr, TRUE);
@@ -430,6 +464,9 @@ static void layoutPanelOnly() {
             lastPanelH = ph;
             lastSplitW = -1;
             lastPanelDpi = dpi;
+            lastKeyRad = radPx;
+            lastKeyLayout = settingsState.tabLayout;
+            lastKeyPadFlush = padFlush;
         }
     }
 
@@ -1541,7 +1578,7 @@ static void click(int a, int i) {
         settingsState.bgGrain = 12;
         settingsState.bgPerSpace = true;
         settingsState.glassContrast = 50;
-        settingsState.rimOpacity = 12;
+        settingsState.rimOpacity = 0;
         settingsState.cardPadding = 0;
         settingsState.overlayBlur = 18;
         settingsState.activeTabStyle = 0;
@@ -2140,9 +2177,10 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     if (!win)
         return false;
     dpi = GetDpiForWindow(win) / 96.f;
-    DWORD dark = 1, round = 2;
+    DWORD dark = 1, round = 2, noBorder = 0xFFFFFFFEu;
     DwmSetWindowAttribute(win, 20, &dark, sizeof(dark));
     DwmSetWindowAttribute(win, 33, &round, sizeof(round));
+    DwmSetWindowAttribute(win, 34, &noBorder, sizeof(noBorder)); // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE
     applyGlass(win);
     if (!gpu.init(win, w, h, dpi))
         return false;

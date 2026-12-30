@@ -65,7 +65,7 @@ pub struct Settings {
     bg_grain: u64 = 12
     bg_per_space: bool = true
     glass_contrast: u64 = 50
-    rim_opacity: u64 = 12
+    rim_opacity: u64 = 0
     card_padding: u64 = 0
     overlay_blur: u64 = 18
     active_tab_style: u64 = 0
@@ -428,7 +428,7 @@ pub fn reset_appearance(mut st: Settings) {
     st.bg_grain = 12
     st.bg_per_space = true
     st.glass_contrast = 50
-    st.rim_opacity = 12
+    st.rim_opacity = 0
     st.card_padding = 0
     st.overlay_blur = 18
     st.active_tab_style = 0

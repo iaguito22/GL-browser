@@ -317,16 +317,8 @@ static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin, float alpha)
                            : RectF{mx0 + miniSideW, my0 + miniPad, mw - miniSideW - miniPad, mh - miniPad * 2.f};
     }
 
-    // Crisp dark content surface (flush when pad == 0, rounded floating card when pad > 0).
+    // Crisp dark content surface (flush outer edges with seamless inner seam — zero picture frame!).
     box(ctx, miniCard, miniRad, scaleAlpha(0xf2111116, alpha));
-    if (activeCardPadding() <= 0.5f) {
-        if (settingsState.tabLayout == 2)
-            line(ctx, mx0, miniCard.Y, mx0 + mw, miniCard.Y, scaleAlpha(0x1cffffff, alpha));
-        else {
-            float sx = settingsState.tabLayout == 1 ? miniCard.GetRight() : miniCard.X;
-            line(ctx, sx, my0, sx, my0 + mh, scaleAlpha(0x1cffffff, alpha));
-        }
-    }
     box(ctx, {miniCard.X + 14.f, miniCard.Y + 16.f, miniCard.Width * 0.44f, 6.f}, 3.f,
         scaleAlpha(0x36ffffff, alpha));
     box(ctx, {miniCard.X + 14.f, miniCard.Y + 28.f, miniCard.Width - 28.f, 3.f}, 1.5f,

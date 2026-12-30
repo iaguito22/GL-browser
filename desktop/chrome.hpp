@@ -1622,18 +1622,6 @@ static void renderChromeOnce() {
     else
         sidebarPaint(ctx);
 
-    // Seamless Zen 1px hairline seam between chrome and flush webpage (only when card_padding == 0!).
-    if (pad <= 0.5f && IsWindowVisible(panel)) {
-        if (isHorizontal()) {
-            float by = topBarSpring.pos;
-            if (by > 12.f)
-                line(ctx, 0.f, by - 0.5f, width, by - 0.5f, 0x16ffffff, 1.f);
-        } else if (side > 16.f) {
-            float sx = isRightSidebar() ? (width - side + 0.5f) : (side - 0.5f);
-            line(ctx, sx, 0.f, sx, height, 0x16ffffff, 1.f);
-        }
-    }
-
     // Real GPU frosted Gaussian blur pass ONLY when an overlay/popover is open & overlay_blur > 0!
     float blurSigma = activeBlurSigma();
     bool wantShield = shieldOpen && !mode && (isHorizontal() || side >= 160.f);
@@ -1681,17 +1669,9 @@ static void renderChromeOnce() {
         drawContextMenu(ctx);
     if (!gpu.solid)
         return;
-    // Seamless Zen outer edge: only draw hairline when rimOpacity > 0 AND cardPadding > 0!
-    // (When flush edge-to-edge, the subtle internal 1px chrome divider handles separation cleanly.)
+    // Outer window rim only drawn when user explicitly raises Edge Sheen (default 0 = pure native DWM!).
     float rimA = activeRimAlpha();
-    if (rimA > 0.01f && pad <= 0.5f) {
-        // Ultra-whisper outer window glass edge (max 8% opacity) matching DWM corner rounding.
-        float wRad = IsZoomed(win) ? 0.f : 8.f;
-        gpu.solid->SetColor(colorFromARGB(scaleAlpha(0x1effffff, rimA)));
-        ctx->DrawRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), wRad, wRad),
-            gpu.solid.Get(), 1.f);
-    } else if (rimA > 0.01f) {
+    if (rimA > 0.01f) {
         float wRad = IsZoomed(win) ? 0.f : 8.f;
         gpu.solid->SetColor(colorFromARGB(scaleAlpha(0x28ffffff, rimA)));
         ctx->DrawRoundedRectangle(
