@@ -76,6 +76,7 @@ constexpr UINT_PTR TIMER_AUTOREVEAL_HIDE = 37;
 constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
 constexpr UINT_PTR TIMER_CARET = 39;
 constexpr UINT_PTR TIMER_REPAINT = 40;
+constexpr UINT_PTR TIMER_EDGE = 41;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
 constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
@@ -680,14 +681,6 @@ static RectF cardRect() {
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
     float bot = pad;
-    if (!chromeShown() && !isHorizontal() && side <= SIDE_MIN + 0.5f) {
-        float e = std::max(pad, SIDE_MIN);
-        left = e;
-        right = width - e;
-        bot = e;
-        if (!findOpen && !compactFloatPillVisible())
-            top = e;
-    }
     return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - bot)};
 }
 // Splits a page area into the primary and secondary panes.

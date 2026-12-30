@@ -324,6 +324,19 @@ static void layoutPanelOnly() {
     }
 }
 
+static void watchEdges() {
+    // Watch for the pointer only while there is hidden chrome it can bring back.
+    static bool watching = false;
+    const bool watch = !sidebar && settingsState.sidebarAutoReveal;
+    if (watch != watching) {
+        watching = watch;
+        if (watch)
+            SetTimer(win, TIMER_EDGE, 60, nullptr);
+        else
+            KillTimer(win, TIMER_EDGE);
+    }
+}
+
 static void layout() {
     if (!panel || !edit || IsIconic(win))
         return;
@@ -331,8 +344,9 @@ static void layout() {
     GetClientRect(win, &r);
     width = r.right / dpi;
     height = r.bottom / dpi;
-    float targetSide = !isHorizontal() && chromeShown() ? activeSidebarWidth() : SIDE_MIN;
+    float targetSide = !isHorizontal() && chromeShown() ? activeSidebarWidth() : activeCardPadding();
     float targetTop = isHorizontal() && chromeShown() ? HORIZ_BAR_H : 0.f;
+    watchEdges();
     sideSpring.target = targetSide;
     topBarSpring.target = targetTop;
     bool snapNow = !effectiveAnim() || !IsWindowVisible(win) || lastTabLayoutMode != settingsState.tabLayout;
@@ -1435,11 +1449,54 @@ static bool overField(int x, int y) {
 }
 // Pointer inside the strip that a revealed sidebar or top bar occupies.
 static bool overChromeStrip() {
-    if (mx < 0 || my < 0)
+    POINT p;
+    RECT r;
+    if (!GetCursorPos(&p) || !ScreenToClient(win, &p) || !GetClientRect(win, &r) || !PtInRect(&r, p))
         return false;
-    return isHorizontal()     ? my <= px(HORIZ_BAR_H)
-           : isRightSidebar() ? mx >= px(width - activeSidebarWidth())
-                              : mx <= px(activeSidebarWidth());
+    return isHorizontal()     ? p.y <= px(HORIZ_BAR_H)
+           : isRightSidebar() ? p.x >= px(width - activeSidebarWidth())
+                              : p.x <= px(activeSidebarWidth());
+}
+static void setTopEdgeHover(bool on) {
+    if (on == topEdgeHover)
+        return;
+    topEdgeHover = on;
+    layoutPanelOnly();
+    redraw();
+}
+static void cancelAutoHide(HWND h) {
+    KillTimer(h, TIMER_AUTOREVEAL_HIDE);
+    autoRevealTimerArmed = false;
+}
+static void armAutoHide(HWND h) {
+    if (!sidebar && autoRevealing && !autoRevealTimerArmed) {
+        autoRevealTimerArmed = true;
+        SetTimer(h, TIMER_AUTOREVEAL_HIDE, 260, nullptr);
+    }
+}
+// Window edges that react to the pointer. Most of the frame around the page is caption to Windows,
+// so this runs for non-client moves too.
+static void edgeHover(HWND h, int x, int y) {
+    // The strip under the top edge grows into a comfortable drag handle while the pointer is on it.
+    setTopEdgeHover(!mode && chromeShown() && !isHorizontal() && !IsZoomed(h) && !IsWindowArranged(h) &&
+                    y <= px(topEdgeHover ? 16.f : 10.f));
+    if (mode || sidebar || !settingsState.sidebarAutoReveal)
+        return;
+    const float zone = std::max(SIDE_MIN, activeCardPadding()); // the whole frame on that side
+    const bool onEdge = isHorizontal()     ? y <= px(zone)
+                        : isRightSidebar() ? x >= px(width - zone)
+                                           : x <= px(zone);
+    if (!autoRevealing) {
+        if (onEdge) {
+            autoRevealing = true;
+            cancelAutoHide(h);
+            layout();
+        }
+    } else if (overChromeStrip() || popoverOpen()) {
+        cancelAutoHide(h);
+    } else {
+        armAutoHide(h);
+    }
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -1596,6 +1653,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
             return 0;
         }
+        if (w == TIMER_EDGE) {
+            POINT p;
+            // A page that reaches the window edge takes the pointer's messages, so look for it here.
+            if (GetForegroundWindow() == h && GetAsyncKeyState(VK_LBUTTON) >= 0 && GetCursorPos(&p)) {
+                HWND under = WindowFromPoint(p);
+                if (GetAncestor(under, GA_ROOT) == h && ScreenToClient(h, &p))
+                    edgeHover(h, p.x, p.y);
+            }
+            return 0;
+        }
         KillTimer(h, w);
         if (w == TIMER_SAVE || w == TIMER_SLEEP)
             enqueue(Event(w));
@@ -1605,11 +1672,6 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
         if (w == TIMER_AUTOREVEAL_HIDE) {
             autoRevealTimerArmed = false;
-            if (topEdgeHover) {
-            topEdgeHover = false;
-            layoutPanelOnly();
-            redraw();
-        }
         if (!sidebar && autoRevealing && !popoverOpen() && !overChromeStrip()) {
                 autoRevealing = false;
                 layout();
@@ -1630,10 +1692,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_MOUSELEAVE:
         mx = my = hover = -1;
-        if (!sidebar && autoRevealing && settingsState.sidebarAutoReveal && !autoRevealTimerArmed) {
-            autoRevealTimerArmed = true;
-            SetTimer(h, TIMER_AUTOREVEAL_HIDE, 260, nullptr);
-        }
+        setTopEdgeHover(false);
+        armAutoHide(h);
         if (effectiveAnim() && !mode)
             kickAnim();
         redraw();
@@ -1681,39 +1741,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
             return 0;
         }
-        // Expand the top drag strip only while hovering near the top edge with the sidebar open.
-        if (!mode && chromeShown() && !isHorizontal() && (!IsZoomed(h) && !IsWindowArranged(h))) {
-            bool want = my <= px(topEdgeHover ? 16.f : 10.f);
-            if (want != topEdgeHover) {
-                topEdgeHover = want;
-                layoutPanelOnly();
-                redraw();
-            }
-        } else if (topEdgeHover) {
-            topEdgeHover = false;
-            layoutPanelOnly();
-            redraw();
-        }
-        // Reveal a hidden sidebar or top bar at the window edge.
-        if (!mode && !sidebar && settingsState.sidebarAutoReveal) {
-            bool onEdge = isHorizontal()     ? (my <= px(8.f))
-                          : isRightSidebar() ? (mx >= px(width - 8.f))
-                                             : (mx <= px(8.f));
-            if (!autoRevealing && onEdge) {
-                autoRevealing = true;
-                KillTimer(h, TIMER_AUTOREVEAL_HIDE);
-                autoRevealTimerArmed = false;
-                layout();
-            } else if (autoRevealing) {
-                if (overChromeStrip() || popoverOpen()) {
-                    KillTimer(h, TIMER_AUTOREVEAL_HIDE);
-                    autoRevealTimerArmed = false;
-                } else if (!autoRevealTimerArmed) {
-                    autoRevealTimerArmed = true;
-                    SetTimer(h, TIMER_AUTOREVEAL_HIDE, 260, nullptr);
-                }
-            }
-        }
+        edgeHover(h, mx, my);
         TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, h, 0};
         TrackMouseEvent(&track);
         int i = atPoint(mx, my);
@@ -1754,17 +1782,20 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_NCMOUSELEAVE:
         mx = my = hover = -1;
+        setTopEdgeHover(false);
+        armAutoHide(h);
         kickAnim();
         redraw();
         break;
-    case WM_NCMOUSEMOVE:
+    case WM_NCMOUSEMOVE: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(h, &p);
+        TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, h, 0};
+        TrackMouseEvent(&track);
+        edgeHover(h, p.x, p.y);
         if (w == HTMAXBUTTON) {
-            POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            ScreenToClient(h, &p);
             mx = p.x;
             my = p.y;
-            TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE | TME_NONCLIENT, h, 0};
-            TrackMouseEvent(&track);
             if (int i = atPoint(mx, my); i != hover) {
                 hover = i;
                 kickAnim();
@@ -1780,6 +1811,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 redraw();
         }
         break;
+    }
     case WM_MOUSEWHEEL: {
         float wheelDelta = float(GET_WHEEL_DELTA_WPARAM(w));
         double tNow = nowSec();
@@ -2121,7 +2153,8 @@ extern "C" void gl_present() {
     else
         releaseSplitView();
     lan::refreshExportIfRunning();
-    float targetSide = !isHorizontal() && chromeShown() ? activeSidebarWidth() : SIDE_MIN;
+    watchEdges();
+    float targetSide = !isHorizontal() && chromeShown() ? activeSidebarWidth() : activeCardPadding();
     float targetTop = isHorizontal() && chromeShown() ? HORIZ_BAR_H : 0.f;
     if (!IsWindowVisible(win)) {
         lastTabLayoutMode = settingsState.tabLayout;
