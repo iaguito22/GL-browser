@@ -785,9 +785,9 @@ static void click(int a, int i) {
                 }
             }
             if (found >= 0) {
-                enqueue(Event(2, found));
+                enqueue(Event(1, found));
             } else {
-                enqueue(Event(1, 0, L"gl://settings"));
+                enqueue(Event(10, 0, L"gl://settings"));
             }
         }
         uia::dialogOpened();
@@ -990,7 +990,7 @@ static void click(int a, int i) {
         if (mode == MODE_SETTINGS)
             palette(0);
         else if (settingsTabActive())
-            enqueue(Event(3, selected));
+            enqueue(Event(2, selected));
         break;
     case ACT_SET_TAB_LAYOUT:
         setSetting(&SettingsState::tabLayout, i);

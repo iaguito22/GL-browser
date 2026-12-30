@@ -18,6 +18,7 @@ pub fn search_prefix(engine: u64) -> str {
 pub fn resolve_with_engine(input: str, engine: u64) -> str {
     let q = input.trim()
     if q.is_empty() { return "" }
+    if q == "gl://settings" { return q }
     if web(q) { return q }
     // Never submit credentials from an invalid pasted address to the search provider.
     if q.contains("://") && q.contains("@") { return "" }
