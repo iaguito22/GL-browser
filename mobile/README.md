@@ -1,4 +1,4 @@
-# GL Mobile v0.0.5
+# GL Mobile v0.0.7
 
 Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_core.so`).
 
