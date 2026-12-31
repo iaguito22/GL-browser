@@ -64,7 +64,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.0.8";
+constexpr const wchar_t *GL_VERSION = L"0.1.0";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -78,6 +78,7 @@ constexpr UINT_PTR TIMER_FIND_DEBOUNCE = 38;
 constexpr UINT_PTR TIMER_CARET = 39;
 constexpr UINT_PTR TIMER_REPAINT = 40;
 constexpr UINT_PTR TIMER_EDGE = 41;
+constexpr UINT_PTR TIMER_STATS = 44;
 constexpr UINT_PTR TIMER_KEEP = 42;
 constexpr UINT_PTR TIMER_RESTORE = 43;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
@@ -90,6 +91,7 @@ constexpr U FLAG_PAUSED = 8;
 constexpr U FLAG_REUSE = 16;
 constexpr U FLAG_TITLE_UPDATE = 32;
 constexpr U FLAG_SPLIT = 64;
+constexpr U FLAG_SETUP = 128;
 
 // `mode` values. The others (10, 11, 19, 90, 92, 93) are flavours of the command bar.
 constexpr int MODE_ACTIONS = 90;
@@ -217,6 +219,7 @@ struct Page {
     U folderId = 0;
     int accent = 0;
     int icon = 0;
+    wstring favorite = {}, glance = {};
 };
 struct DomainZoom {
     wstring host;
@@ -227,6 +230,10 @@ struct SettingsState {
     bool transparency = true;
     int bgMode = 0; // 0 = Full Transparent, 1 = Colors (1..4 corners)
     vector<DWORD> bgColors; // 0x00RRGGBB, max 4
+    vector<int> bgPoints;
+    int keepTabs = 1;
+    bool glanceLinks = true;
+    bool subpixelText = false;
     int bgBlend = 65; // 0..100 softness
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
@@ -236,13 +243,15 @@ struct SettingsState {
     int overlayBlur = 18; // 0..32 GPU GaussianBlur sigma
     int activeTabStyle = 0; // 0 = Soft Pill, 1 = Minimal Bar, 2 = Accent Glow
     int tabDensity = 1; // 0 = Airy, 1 = Regular, 2 = Compact
-    int favLayout = 0; // 0 = Grid, 1 = Compact Strip, 2 = Hidden
+    int favLayout = 1; // 0 = Large (2 cols), 1 = Medium (3 cols), 2 = Small (4 cols), 3 = Hidden
     int sidebarWidth = 236;
     bool sidebarAutoReveal = true;
     int cornerRadius = 10;
     int hibernateSecs = 15;
     int adblockLevel = 2;
     bool cosmeticFilter = true;
+    bool blockRedirects = true;
+    bool clickToPlay = true;
     int searchEngine = 0;
     bool compactTabs = false;
     bool reducedMotion = false;
@@ -265,6 +274,7 @@ struct BoolSetting {
 };
 static constexpr IntSetting kIntSettings[] = {
     {"glass_opacity", &SettingsState::glassOpacity, 25, 95},
+    {"keep_tabs", &SettingsState::keepTabs, 0, 3},
     {"bg_mode", &SettingsState::bgMode, 0, 1},
     {"bg_blend", &SettingsState::bgBlend, 0, 100},
     {"bg_grain", &SettingsState::bgGrain, 0, 100},
@@ -274,7 +284,7 @@ static constexpr IntSetting kIntSettings[] = {
     {"overlay_blur", &SettingsState::overlayBlur, 0, 32},
     {"active_tab_style", &SettingsState::activeTabStyle, 0, 2},
     {"tab_density", &SettingsState::tabDensity, 0, 2},
-    {"fav_layout", &SettingsState::favLayout, 0, 2},
+    {"fav_layout", &SettingsState::favLayout, 0, 3},
     {"sidebar_width", &SettingsState::sidebarWidth, 200, 320},
     {"corner_radius", &SettingsState::cornerRadius, 0, 20},
     {"hibernate_secs", &SettingsState::hibernateSecs, 0, 300},
@@ -287,9 +297,13 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"bg_per_space", &SettingsState::bgPerSpace},
     {"sidebar_auto_reveal", &SettingsState::sidebarAutoReveal},
     {"cosmetic_filter", &SettingsState::cosmeticFilter},
+    {"block_redirects", &SettingsState::blockRedirects},
+    {"click_to_play", &SettingsState::clickToPlay},
     {"compact_tabs", &SettingsState::compactTabs},
     {"reduced_motion", &SettingsState::reducedMotion},
     {"compact_float_url", &SettingsState::compactFloatUrl},
+    {"glance_links", &SettingsState::glanceLinks},
+    {"subpixel_text", &SettingsState::subpixelText},
     {"tab_dock", &SettingsState::tabDock},
 };
 struct Event {
@@ -308,6 +322,7 @@ struct ContextItem {
     wstring extra;
     const wchar_t *icon = nullptr;
     bool danger = false;
+    vector<ContextItem> children = {};
 };
 
 static HWND win = nullptr, panel = nullptr, edit = nullptr;
@@ -338,12 +353,18 @@ static bool downloadsOpen = false;
 static bool findOpen = false;
 static int findMatchCur = 0, findMatchTotal = 0;
 static wstring findLastQuery;
-static bool peekOpen = false, peekCanBack = false, peekCanFwd = false;
-static wstring peekUrl, peekTitle, peekHost;
+static bool peekOpen = false;
+static U peekOwner = 0;
+static bool draggingPoint = false;
+static RectF pointCanvas{};
+static int pointOffsetX = 0, pointOffsetY = 0;
+static wstring peekUrl;
 static U peekEpoch = 0;
 static bool contextOpen = false;
 static RectF contextRect{};
 static vector<ContextItem> contextItems;
+static vector<vector<ContextItem>> contextParents;
+static int menuFirst = 0, menuFocus = -1, menuRows = 0;
 static bool audioPlaying = false, audioMuted = false;
 static int currentZoomPct = 100;
 static float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
@@ -354,7 +375,7 @@ static double historyScrollLastSec = 0.0;
 static int settingsCat = 0;
 static int activeSlider = -1;
 static RectF settingsRect{};
-static RectF settingsSliderRects[10] = {};
+static RectF settingsSliderRects[11] = {};
 static float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
 static float settingsScrollBarAlpha = 0.f;
 static double settingsScrollLastSec = 0.0;
@@ -366,12 +387,11 @@ static bool draggingPickerHue = false;
 static RectF pickerSVRect{};
 static RectF pickerHueRect{};
 static float pickerH = 220.f, pickerS = 0.45f, pickerV = 0.35f;
-static wstring lastBgSignature;
+static vector<DWORD> lastBgKey;
 static vector<uint32_t> prevBgPixels;
 static vector<uint32_t> targetBgPixels;
 static vector<uint32_t> blendBgPixels;
 static float bgFade = 1.f;
-static bool bgMeshDirty = true;
 
 // Sidebar / top-bar auto-reveal overlay when collapsed.
 static bool autoRevealing = false;
@@ -383,6 +403,9 @@ static bool autoRevealTimerArmed = false;
 // Drag-and-drop tab reordering state.
 static bool dragPending = false, draggingTab = false;
 static int dragFromIdx = -1;
+static U dragTabId = 0;
+static float dragGrab = 0.f;
+static int dragAction = 0;
 static int dragStartX = 0, dragStartY = 0;
 static int dragDropTo = -1;
 static bool dragDropPinned = false;
@@ -421,7 +444,6 @@ static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
 static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
 static Spring popSpring{0.f, 0.f, 0.f, 620.f, 44.f, 0.004f};
 static vector<Spring> hTabWidthSprings;
-static Spring hTabStartSpring;
 static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
 static bool tabPillValid = false;
 static int lastTabLayoutMode = 0;
@@ -432,6 +454,7 @@ static float trafficHover = 0.f;
 static float breathPhase = 0.f;
 static int breathsLeft = 0;
 static bool caretOn = true;
+static bool systemLoop = false; // Windows is moving or resizing the window
 static bool animDirty = false; // a repaint is owed on the next animation frame
 static int lastWallSpace = -1, lastWallPrev = -1;
 static bool lastWallMode = false;
@@ -450,7 +473,7 @@ static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion
 
 // Values that ease towards a target, keyed by what they animate. One that is not asked for during a frame is
 // forgotten, so whatever appears later starts again at `from`.
-enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, RowY, RowIn, RowHover };
+enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, RowY, RowIn, RowHover, DragShift };
 struct Glide {
     U key;
     float pos, target;
@@ -538,15 +561,6 @@ static wstring formatHexRGB(DWORD rgb) {
     wchar_t buf[16] = {};
     swprintf_s(buf, L"#%06x", rgb & 0x00ffffffu);
     return buf;
-}
-static wstring bgColorsCsvW() {
-    wstring out;
-    for (size_t i = 0; i < settingsState.bgColors.size(); i++) {
-        if (i > 0)
-            out += L",";
-        out += formatHexRGB(settingsState.bgColors[i]);
-    }
-    return out;
 }
 static void rgbToHsv(DWORD rgb, float &h, float &s, float &v) {
     float r = float((rgb >> 16) & 0xff) / 255.f;
@@ -710,18 +724,30 @@ static void splitPanes(const RectF &card, RectF &a, RectF &b) {
     b.X = a.GetRight() + SPLIT_GAP;
     b.Width = std::max(1.f, avail - a.Width);
 }
-// Glance card: a 38 DIP header followed by the page.
+static RectF pixelAligned(const RectF &r) {
+    return {px(r.X) / dpi, px(r.Y) / dpi, (px(r.GetRight()) - px(r.X)) / dpi, (px(r.GetBottom()) - px(r.Y)) / dpi};
+}
+static float peekRadius() {
+    return px(std::clamp(activeCornerRadius() + 3.f, 10.f, 18.f)) / dpi;
+}
+// Room at the left of the sheet for two floating controls.
 static RectF peekRect() {
     RectF c = cardRect();
-    float w = std::max(200.f, std::min(c.Width - 44.f, 820.f));
-    float h = std::max(138.f, std::min(c.Height - 44.f, 560.f));
-    return {c.X + (c.Width - w) * 0.5f, c.Y + (c.Height - h) * 0.5f, w, h};
+    float w = std::max(80.f, std::min({c.Width - 68.f, c.Width * 0.84f, 1180.f}));
+    float h = std::max(90.f, c.Height - std::clamp(c.Height * 0.10f, 26.f, 92.f));
+    return pixelAligned({c.X + std::max(48.f, (c.Width - w) * 0.5f), c.Y + (c.Height - h) * 0.5f, w, h});
 }
+static void kickAnim();
+// Repaints at the monitor's pace, however fast the mouse reports. WM_PAINT covers the loops pump() does not run.
 static void redraw() {
-    if (animActive)
-        animDirty = true;
-    else if (win)
+    if (!win)
+        return;
+    if (systemLoop || minimized || !IsWindowVisible(win)) {
         InvalidateRect(win, nullptr, FALSE);
+    } else {
+        animDirty = true;
+        kickAnim();
+    }
 }
 static void enqueue(Event e) { queue.push_back(std::move(e)); }
 static void sendSetting(const wstring &kv) { enqueue(Event(37, 0, kv)); }
@@ -902,6 +928,13 @@ static void parseSettingsJson(const std::string &j) {
                 if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) && settingsState.bgColors.size() < 4)
                     settingsState.bgColors.push_back(rgb);
             });
+        } else if (key == "bg_points") {
+            settingsState.bgPoints.clear();
+            readJsonArray(j, i, [&] {
+                int n;
+                if (readJsonInt(j, i, n) && settingsState.bgPoints.size() < 8)
+                    settingsState.bgPoints.push_back(std::clamp(n, 0, 1000));
+            });
         } else if (key == "allowlist") {
             readHosts(settingsState.allowlist);
         } else if (key == "night_shade_hosts") {
@@ -934,7 +967,7 @@ static void updateView();
 static void targetView();
 static void targetSplitView();
 static void releaseSplitView();
-static void openPeek(const wstring &url, const wstring &title = L"");
+static void openPeek(const wstring &url);
 static void closePeek();
 static void openFind();
 static void closeFind();
@@ -946,13 +979,15 @@ static void blurPage();
 static void restoreFocus();
 static void nav(int k);
 static void renderChrome();
-static void kickAnim();
 static void tickAnim();
 static void resetModalShadow();
 static void releaseDrawCache();
 static void syncMemoryTarget();
 static void toggleAudioMute(int tab);
 static void goHistory(int dir);
+constexpr int ACT_WEB_COMMAND = 301, ACT_WEB_GLANCE = 302, ACT_SUBMENU = 303, ACT_MENU_BACK = 304;
+static ComPtr<ICoreWebView2Deferral> menuDeferral;
+static ComPtr<ICoreWebView2ContextMenuRequestedEventArgs> menuRequest;
 static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void openSpaceContextMenu(int spaceIdx, float x, float y);
 static void closeContextMenu();

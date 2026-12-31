@@ -23,6 +23,14 @@ priv fn parse_move_args(text: str) -> Option<(u64, bool, u64)> {
     .Some((to, pinned, folder_id))
 }
 
+priv fn unbind_favorite(mut s: Session, url: str) {
+    for w in 0..s.spaces.len() {
+        for j in 0..s.spaces[w].tabs.len() {
+            if s.spaces[w].tabs[j].favorite == url { s.spaces[w].tabs[j].favorite = "" }
+        }
+    }
+}
+
 // Actions 1..29, 35..38, and 43..50 correspond to sidebar, palette, folder,
 // split, settings, zoom, night shade, history, and space controls. All indexes
 // are checked again here since a WebView callback can invalidate a pending row.
@@ -38,14 +46,23 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             s.current = index
         },
         4 => if index < s.favorites.len() {
+            let home = s.favorites[index].url.clone()
             for j in 0..n {
-                if s.spaces[w].tabs[j].page.url == s.favorites[index].url {
+                if s.spaces[w].tabs[j].favorite == home {
+                    focus_tab(mut s, j)
+                    return
+                }
+            }
+            for j in 0..n {
+                if s.spaces[w].tabs[j].favorite.is_empty() && s.spaces[w].tabs[j].page.url == home {
+                    s.spaces[w].tabs[j].favorite = move home
                     focus_tab(mut s, j)
                     return
                 }
             }
             let page = s.favorites[index].clone()
             open_tab(mut s, move page)
+            s.spaces[w].tabs[n].favorite = move home
         },
         5 => if index < n {
             let next_pin = !s.spaces[w].tabs[index].pinned
@@ -57,7 +74,19 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
         7 => add_space(mut s),
         8 => if n > 0 {
             let p = s.spaces[w].tabs[i].page.clone()
-            toggle_favorite(mut s, p)
+            let home = s.spaces[w].tabs[i].favorite.clone()
+            for j in 0..s.favorites.len() {
+                if s.favorites[j].url == home || (home.is_empty() && s.favorites[j].url == p.url) {
+                    let url = s.favorites[j].url.clone()
+                    let _ = s.favorites.try_remove(j)
+                    unbind_favorite(mut s, url)
+                    return
+                }
+            }
+            if s.favorites.len() < MAX_FAVORITES {
+                s.spaces[w].tabs[i].favorite = p.url.clone()
+                toggle_favorite(mut s, p)
+            }
         },
         9 => {
             s.blocking = !s.blocking
@@ -88,7 +117,11 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             let name = text.trim()
             if !name.is_empty() && name.len() <= 80 { s.spaces[w].name = name.clone() }
         },
-        20 => if index < s.favorites.len() { let _ = s.favorites.try_remove(index) },
+        20 => if index < s.favorites.len() {
+            let url = s.favorites[index].url.clone()
+            let _ = s.favorites.try_remove(index)
+            unbind_favorite(mut s, url)
+        },
         21 => close_tab_in_session(mut s, i),
         23 => { let _ = reopen_closed(mut s) },
         24 => { let _ = create_folder(mut s, text) },
@@ -124,6 +157,23 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
         46 => { let _ = set_domain_zoom(mut s, text, index) },
         47 => { let _ = toggle_night_shade(mut s, text) },
         49 => { let _ = remove_recent(mut s, text) },
+        51 => if index != 0 && (text.is_empty() || web(text)) {
+            for j in 0..s.spaces.len() {
+                if tab_index_by_id(s.spaces[j], index) is .Some(t) {
+                    s.spaces[j].tabs[t].glance = text.clone()
+                    return
+                }
+            }
+        },
+        52 => if s.setup_pending {
+            // The mask refers to the original order, so remove from the end.
+            let i = s.favorites.len()
+            while i > 0 {
+                i -= 1
+                if (index >> i) % 2 == 1 { let _ = s.favorites.try_remove(i) }
+            }
+            s.setup_pending = false
+        },
         50 => { let _ = delete_space(mut s, index) },
         _ => {},
     }

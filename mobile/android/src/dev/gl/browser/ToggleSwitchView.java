@@ -24,7 +24,7 @@ public final class ToggleSwitchView extends View {
 
     private boolean checked;
     private int activeColor = ThemePalette.SHEET_TOGGLE_GREEN;
-    private int offColor = ThemePalette.SHEET_TOGGLE_OFF;
+    private final int offColor = ThemePalette.SHEET_TOGGLE_OFF;
     private OnToggleListener listener;
 
     public ToggleSwitchView(Context ctx) {
@@ -49,17 +49,8 @@ public final class ToggleSwitchView extends View {
         invalidate();
     }
 
-    public void setOffColor(int color) {
-        this.offColor = color;
-        invalidate();
-    }
-
     public void setOnToggleListener(OnToggleListener listener) {
         this.listener = listener;
-    }
-
-    public boolean isChecked() {
-        return checked;
     }
 
     public void setChecked(boolean checked, boolean animate) {

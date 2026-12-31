@@ -28,7 +28,6 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.Toast;
 
@@ -40,16 +39,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.Consumer;
 
 /**
  * Shows one page at a time and keeps RAM low without tabs feeling closed:
  * - The page just left stays paused for a few minutes and comes back untouched
  * - Older ones are closed, but open again with a picture meanwhile, their history, scroll, text and video position
  * - Real ad & tracker interception backed by GLCore.shouldBlock(...)
- * - True seamless status bar RGB sampling (meta theme-color -> elementFromPoint top-edge walk -> body -> html)
+ * - Status bar RGB sampling (meta theme-color -> elementFromPoint top-edge walk -> body -> html)
  * - Night Shade CSS filter (preserves images/videos), Reader Mode extractor, Desktop UA, zoom
- * - Low-RAM RGB_565 (~240x420) thumbnail capture for Tab Switcher & stacked mini cards
+ * - Low-RAM RGB_565 (up to 480x1040) thumbnail capture for Tab Switcher & stacked mini cards
  */
 public final class WebEngine {
     public interface Callbacks {
@@ -85,17 +83,18 @@ public final class WebEngine {
     }
 
     private final Activity activity;
-    private final FrameLayout host;
+    private final PullRefreshLayout host;
     private WebView webView;
     private final BrowserState state;
     private final Callbacks callbacks;
     private final String defaultUa;
 
-    private boolean readerActive;
     private int pendingRestoreScrollY = -1;
     private int lastScrollY = 0;
+    private long lastAppNavMs = 0;
+    private long lastRedirectToastMs = 0;
     private String currentUrl = BrowserState.START_URL;
-    private String currentTitle = "New Tab";
+    private String currentTitle = "Nueva pestaña";
     private final Runnable scrollThemeProbeRunnable = this::probePageTheme;
 
     private static final long KEEP_MS = 5 * 60_000L;
@@ -110,7 +109,7 @@ public final class WebEngine {
         BrowserState.Tab tab;
         long leftAt;
         int hold;
-        boolean reader, playing, paused, described;
+        boolean playing, paused, described;
     }
 
     private final List<Kept> kept = new ArrayList<>(); // oldest first
@@ -132,7 +131,7 @@ public final class WebEngine {
         this.state = state;
         this.callbacks = callbacks;
 
-        host = new FrameLayout(activity);
+        host = new PullRefreshLayout(activity, () -> cover == null ? webView : null, this::reload);
         host.setBackgroundColor(ThemePalette.DARK_BG);
         defaultUa = WebSettings.getDefaultUserAgent(activity);
         CookieManager.getInstance().setAcceptCookie(true);
@@ -162,6 +161,7 @@ public final class WebEngine {
         ws.setDisplayZoomControls(false);
         ws.setSupportZoom(true);
         ws.setMediaPlaybackRequiresUserGesture(true);
+        ws.setJavaScriptCanOpenWindowsAutomatically(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
@@ -208,11 +208,17 @@ public final class WebEngine {
     }
 
     public void goBack() {
-        if (webView.canGoBack()) webView.goBack();
+        if (webView.canGoBack()) {
+            lastAppNavMs = SystemClock.elapsedRealtime();
+            webView.goBack();
+        }
     }
 
     public void goForward() {
-        if (webView.canGoForward()) webView.goForward();
+        if (webView.canGoForward()) {
+            lastAppNavMs = SystemClock.elapsedRealtime();
+            webView.goForward();
+        }
     }
 
     public void reload() {
@@ -224,6 +230,7 @@ public final class WebEngine {
     }
 
     public void loadTab(BrowserState.Tab tab) {
+        host.reset();
         if (shown != null && shown != tab) leave();
         for (Kept k : kept) {
             if (k.tab == tab) {
@@ -256,7 +263,6 @@ public final class WebEngine {
             Kept k = new Kept();
             k.view = webView;
             k.tab = tab;
-            k.reader = readerActive;
             k.leftAt = SystemClock.elapsedRealtime();
             kept.add(k);
             // Off to one side rather than detached: Android stops the sound of pages that are not in a window.
@@ -272,7 +278,7 @@ public final class WebEngine {
         reopen = false;
     }
 
-    /** Writes down how the page is. Reader mode replaced the page, so there is nothing to note then. */
+    /** Writes down how the page is. */
     private void describe(WebView view, BrowserState.Tab tab, Runnable done) {
         Bundle history = new Bundle();
         tab.history = view.saveState(history) != null ? history : null;
@@ -300,7 +306,6 @@ public final class WebEngine {
         kept.remove(k);
         webView = k.view;
         shown = k.tab;
-        readerActive = k.reader;
         webView.setTranslationX(0f);
         if (webView.getParent() == null) host.addView(webView, 0);
         webView.onResume();
@@ -318,7 +323,6 @@ public final class WebEngine {
 
     private void open(BrowserState.Tab tab) {
         stopRestore();
-        readerActive = false;
         boolean fresh = shown != tab;
         if (fresh && !blank()) { // the last one left with its tab
             webView = createWebView();
@@ -462,13 +466,13 @@ public final class WebEngine {
         tab.hibernated = false;
         tab.scrollY = 0;
         pendingRestoreScrollY = 0;
-        readerActive = false;
         currentUrl = resolved;
 
         stopRestore();
         if (BrowserState.START_URL.equals(resolved)) {
             loadStartPage();
         } else {
+            lastAppNavMs = SystemClock.elapsedRealtime();
             webView.clearFocus();
             webView.loadUrl(resolved);
         }
@@ -479,7 +483,7 @@ public final class WebEngine {
 
     public void loadStartPage() {
         currentUrl = BrowserState.START_URL;
-        currentTitle = "New Tab";
+        currentTitle = "Nueva pestaña";
         BrowserState.Tab tab = state.activeTab();
         tab.pageBgColor = ThemePalette.DARK_BG;
         tab.pageIsLight = false;
@@ -544,37 +548,36 @@ public final class WebEngine {
         }
     }
 
-    public void toggleReaderMode() {
-        if (BrowserState.START_URL.equals(currentUrl)) return;
-        if (readerActive) {
-            readerActive = false;
-            webView.reload();
+    /** Extract visible text only. The original WebView stays intact behind the reader. */
+    public void showReader() {
+        WebView page = webView;
+        String url = currentUrl;
+        if (BrowserState.START_URL.equals(url) || !state.javascriptEnabled) {
+            Toast.makeText(activity, "La lectura no está disponible en esta página", Toast.LENGTH_SHORT).show();
             return;
         }
-        readerActive = true;
-        String js = "(function(){"
-                + "var t=document.title||'Article';"
-                + "var art=document.querySelector('article,main,#content,.mw-parser-output')||document.body;"
-                + "var clone=art.cloneNode(true);"
-                + "clone.querySelectorAll('script,style,nav,aside,footer,header,form,iframe').forEach(function(e){e.remove();});"
-                + "document.head.innerHTML='<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>"
-                + "body{background:#111114;color:#ECECF0;font-family:Georgia,serif;font-size:18px;line-height:1.68;padding:28px 20px 110px;max-width:680px;margin:0 auto;}"
-                + "h1,h2,h3{font-family:system-ui,-apple-system,sans-serif;color:#FFFFFF;line-height:1.25;margin:22px 0 12px;}"
-                + "a{color:#FF6B81;}img{max-width:100%;height:auto;border-radius:10px;}</style>';"
-                + "document.body.innerHTML='<h1>'+t+'</h1>'+clone.innerHTML;"
-                + "window.scrollTo(0,0);"
-                + "})();";
-        webView.evaluateJavascript(js, null);
-        state.activeTab().pageBgColor = 0xFF111114;
-        state.activeTab().pageIsLight = false;
-        state.activeTab().pageBottomBgColor = 0xFF111114;
-        state.activeTab().pageBottomIsLight = false;
-        if (callbacks != null) callbacks.onThemeDetected(0xFF111114, false, 0xFF111114, false);
+        String script = "(()=>{const root=document.querySelector('article,[itemprop=articleBody]')"
+                + "||document.querySelector('main,[role=main],.mw-parser-output,#content')||document.body;"
+                + "const title=root.querySelector('h1')?.innerText||document.title;"
+                + "let lines=[],length=0;for(const e of root.querySelectorAll('p,h2,h3,blockquote,pre,li')){"
+                + "if(e.closest('nav,aside,footer,form,[aria-hidden=true]')||!e.getClientRects().length"
+                + "||e.parentElement.closest('li,blockquote'))continue;"
+                + "let t=e.innerText.trim();if(t){lines.push(t);length+=t.length}if(length>200000)break}"
+                + "return length>=120?[title,lines.join('\\n\\n')]:null})()";
+        page.evaluateJavascript(script, result -> {
+            if (page != webView || !url.equals(currentUrl) || stopped || activity.isFinishing() || activity.isDestroyed()) return;
+            try {
+                org.json.JSONArray article = new org.json.JSONArray(result == null ? "" : result);
+                ReaderDialog.show(activity, article.getString(0), article.getString(1));
+            } catch (org.json.JSONException ignored) {
+                Toast.makeText(activity, "No se ha encontrado un artículo para leer", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     public void translateCurrentPage() {
         if (BrowserState.START_URL.equals(currentUrl) || currentUrl.contains("translate.google.com")) return;
-        String target = "https://translate.google.com/translate?sl=auto&tl=en&u=" + Uri.encode(currentUrl);
+        String target = "https://translate.google.com/translate?sl=auto&tl=es&u=" + Uri.encode(currentUrl);
         loadUrl(target);
     }
 
@@ -618,11 +621,15 @@ public final class WebEngine {
         BrowserState.Tab tab = shown;
         leaving = leaving && tab != null && !tab.incognito && !BrowserState.START_URL.equals(currentUrl);
         try {
-            int tw = 240;
-            int th = Math.max(320, Math.min(480, Math.round((float) vh * tw / vw)));
+            // Limit the cost of large sessions while retaining readable recent previews.
+            int tabs = state.totalTabs();
+            int tw = Math.min(vw, tabs > 24 ? 240 : tabs > 8 ? 360 : 480);
+            int th = Math.max(1, Math.min(1040, Math.round((float) vh * tw / vw)));
             if (!leaving) return draw(tw, th);
             Bitmap large = draw(vw / 2, vh / 2);
             Bitmap small = Bitmap.createScaledBitmap(large, tw, th, true);
+            // createScaledBitmap can return its input. The compressor owns large.
+            if (small == large) small = large.copy(Bitmap.Config.RGB_565, false);
             covered.remove(tab);
             covered.add(tab);
             if (covered.size() > COVERS_MOST) covered.remove().cover = null;
@@ -684,8 +691,8 @@ public final class WebEngine {
 
     private void handleDownload(String url, String ua, String contentDisposition, String mimeType, long contentLength) {
         String filename = URLUtil.guessFileName(url, contentDisposition, mimeType);
-        state.addDownload(url, filename, "Queued");
-        if (callbacks != null) callbacks.onDownloadStarted(url, filename, "Queued");
+        state.addDownload(url, filename, "En cola");
+        if (callbacks != null) callbacks.onDownloadStarted(url, filename, "En cola");
         try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setMimeType(mimeType);
@@ -696,10 +703,10 @@ public final class WebEngine {
             DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
                 dm.enqueue(req);
-                Toast.makeText(activity, "Downloading " + filename, Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "Descargando " + filename, Toast.LENGTH_SHORT).show();
             }
         } catch (Exception e) {
-            Toast.makeText(activity, "Saved download link: " + filename, Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "Enlace guardado · " + filename, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -807,46 +814,23 @@ public final class WebEngine {
         });
     }
 
-    /**
-     * The bottom bar floats over the page. Fixed and sticky controls that would sit under it are moved
-     * up by the covered fraction of the view. Reports true for an app-like page that cannot scroll and
-     * has other controls there, which only a shorter view can uncover. Called after every scroll, so it
-     * leaves controls that are already in place alone: moving them again would replay their transitions.
-     */
-    public void liftBottomControls(float covered, Consumer<Boolean> needsSpace) {
-        if (BrowserState.START_URL.equals(currentUrl)) return;
-        String js = "(function(f){var W=innerWidth,H=innerHeight,N=Math.round(H*f),"
-                + "old=[].slice.call(document.querySelectorAll('[data-gl-lift]'));"
-                + "if(N>0&&N===window.__glLift&&old.length&&old.every(function(e){"
-                + "return e.getClientRects().length&&e.style.transform.indexOf('translateY(-'+N+'px)')===0;}))return false;"
-                + "window.__glLift=N;"
-                + "old.forEach(function(e){"
-                + "e.style.transform=e.getAttribute('data-gl-lift');e.removeAttribute('data-gl-lift');});"
-                + "if(N<=0)return false;var lift=[],loose=false;"
-                + "[0.08,0.3,0.5,0.7,0.92].forEach(function(x){[4,N/2,N-4].forEach(function(y){"
-                + "var t=document.elementFromPoint(W*x,H-y),e=t;"
-                + "while(e&&e!==document.body&&e!==document.documentElement){"
-                + "var p=getComputedStyle(e).position;if(p==='fixed'||p==='sticky'){"
-                + "if(e.getBoundingClientRect().height<H/2){if(lift.indexOf(e)<0)lift.push(e);return;}break;}"
-                + "e=e.parentElement;}"
-                + "if(t&&t.closest('a,button,input,textarea,select,[role=button],[contenteditable]'))loose=true;});});"
-                + "lift.forEach(function(e){if(lift.some(function(o){return o!==e&&o.contains(e);}))return;"
-                + "var c=getComputedStyle(e).transform;e.setAttribute('data-gl-lift',e.style.transform);"
-                + "e.style.transform='translateY(-'+N+'px)'+(c==='none'?'':' '+c);});"
-                + "var r=document.scrollingElement||document.documentElement;"
-                + "return loose&&r.scrollHeight<=H+2;})(" + covered + ");";
-        webView.evaluateJavascript(js, value -> needsSpace.accept("true".equals(value)));
-    }
-
     private void injectCosmeticIfAllowed() {
         if (!state.blocking || state.adblockLevel <= 0 || BrowserState.START_URL.equals(currentUrl)) return;
-        String css = GLCore.cosmeticCss();
-        String js = "(()=>{if(document.getElementById('__gl_cosmetic'))return;"
-                + "const s=document.createElement('style');s.id='__gl_cosmetic';"
-                + "s.textContent=" + org.json.JSONObject.quote(css) + ";"
-                + "(document.head||document.documentElement).appendChild(s);"
-                + (state.adblockLevel == 2 ? AdScripts.PLAY_LISTENER : "") + "})();";
-        webView.evaluateJavascript(js, null);
+        if (!state.cosmeticFilter && !state.clickToPlay) return;
+        StringBuilder js = new StringBuilder("(()=>{");
+        if (state.cosmeticFilter) {
+            String css = GLCore.cosmeticCss();
+            js.append("if(!document.getElementById('__gl_cosmetic')){")
+                    .append("const s=document.createElement('style');s.id='__gl_cosmetic';")
+                    .append("s.textContent=").append(org.json.JSONObject.quote(css)).append(";")
+                    .append("(document.head||document.documentElement).appendChild(s);}");
+        }
+        if (state.clickToPlay) {
+            js.append("if(!window.__glPlayListen){window.__glPlayListen=1;")
+                    .append(AdScripts.PLAY_LISTENER).append("}");
+        }
+        js.append("})();");
+        webView.evaluateJavascript(js.toString(), null);
     }
 
     private void injectNightShade(boolean enable) {
@@ -875,10 +859,32 @@ public final class WebEngine {
                 return true;
             }
             if (url.startsWith("http://") || url.startsWith("https://")) {
+                if (shouldBlockRedirect(request, url)) {
+                    recordBlock();
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastRedirectToastMs > 2500) {
+                        lastRedirectToastMs = now;
+                        String host = request.getUrl().getHost();
+                        Toast.makeText(activity, "Redirección bloqueada" + (host != null ? ": " + host : ""),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                }
                 return false;
             }
             if (request.hasGesture()) openExternal(url);
             return true;
+        }
+
+        private boolean shouldBlockRedirect(WebResourceRequest request, String url) {
+            if (!state.blockRedirects || !request.isForMainFrame()) return false;
+            if (currentUrl == null || BrowserState.START_URL.equals(currentUrl)) return false;
+            if (SystemClock.elapsedRealtime() - lastAppNavMs < 2500) return false;
+            String fromHost = Uri.parse(currentUrl).getHost();
+            String toHost = request.getUrl().getHost();
+            if (AdScripts.sameSite(fromHost, toHost)) return false;
+            if (state.blocking && state.adblockLevel > 0 && GLCore.shouldBlock(url, true)) return true;
+            return !request.hasGesture() && !request.isRedirect();
         }
 
         /** Hands mailto:, tel:, intent: and similar links to the app that owns them. */
@@ -895,7 +901,7 @@ public final class WebEngine {
                     activity.startActivity(safe);
                 } catch (ActivityNotFoundException e) {
                     if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) loadUrl(fallback);
-                    else Toast.makeText(activity, "No app can open this link", Toast.LENGTH_SHORT).show();
+                    else Toast.makeText(activity, "Ninguna aplicación puede abrir este enlace", Toast.LENGTH_SHORT).show();
                 }
             } catch (URISyntaxException | SecurityException e) {
                 Log.w(TAG, "External link ignored: " + e.getMessage());
@@ -911,7 +917,7 @@ public final class WebEngine {
                 recordBlock();
                 return AdScripts.blocked(uri);
             }
-            if (state.adblockLevel == 2 && "GET".equals(request.getMethod()) && AdScripts.player(uri)) {
+            if (state.clickToPlay && "GET".equals(request.getMethod()) && AdScripts.player(uri)) {
                 return AdScripts.playerButton();
             }
             return null;

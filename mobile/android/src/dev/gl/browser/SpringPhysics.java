@@ -7,8 +7,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Lightweight 60/120fps damped harmonic spring engine backed by Choreographer.
- * Tuned for silky, weighty, zero-wobble mobile sheets & floating chrome.
+ * Damped harmonic spring animation helper backed by Choreographer.
  */
 public final class SpringPhysics {
     public static final float STIFFNESS_SNAPPY = 460f;
@@ -69,10 +68,6 @@ public final class SpringPhysics {
             return value;
         }
 
-        public float getTarget() {
-            return target;
-        }
-
         public boolean isRunning() {
             return running;
         }
@@ -125,12 +120,8 @@ public final class SpringPhysics {
             if (!running) {
                 return;
             }
-            if (lastFrameNanos == 0L) {
-                lastFrameNanos = frameTimeNanos;
-                Choreographer.getInstance().postFrameCallback(this);
-                return;
-            }
-            float dt = (frameTimeNanos - lastFrameNanos) * 1e-9f;
+            // The first frame already moves, so a tap never waits an extra frame for its answer.
+            float dt = lastFrameNanos == 0L ? 1f / 120f : (frameTimeNanos - lastFrameNanos) * 1e-9f;
             lastFrameNanos = frameTimeNanos;
             if (dt <= 0f) {
                 dt = 1f / 60f;

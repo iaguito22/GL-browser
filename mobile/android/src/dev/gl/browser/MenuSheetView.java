@@ -17,12 +17,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Ultra-clean borderless grouped dark bottom sheet with rock-solid drag-to-dismiss:
- * - Custom onInterceptTouchEvent/onTouchEvent tracks startX, startY, and VelocityTracker
- * - Steals downward drag immediately when dy > touchSlop && |dy| > |dx| * 1.15f
- *   and (touch began in header OR scrollView.getScrollY() <= 0)
- * - Drives translationY 1:1 with the finger and fades scrim smoothly
- * - Dismisses fast if dy > sheetHeight * 0.16f OR downward fling velocityY > 650dp/s
+ * Grouped dark bottom sheet with drag-to-dismiss.
  */
 public final class MenuSheetView extends FrameLayout {
     public interface Listener {
@@ -160,49 +155,49 @@ public final class MenuSheetView extends FrameLayout {
         LinearLayout quickRow = new LinearLayout(ctx);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams qRowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 44));
+                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 62));
         qRowLp.bottomMargin = ThemePalette.dp(ctx, 14);
         content.addView(quickRow, qRowLp);
 
-        addQuickPill(ctx, quickRow, Icons.Kind.READER, "Reader Mode", true, () -> {
+        addQuickPill(ctx, quickRow, Icons.Kind.READER, "Lectura", true, () -> {
             hide();
             if (listener != null) listener.onReaderMode();
         });
-        addQuickPill(ctx, quickRow, Icons.Kind.LINK, "Copy Link", true, () -> {
+        addQuickPill(ctx, quickRow, Icons.Kind.LINK, "Copiar URL", true, () -> {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             if (listener != null) listener.onCopyLink();
             hide();
         });
-        addQuickPill(ctx, quickRow, Icons.Kind.SHARE, "Share", false, () -> {
+        addQuickPill(ctx, quickRow, Icons.Kind.SHARE, "Compartir", false, () -> {
             hide();
             if (listener != null) listener.onShare();
         });
 
         // 3) Group 1: Find on Page, Print
         LinearLayout g1 = makeGroupCard(ctx, content, 12);
-        addTextRow(ctx, g1, "Find on Page", () -> {
+        addTextRow(ctx, g1, "Buscar en la página", () -> {
             hide();
             if (listener != null) listener.onFindOnPage();
         });
         addDivider(ctx, g1);
-        addTextRow(ctx, g1, "Print", () -> {
+        addTextRow(ctx, g1, "Imprimir", () -> {
             hide();
             if (listener != null) listener.onPrint();
         });
 
         // 4) Group 2: History, Bookmarks, Downloads
         LinearLayout g2 = makeGroupCard(ctx, content, 12);
-        addTextRow(ctx, g2, "History", () -> {
+        addTextRow(ctx, g2, "Historial", () -> {
             hide();
             if (listener != null) listener.onHistory();
         });
         addDivider(ctx, g2);
-        addTextRow(ctx, g2, "Bookmarks", () -> {
+        addTextRow(ctx, g2, "Marcadores", () -> {
             hide();
             if (listener != null) listener.onBookmarks();
         });
         addDivider(ctx, g2);
-        addTextRow(ctx, g2, "Downloads", () -> {
+        addTextRow(ctx, g2, "Descargas", () -> {
             hide();
             if (listener != null) listener.onDownloads();
         });
@@ -214,7 +209,7 @@ public final class MenuSheetView extends FrameLayout {
         nightSwitch.setOnToggleListener(on -> {
             if (listener != null) listener.onToggleNightShade(on);
         });
-        addRowWithAccessory(ctx, g3, "Night Shade", nightSwitch, () -> nightSwitch.performClick());
+        addRowWithAccessory(ctx, g3, "Modo nocturno", nightSwitch, () -> nightSwitch.performClick());
         addDivider(ctx, g3);
 
         LinearLayout stepper = new LinearLayout(ctx);
@@ -245,17 +240,17 @@ public final class MenuSheetView extends FrameLayout {
         stepper.addView(zoomValueText, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         stepper.addView(plusBtn, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 34)));
-        addRowWithAccessory(ctx, g3, "Page Zoom", stepper, null);
+        addRowWithAccessory(ctx, g3, "Zoom", stepper, null);
         addDivider(ctx, g3);
 
         desktopSwitch = new ToggleSwitchView(ctx);
         desktopSwitch.setOnToggleListener(on -> {
             if (listener != null) listener.onToggleDesktopSite(on);
         });
-        addRowWithAccessory(ctx, g3, "Desktop Site", desktopSwitch, () -> desktopSwitch.performClick());
+        addRowWithAccessory(ctx, g3, "Versión de escritorio", desktopSwitch, () -> desktopSwitch.performClick());
         addDivider(ctx, g3);
 
-        addTextRow(ctx, g3, "Translate", () -> {
+        addTextRow(ctx, g3, "Traducir al español", () -> {
             hide();
             if (listener != null) listener.onTranslate();
         });
@@ -286,11 +281,11 @@ public final class MenuSheetView extends FrameLayout {
         LinearLayout blockLabels = new LinearLayout(ctx);
         blockLabels.setOrientation(LinearLayout.VERTICAL);
         TextView blockTitle = new TextView(ctx);
-        blockTitle.setText("Block Ads and Trackers");
+        blockTitle.setText("Bloquear anuncios y rastreadores");
         blockTitle.setTextColor(ThemePalette.SHEET_TEXT);
         blockTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         TextView blockSub = new TextView(ctx);
-        blockSub.setText("443 rules · 20 path tokens");
+        blockSub.setText(AdScripts.RULES_SUMMARY);
         blockSub.setTextColor(ThemePalette.SHEET_TEXT_MUTED);
         blockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         blockLabels.addView(blockTitle);
@@ -298,17 +293,18 @@ public final class MenuSheetView extends FrameLayout {
         blockRow.addView(blockLabels, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         blockRow.addView(blockAccessory);
         g3.addView(blockRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 56)));
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        blockRow.setMinimumHeight(ThemePalette.dp(ctx, 56));
         addDivider(ctx, g3);
 
-        addTextRow(ctx, g3, "Site Settings", () -> {
+        addTextRow(ctx, g3, "Ajustes", () -> {
             hide();
             if (listener != null) listener.onSiteSettings();
         });
 
         // 6) Group 4: Open in Default Browser
         LinearLayout g4 = makeGroupCard(ctx, content, 0);
-        addTextRow(ctx, g4, "Open in Default Browser", () -> {
+        addTextRow(ctx, g4, "Abrir en el navegador predeterminado", () -> {
             hide();
             if (listener != null) listener.onOpenExternal();
         });
@@ -485,7 +481,7 @@ public final class MenuSheetView extends FrameLayout {
     public void show(String titleOrUrl, boolean canBack, boolean canForward,
                      boolean nightShade, int zoomPct, boolean desktopSite,
                      boolean blocking, int blockedCount) {
-        titleText.setText(titleOrUrl == null || titleOrUrl.isEmpty() ? "New Tab" : titleOrUrl);
+        titleText.setText(titleOrUrl == null || titleOrUrl.isEmpty() ? "Nueva pestaña" : titleOrUrl);
         backIcon.setTintAlpha(canBack ? 1f : 0.32f);
         fwdIcon.setTintAlpha(canForward ? 1f : 0.32f);
         nightSwitch.setChecked(nightShade, false);
@@ -518,7 +514,7 @@ public final class MenuSheetView extends FrameLayout {
     }
 
     public void updateNav(String titleOrUrl, boolean canBack, boolean canForward) {
-        titleText.setText(titleOrUrl == null || titleOrUrl.isEmpty() ? "New Tab" : titleOrUrl);
+        titleText.setText(titleOrUrl == null || titleOrUrl.isEmpty() ? "Nueva pestaña" : titleOrUrl);
         backIcon.setTintAlpha(canBack ? 1f : 0.32f);
         fwdIcon.setTintAlpha(canForward ? 1f : 0.32f);
     }
@@ -532,6 +528,8 @@ public final class MenuSheetView extends FrameLayout {
 
     private Icons.IconView addNavIcon(Context ctx, LinearLayout parent, Icons.Kind kind, Runnable action) {
         Icons.IconView icon = new Icons.IconView(ctx, kind, ThemePalette.SHEET_TEXT, 1.9f);
+        icon.setContentDescription(kind == Icons.Kind.BACK ? "Atrás"
+                : kind == Icons.Kind.FORWARD ? "Adelante" : "Recargar");
         icon.setClickable(true);
         icon.setOnClickListener(v -> {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -545,13 +543,22 @@ public final class MenuSheetView extends FrameLayout {
 
     private void addQuickPill(Context ctx, LinearLayout row, Icons.Kind kind, String desc,
                               boolean addRightMargin, Runnable action) {
-        FrameLayout pill = new FrameLayout(ctx);
+        LinearLayout pill = new LinearLayout(ctx);
+        pill.setOrientation(LinearLayout.VERTICAL);
+        pill.setGravity(Gravity.CENTER);
         pill.setBackground(makeRounded(ctx, ThemePalette.SHEET_PILL, 22));
         pill.setContentDescription(desc);
         pill.setClickable(true);
         Icons.IconView icon = new Icons.IconView(ctx, kind, ThemePalette.SHEET_TEXT, 1.75f);
         int sz = ThemePalette.dp(ctx, 22);
-        pill.addView(icon, new FrameLayout.LayoutParams(sz, sz, Gravity.CENTER));
+        pill.addView(icon, new LinearLayout.LayoutParams(sz, sz));
+        TextView label = new TextView(ctx);
+        label.setText(desc);
+        label.setTextColor(ThemePalette.SHEET_TEXT);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(0, ThemePalette.dp(ctx, 3), 0, 0);
+        pill.addView(label);
         SpringPhysics.attachPressScale(pill, 0.94f);
         pill.setOnClickListener(v -> action.run());
 

@@ -48,7 +48,7 @@ public final class StackedTabsButton extends View {
                 outline.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
-        setContentDescription("Open tabs");
+        setContentDescription("Pestañas abiertas");
     }
 
     public void setSurface(int bgColor, float lightProgress) {

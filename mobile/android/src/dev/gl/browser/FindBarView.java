@@ -41,7 +41,7 @@ public final class FindBarView extends LinearLayout {
         setVisibility(GONE);
 
         input = new EditText(ctx);
-        input.setHint("Find on page...");
+        input.setHint("Buscar en la página…");
         input.setHintTextColor(ThemePalette.SHEET_TEXT_MUTED);
         input.setTextColor(ThemePalette.SHEET_TEXT);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);

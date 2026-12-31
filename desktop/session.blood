@@ -34,6 +34,8 @@ pub struct Tab {
     id: u64
     page: Page
     scroll: u64 = 0
+    favorite: str = ""
+    glance: str = ""
     pinned: bool = false
     folder_id: u64 = 0
 }
@@ -61,6 +63,10 @@ pub struct Settings {
     transparency: bool = true
     bg_mode: u64 = 0
     bg_colors: Vec<str> = []
+    bg_points: Vec<u64> = [] // pairs of x,y in thousandths
+    keep_tabs: u64 = 1
+    glance_links: bool = true
+    subpixel_text: bool = false
     bg_blend: u64 = 65
     bg_grain: u64 = 12
     bg_per_space: bool = true
@@ -77,6 +83,8 @@ pub struct Settings {
     hibernate_secs: u64 = 15
     adblock_level: u64 = 2
     cosmetic_filter: bool = true
+    block_redirects: bool = true
+    click_to_play: bool = true
     search_engine: u64 = 0
     compact_tabs: bool = false
     compact_float_url: bool = false
@@ -91,6 +99,7 @@ pub struct Settings {
 
 @derive(std.Json)
 pub struct Session {
+    setup_pending: bool = false // Older profiles go straight to their session.
     spaces: Vec<Space>
     current: u64 = 0
     serial: u64 = 0
@@ -427,6 +436,7 @@ pub fn reset_appearance(mut st: Settings) {
     st.transparency = true
     st.bg_mode = 0
     st.bg_colors = []
+    st.bg_points = []
     st.bg_blend = 65
     st.bg_grain = 12
     st.bg_per_space = true
@@ -436,12 +446,14 @@ pub fn reset_appearance(mut st: Settings) {
     st.overlay_blur = 18
     st.active_tab_style = 0
     st.tab_density = 1
-    st.fav_layout = 0
+    st.fav_layout = 1
     st.sidebar_width = 236
     st.sidebar_auto_reveal = true
     st.corner_radius = 10
     st.compact_tabs = false
     st.compact_float_url = false
+    st.glance_links = true
+    st.subpixel_text = false
     st.tab_dock = true
     st.tab_layout = 0
     st.reduced_motion = false
@@ -458,7 +470,7 @@ pub fn clamp_settings(mut st: Settings) {
     st.overlay_blur = std.num.clamp(st.overlay_blur, 0u64, 32u64)
     st.active_tab_style = std.num.clamp(st.active_tab_style, 0u64, 2u64)
     st.tab_density = std.num.clamp(st.tab_density, 0u64, 2u64)
-    st.fav_layout = std.num.clamp(st.fav_layout, 0u64, 2u64)
+    st.fav_layout = std.num.clamp(st.fav_layout, 0u64, 3u64)
     st.sidebar_width = std.num.clamp(st.sidebar_width, 200u64, 320u64)
     st.corner_radius = std.num.clamp(st.corner_radius, 0u64, 20u64)
     st.hibernate_secs = std.num.clamp(st.hibernate_secs, 0u64, 300u64)
@@ -466,6 +478,11 @@ pub fn clamp_settings(mut st: Settings) {
     st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
     st.tab_layout = std.num.clamp(st.tab_layout, 0u64, 2u64)
     st.bg_colors = clean_bg_colors(st.bg_colors)
+    st.keep_tabs = std.num.clamp(st.keep_tabs, 0u64, 3u64)
+    if st.bg_points.len() != st.bg_colors.len() * 2 { st.bg_points = [] }
+    for i in 0..st.bg_points.len() {
+        st.bg_points[i] = std.num.clamp(st.bg_points[i], 0u64, 1000u64)
+    }
     while st.allowlist.len() > MAX_ALLOWLIST {
         let _ = st.allowlist.try_remove(st.allowlist.len() - 1)
     }
@@ -504,7 +521,20 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.bg_mode = std.num.clamp(n, 0u64, 1u64)
         },
+        "keep_tabs" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.keep_tabs = std.num.clamp(n, 0u64, 3u64)
+        },
+        "glance_links" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.glance_links = b
+        },
+        "subpixel_text" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.subpixel_text = b
+        },
         "bg_colors" => {
+            s.settings.bg_points = []
             s.settings.bg_colors = parse_bg_colors_csv(v)
         },
         "bg_blend" => {
@@ -547,7 +577,7 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         },
         "fav_layout" => {
             let n = std.num.parse_u64(v) ?? return false
-            s.settings.fav_layout = std.num.clamp(n, 0u64, 2u64)
+            s.settings.fav_layout = std.num.clamp(n, 0u64, 3u64)
         },
         "reset_appearance" => {
             reset_appearance(mut s.settings)
@@ -576,6 +606,14 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "cosmetic_filter" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.cosmetic_filter = b
+        },
+        "block_redirects" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.block_redirects = b
+        },
+        "click_to_play" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.click_to_play = b
         },
         "search_engine" => {
             let n = std.num.parse_u64(v) ?? return false
@@ -617,6 +655,10 @@ priv struct SettingsPatch {
     transparency: Option<bool> = .None
     bg_mode: Option<u64> = .None
     bg_colors: Option<Vec<str>> = .None
+    bg_points: Option<Vec<u64>> = .None
+    keep_tabs: Option<u64> = .None
+    glance_links: Option<bool> = .None
+    subpixel_text: Option<bool> = .None
     bg_blend: Option<u64> = .None
     bg_grain: Option<u64> = .None
     bg_per_space: Option<bool> = .None
@@ -633,6 +675,8 @@ priv struct SettingsPatch {
     hibernate_secs: Option<u64> = .None
     adblock_level: Option<u64> = .None
     cosmetic_filter: Option<bool> = .None
+    block_redirects: Option<bool> = .None
+    click_to_play: Option<bool> = .None
     search_engine: Option<u64> = .None
     compact_tabs: Option<bool> = .None
     compact_float_url: Option<bool> = .None
@@ -683,7 +727,14 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.glass_opacity is .Some(v) { s.settings.glass_opacity = v }
     if patch.transparency is .Some(v) { s.settings.transparency = v }
     if patch.bg_mode is .Some(v) { s.settings.bg_mode = v }
-    if patch.bg_colors is .Some(list) { s.settings.bg_colors = clean_bg_colors(list) }
+    if patch.bg_colors is .Some(list) {
+        s.settings.bg_colors = clean_bg_colors(list)
+        s.settings.bg_points = []
+    }
+    if patch.bg_points is .Some(points) { s.settings.bg_points = move points }
+    if patch.keep_tabs is .Some(v) { s.settings.keep_tabs = v }
+    if patch.glance_links is .Some(v) { s.settings.glance_links = v }
+    if patch.subpixel_text is .Some(v) { s.settings.subpixel_text = v }
     if patch.bg_blend is .Some(v) { s.settings.bg_blend = v }
     if patch.bg_grain is .Some(v) { s.settings.bg_grain = v }
     if patch.bg_per_space is .Some(v) { s.settings.bg_per_space = v }
@@ -706,6 +757,8 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
         s.blocking = std.num.clamp(v, 0u64, 2u64) > 0
     }
     if patch.cosmetic_filter is .Some(v) { s.settings.cosmetic_filter = v }
+    if patch.block_redirects is .Some(v) { s.settings.block_redirects = v }
+    if patch.click_to_play is .Some(v) { s.settings.click_to_play = v }
     if patch.search_engine is .Some(v) { s.settings.search_engine = v }
     if patch.compact_tabs is .Some(v) { s.settings.compact_tabs = v }
     if patch.compact_float_url is .Some(v) { s.settings.compact_float_url = v }

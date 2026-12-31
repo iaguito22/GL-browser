@@ -36,12 +36,20 @@ static int controlState(int action, int i) {
         return s.sidebarAutoReveal;
     case ACT_SET_COMPACT_FLOAT:
         return s.compactFloatUrl;
+    case ACT_SUBPIXEL_TEXT:
+        return s.subpixelText;
+    case ACT_GLANCE_LINKS:
+        return s.glanceLinks;
     case ACT_SET_TAB_DOCK:
         return s.tabDock;
     case ACT_SET_REDUCED:
         return s.reducedMotion;
     case ACT_SET_COSMETIC:
         return s.cosmeticFilter;
+    case ACT_SET_REDIRECTS:
+        return s.blockRedirects;
+    case ACT_SET_CLICK_TO_PLAY:
+        return s.clickToPlay;
     case ACT_SET_LAN_TOGGLE:
         return lan::isRunning();
     }
@@ -97,8 +105,8 @@ static wstring nameOf(const Control &c) {
     case ACT_SET_ALLOW_DEL:
         return c.index < int(settingsState.allowlist.size()) ? T(L"Remove ") + settingsState.allowlist[size_t(c.index)]
                                                              : wstring{};
-    case ACT_SET_HIBERNATE_NOW:
-        return paused ? T(L"Wake active tab") : T(L"Hibernate active tab");
+    case ACT_RELEASE_IDLE:
+        return T(L"Release idle tabs");
     case ACT_SET_EXPORT:
         return T(L"Export JSON");
     case ACT_SET_IMPORT:

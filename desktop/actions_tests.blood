@@ -1,5 +1,21 @@
 namespace gl
 
+test "setup filters once, including an empty selection" (seed: u64, mut t: std.Tape) {
+    let s = fresh()
+    apply(mut s, 52, 63, "")
+    assert s.favorites.len() == 6
+    s.setup_pending = true
+    apply(mut s, 52, 5, "")
+    assert !s.setup_pending && s.favorites.len() == 4
+    assert s.favorites[0].title == "Spotify" && s.favorites[1].title == "Reddit"
+    apply(mut s, 52, 63, "")
+    assert s.favorites.len() == 4
+    let empty = fresh()
+    empty.setup_pending = true
+    apply(mut empty, 52, 63, "")
+    assert empty.favorites.is_empty()
+}
+
 test "stale web callbacks never replace another tab" (seed: u64, mut t: std.Tape) {
     let s = fresh()
     apply(mut s, 10, 0, "one.org")
@@ -125,6 +141,12 @@ test "split view, accents, settings patch and allowlist" {
     assert s.settings.adblock_level == 0 && !s.blocking
     apply(mut s, 9, 0, "")
     assert s.blocking && s.settings.adblock_level == 2
+    assert s.settings.block_redirects && s.settings.click_to_play
+    apply(mut s, 37, 0, "block_redirects=false")
+    apply(mut s, 37, 0, "click_to_play=0")
+    assert !s.settings.block_redirects && !s.settings.click_to_play
+    apply(mut s, 37, 0, "{\"block_redirects\":true,\"click_to_play\":true}")
+    assert s.settings.block_redirects && s.settings.click_to_play
     // Partial JSON patch preserves untouched fields.
     apply(mut s, 37, 0, "{\"corner_radius\":16,\"search_engine\":2,\"compact_tabs\":true}")
     assert s.settings.corner_radius == 16
@@ -381,4 +403,59 @@ test "a page playing behind the current one updates its own row" {
     assert !page_changed_behind(mut s, behind, Page { url: "https://one.org/last", title: "Last" })
     assert s.spaces[0].tabs[0].page.title == "Last"
     assert !page_changed_behind(mut s, 999, Page { url: "https://x.org", title: "x" })
+}
+
+test "favorite owns one tab through navigation and can return to the strip" {
+    let s = fresh()
+    apply(mut s, 4, 0, "")
+    let id = active(s)
+    let home = s.favorites[0].url.clone()
+    page_changed(mut s, id, Page { url: "https://example.org/thread", title: "Thread" })
+    apply(mut s, 10, 0, "other.org")
+    apply(mut s, 4, 0, "")
+    assert s.spaces[0].tabs.len() == 2 && active(s) == id
+    assert s.spaces[0].tabs[0].favorite == home
+    assert s.spaces[0].tabs[0].page.title == "Thread"
+    apply(mut s, 20, 0, "")
+    assert s.spaces[0].tabs[0].favorite.is_empty() && active(s) == id
+    apply(mut s, 8, 0, "")
+    assert s.spaces[0].tabs[0].favorite == "https://example.org/thread"
+    assert valid(s)
+}
+
+test "Glance follows its owner through reordering and survives session encoding" {
+    let s = fresh()
+    apply(mut s, 10, 0, "one.org")
+    let id = active(s)
+    apply(mut s, 10, 0, "two.org")
+    apply(mut s, 51, id, "https://one.org/read")
+    apply(mut s, 28, 0, "1,0,0")
+    let copy = std.json.decode<Session>(std.json.encode(s)) ?? fresh()
+    assert copy.spaces[0].tabs[0].glance.is_empty()
+    assert copy.spaces[0].tabs[1].glance == "https://one.org/read"
+    apply(mut s, 51, id, "")
+    assert s.spaces[0].tabs[1].glance.is_empty()
+    apply(mut s, 2, 1, "")
+    apply(mut s, 51, id, "https://one.org/late")
+    assert s.spaces[0].tabs[0].glance.is_empty() && valid(s)
+}
+
+test "subpixel text is opt-in and follows appearance reset" {
+    let s = fresh()
+    assert !s.settings.subpixel_text
+    apply(mut s, 37, 0, "subpixel_text=1")
+    assert s.settings.subpixel_text
+    apply(mut s, 37, 0, "reset_appearance=1")
+    assert !s.settings.subpixel_text && valid(s)
+}
+
+test "gradient positions, link preference and warm tab limit round trip" {
+    let s = fresh()
+    apply(mut s, 37, 0, "{\"bg_colors\":[\"#AB1234\",\"#2598BC\"],\"bg_points\":[200,950,900,20],\"keep_tabs\":7,\"glance_links\":false}")
+    assert s.settings.bg_points.len() == 4 && s.settings.bg_points[1] == 950
+    assert s.settings.keep_tabs == 3 && !s.settings.glance_links
+    apply(mut s, 37, 0, "{\"bg_points\":[10,20]}")
+    assert s.settings.bg_points.is_empty()
+    apply(mut s, 37, 0, "keep_tabs=0")
+    assert s.settings.keep_tabs == 0 && valid(s)
 }

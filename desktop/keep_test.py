@@ -2,7 +2,7 @@
 
 usage: python keep_test.py [GL-browser.exe] [--video FILE.webm] [--shots DIR] [--only music,history]
 """
-import argparse, json, os, pathlib, sys, time
+import argparse, json, os, pathlib, sys, threading, time
 from urllib.parse import unquote
 
 os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--autoplay-policy=no-user-gesture-required'
@@ -33,12 +33,34 @@ setInterval(()=>fetch('/say/'+name+'?'+encodeURIComponent(JSON.stringify({id,n:+
 tick:tick.checked,inner:$('in')?.scrollTop,video:v?.currentTime,paused:v?.paused}))),150)</script>"""
 
 
+# Stop the second response while the saved pixels are visible.
+reloading, release = threading.Event(), threading.Event()
+PIXELS = b"""<!doctype html><title>pixels</title>
+<body style="margin:0;background:white"><canvas width="600" height="100"></canvas>
+<script>
+const v=document.querySelector('canvas'), ctx=v.getContext('2d');
+v.style.width=600/devicePixelRatio+'px';v.style.height=100/devicePixelRatio+'px';
+for(let x=0;x<600;x++){ctx.fillStyle=x%2?'#e71c1c':'#1671fd';ctx.fillRect(x,0,1,100)}
+fetch('/say/pixels?'+encodeURIComponent(JSON.stringify({id:Math.random()})))
+</script>"""
+
+
 def do_GET(self):
     path, _, query = self.path.partition('?')
     name = path.strip('/')
     if name.startswith('say/'):
         last[name[4:]] = dict(json.loads(unquote(query)), at=time.time())
         self.send_response(204); self.end_headers(); return
+    if name == 'pixels':
+        if 'pixels' in last:
+            reloading.set()
+            release.wait(3)
+        self.send_response(200)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-type', 'text/html')
+        self.end_headers()
+        self.wfile.write(PIXELS)
+        return
     if name == 'v.webm':
         start = int((self.headers.get('Range') or 'bytes=0-')[6:].split('-')[0])
         self.send_response(206)
@@ -99,6 +121,33 @@ def sleep_and_reopen():
         time.sleep(1.2); a.shot('reopened'); check_form(last['form'], True)
 
 
+def snapshot_quality():
+    reloading.clear()
+    release.clear()
+    with App(t.EXE, tabs=('pixels', 'b'), keep_tabs=0, tab_layout=0, sidebar_auto_reveal=False) as a:
+        a.size(1120, 700)
+        first = until(lambda: last.get('pixels', {}).get('id'))
+        im = a.shot()
+        # Find a native 1 px test pattern without assuming a sidebar width or screen scale.
+        stripe = bytes((22, 113, 253, 231, 28, 28)) * 240
+        start = im.tobytes().find(stripe)
+        assert start >= 0, 'live page lost the 1 px stripes'
+        y, x = divmod(start // 3, im.width)
+        region = (x, y + 20, x + 480, y + 60)
+        expected = im.crop(region).tobytes()
+        a.key(TAB, CTRL, wait=2.2)  # let TIMER_KEEP evict the first tab
+        try:
+            a.key(TAB, CTRL, wait=.1)
+            assert reloading.wait(2), 'tab was not reopened'
+            time.sleep(.15)
+            assert a.shot('stripes-cover').crop(region).tobytes() == expected, 'snapshot lost pixel detail'
+        finally:
+            release.set()
+        until(lambda: last['pixels']['id'] != first)
+        time.sleep(.9)
+        assert a.shot('stripes-live').crop(region).tobytes() == expected, 'restored page lost pixel detail'
+
+
 def history():
     with App(t.EXE, tabs=('form', 'b', 'c')) as a:
         a.key(76, CTRL); a.type(t.BASE + 'two'); a.key(13, wait=1)
@@ -133,7 +182,7 @@ def hibernate():
 
 
 failed = 0
-for test in (sleep_and_reopen, history, music, hibernate):
+for test in (sleep_and_reopen, snapshot_quality, history, music, hibernate):
     if args.only and test.__name__ not in args.only: continue
     last.clear()
     try: test(); print('ok ', test.__name__, flush=True)

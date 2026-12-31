@@ -35,25 +35,13 @@ static DWORD glassScaled(DWORD c, float extra = 1.f) {
     float k = (float(std::clamp(settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
     return scaleAlpha(c, k);
 }
-static void drawCheckerboard(ID2D1DeviceContext *ctx, RectF r, float rad, float cell = 6.f, float alpha = 1.f) {
-    if (!ctx || r.Width <= 0.f || r.Height <= 0.f || !gpu.solid)
+static void drawCheckerboard(ID2D1DeviceContext *ctx, RectF r, float rad) {
+    auto *br = r.Width > 0.f && r.Height > 0.f ? gpu.ensureCheckerBrush() : nullptr;
+    if (!br)
         return;
-    D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), std::min({rad, r.Width * 0.5f, r.Height * 0.5f}),
-                                             std::min({rad, r.Width * 0.5f, r.Height * 0.5f}));
-    ComPtr<ID2D1RoundedRectangleGeometry> geo;
-    if (FAILED(gpu.d2dFactory->CreateRoundedRectangleGeometry(rr, &geo)))
-        return;
-    gpu.solid->SetColor(colorFromARGB(scaleAlpha(0xff23222b, alpha)));
-    ctx->FillGeometry(geo.Get(), gpu.solid.Get());
-    ctx->PushLayer(D2D1::LayerParameters1(r.toD2D(), geo.Get()), nullptr);
-    gpu.solid->SetColor(colorFromARGB(scaleAlpha(0xff34323f, alpha)));
-    for (float y = r.Y; y < r.GetBottom(); y += cell) {
-        int row = int((y - r.Y) / cell);
-        for (float x = r.X + (row % 2 ? cell : 0.f); x < r.GetRight(); x += cell * 2.f) {
-            ctx->FillRectangle(D2D1::RectF(x, y, x + cell, y + cell), gpu.solid.Get());
-        }
-    }
-    ctx->PopLayer();
+    rad = std::min({rad, r.Width * 0.5f, r.Height * 0.5f});
+    br->SetTransform(D2D1::Matrix3x2F::Scale(6.f, 6.f) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
 }
 
 static void box(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD fill, DWORD edge = 0) {
@@ -134,11 +122,12 @@ struct Fade {
     }
     Fade(const Fade &) = delete;
 };
+static DWORD surface(float, float);
 // Modal background: blurred window with a dark tint, or a solid panel when blur is off.
 static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad, DWORD top, DWORD bottom) {
     drawCachedModalShadow(ctx, m);
     if (!gpu.fillBlurredRounded(ctx, 0, m.toD2D(), rad, 1.f, true))
-        box(ctx, m, rad, 0xf8121118);
+        box(ctx, m, rad, surface(.65f, .96f));
     boxGradV(ctx, m, rad, top, bottom);
     box(ctx, m, rad, 0, 0x2cffffff);
     topSheen(ctx, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, rad - 2.f, 0x26ffffff);
@@ -214,96 +203,307 @@ static bool hostIs(const wstring &h, const wchar_t *target) {
     return h.size() > tl && h[h.size() - tl - 1] == L'.' && h.compare(h.size() - tl, tl, target) == 0;
 }
 
+static void svgSkip(const char *&p) {
+    while (*p == ' ' || *p == ',')
+        ++p;
+}
+static bool svgNum(const char *&p, float &out) {
+    char *end = nullptr;
+    out = strtof(p, &end);
+    const bool ok = end != p;
+    p = end;
+    return ok;
+}
+// Arc flags may be glued to the number that follows them.
+static bool svgFlag(const char *&p, float &out) {
+    svgSkip(p);
+    out = float(*p == '1');
+    return (*p == '0' || *p == '1') && *p++;
+}
+// Outline of a 24x24 SVG path centred on the origin. Knows the commands the icons below use.
+static ID2D1PathGeometry *svgPath(size_t id, const char *p) {
+    return gpu.shape(id, [p](ID2D1GeometrySink *sink) mutable {
+        using Point = D2D1_POINT_2F;
+        sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+        Point at{-12.f, -12.f}, start = at, control = at;
+        char cmd = 0, last = 0;
+        bool open = false;
+        while (true) {
+            svgSkip(p);
+            if (isalpha(static_cast<unsigned char>(*p)))
+                cmd = *p++;
+            else if (!*p || !cmd)
+                break;
+            const bool rel = cmd >= 'a';
+            const char c = char(cmd & ~0x20);
+            if (c == 'Z') {
+                if (open)
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                open = false;
+                at = start;
+                last = c;
+                cmd = 0;
+                continue;
+            }
+            const int n = c == 'C' ? 6 : c == 'S' ? 4 : c == 'A' ? 7 : c == 'H' || c == 'V' ? 1 : 2;
+            float v[7]{};
+            bool ok = true;
+            for (int i = 0; ok && i < n; i++) {
+                svgSkip(p);
+                ok = c == 'A' && (i == 3 || i == 4) ? svgFlag(p, v[i]) : svgNum(p, v[i]);
+            }
+            if (!ok)
+                break;
+            const Point base = rel ? at : Point{-12.f, -12.f};
+            auto point = [&](int i) { return Point{base.x + v[i], base.y + v[i + 1]}; };
+            const Point to = c == 'H'   ? Point{base.x + v[0], at.y}
+                             : c == 'V' ? Point{at.x, base.y + v[0]}
+                                        : point(n - 2);
+            if (c == 'M') {
+                if (open)
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                sink->BeginFigure(to, D2D1_FIGURE_BEGIN_FILLED);
+                open = true;
+                start = to;
+                cmd = rel ? 'l' : 'L';
+            } else if (c == 'C' || c == 'S') {
+                const bool smooth = last == 'C' || last == 'S';
+                const Point first = c == 'C' ? point(0)
+                                    : smooth ? Point{2.f * at.x - control.x, 2.f * at.y - control.y}
+                                             : at;
+                control = point(n - 4);
+                sink->AddBezier({first, control, to});
+            } else if (c == 'A') {
+                sink->AddArc({to, {v[0], v[1]}, v[2],
+                              v[4] > 0.f ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                              v[3] > 0.f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL});
+            } else {
+                sink->AddLine(to);
+            }
+            at = to;
+            last = c;
+        }
+        if (open)
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    });
+}
+static void fillPath(ID2D1DeviceContext *ctx, ID2D1Geometry *g, DWORD c) {
+    if (!g)
+        return;
+    gpu.solid->SetColor(colorFromARGB(c));
+    ctx->FillGeometry(g, gpu.solid.Get());
+}
+// Draws in the 24x24 units of an icon centred on (x, y).
+struct IconSpace {
+    ID2D1DeviceContext *ctx;
+    D2D1_MATRIX_3X2_F outer{};
+    IconSpace(ID2D1DeviceContext *c, float x, float y, float size) : ctx(c) {
+        ctx->GetTransform(&outer);
+        ctx->SetTransform(D2D1::Matrix3x2F::Scale(size / 24.f, size / 24.f) * D2D1::Matrix3x2F::Translation(x, y) *
+                          *D2D1::Matrix3x2F::ReinterpretBaseType(&outer));
+    }
+    ~IconSpace() { ctx->SetTransform(outer); }
+    IconSpace(const IconSpace &) = delete;
+};
+
+static void searchEngineIcon(ID2D1DeviceContext *ctx, int engine, float x, float y, float size = 20.f) {
+    if (!gpu.d2dFactory || !gpu.solid)
+        return;
+    IconSpace icon(ctx, x, y, size);
+    if (engine == 0) {
+        // Official Google G silhouette masked with the 4 Google brand colors.
+        auto *g = svgPath(
+            16, "M12.24 10.285V14.4h6.806c-.275 1.765-2.056 5.174-6.806 5.174-4.095 "
+                "0-7.439-3.389-7.439-7.574s3.345-7.574 7.439-7.574c2.33 0 3.891.989 4.785 "
+                "1.849l3.254-3.138C18.189 1.186 15.479 0 12.24 0c-6.635 0-12 5.365-12 "
+                "12s5.365 12 12 12c6.926 0 11.52-4.869 11.52-11.726 0-.788-.085-1.39-.189-1.989H12.24Z");
+        if (g) {
+            D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(D2D1::RectF(-13.f, -13.f, 13.f, 13.f), g);
+            ctx->PushLayer(lp, nullptr);
+            box(ctx, {-13.f, -13.f, 26.f, 26.f}, 0.f, 0xff4285f4); // Blue base
+            box(ctx, {-13.f, -13.f, 26.f, 10.f}, 0.f, 0xffea4335); // Red top
+            box(ctx, {-13.f, -6.5f, 9.f, 13.f}, 0.f, 0xfffbbc05);  // Yellow left
+            box(ctx, {-13.f, 4.f, 22.f, 9.f}, 0.f, 0xff34a853);    // Green bottom
+            box(ctx, {0.f, -2.5f, 13.f, 6.5f}, 0.f, 0xff4285f4);   // Blue crossbar
+            ctx->PopLayer();
+        }
+    } else if (engine == 1) {
+        // Official DuckDuckGo mark.
+        dot(ctx, 0.f, 0.f, 10.8f, white);
+        fillPath(ctx, svgPath(
+                 17, "M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 "
+                     "0zm0 23C5.925 23 1 18.074 1 12S5.926 1 12 1s11 4.925 11 11-4.925 11-11 "
+                     "11zm10.219-11c0 4.805-3.317 8.833-7.786 "
+                     "9.925-.27-.521-.53-1.017-.749-1.438.645.249 1.93.718 "
+                     "2.208.615.376-.144.282-3.149-.14-3.245-.338-.075-1.632.837-2.141 "
+                     "1.209l.034.156c.078.397.144.993.03 1.247-.001.004-.002.01-.004.013a.218.218 "
+                     "0 0 1-.068.088c-.284.188-1.081.284-1.503.188a.516.516 0 0 "
+                     "1-.064-.02c-.694.396-2.01 1.109-2.25.971-.329-.188-.377-2.676-.329-3.288.035-.46 "
+                     "1.653.286 2.442.679.174-.163.602-.272.98-.31-.57-1.389-.99-2.977-.733-4.105 0 "
+                     ".002.002.002.002.002.356.248 2.73 1.05 3.91 1.027 1.18-.024 "
+                     "3.114-.743 2.903-1.323-.212-.58-2.135.51-4.142.324-1.486-.138-1.748-.804-1.42-1.29.414-.611 "
+                     "1.168.116 2.411-.256 1.245-.371 2.987-1.035 3.632-1.397 "
+                     "1.494-.833-.625-1.177-1.125-.947-.474.22-2.123.637-2.889.82.428-1.516-.603-4.149-1.757-5.3-.376-.376-.951-.612-1.603-.736-.25-.344-.654-.671-1.225-.977a5.772 "
+                     "5.772 0 0 0-3.595-.584l-.024.004-.034.004.004.002c-.148.028-.237.08-.357.098.148.016.705.276 "
+                     "1.057.418-.174.068-.412.108-.596.184a.828.828 0 0 "
+                     "0-.204.056c-.173.08-.303.375-.3.515.84-.086 2.082-.026 "
+                     "2.991.246-.644.09-1.235.258-1.661.482-.016.008-.03.018-.048.028-.054.02-.106.042-.152.066-1.367.72-1.971 "
+                     "2.405-1.611 4.424.323 1.824 1.665 8.088 2.29 11.064-3.973-1.4-6.822-5.186-6.822-9.639C1.781 "
+                     "6.356 6.356 1.781 12 1.781S22.219 6.356 22.219 12zM9.095 9.581a.758.758 0 1 0 0 "
+                     "1.516.758.758 0 0 0 0-1.516zm.338.702a.196.196 0 1 1 0-.392.196.196 0 0 1 0 "
+                     ".392zm4.724-1.043a.65.65 0 1 0 0 1.299.65.65 0 0 0 0-1.3zm.29.601a.168.168 0 1 "
+                     "1 0-.336.168.168 0 0 1 0 .336zM9.313 8.146s-.571-.26-1.125.09c-.554.348-.534.704-.534.704s-.294-.656.49-.978c.786-.32 "
+                     "1.17.184 1.17.184zm5.236-.052s-.41-.234-.73-.23c-.654.008-.831.296-.831.296s.11-.688.945-.55a.84.84 "
+                     "0 0 1 .616.484z"),
+             0xffde5833);
+    } else if (engine == 2) {
+        // Official Brave lion mark.
+        dot(ctx, 0.f, -0.8f, 7.2f, white);
+        box(ctx, {-3.5f, 3.f, 7.f, 5.f}, 2.f, white);
+        fillPath(ctx, svgPath(
+                 18, "m15.68 0l2.096 2.38s1.84-.512 2.709.358c.868.87 1.584 1.638 1.584 "
+                     "1.638l-.562 1.381l.715 2.047s-2.104 7.98-2.35 8.955c-.486 1.919-.818 "
+                     "2.66-2.198 3.633a186 186 0 0 1-4.293 2.916c-.409.256-.92.692-1.38.692s-.97-.436-1.38-.692a186 "
+                     "186 0 0 1-4.293-2.916c-1.38-.973-1.712-1.714-2.197-3.633c-.247-.975-2.351-8.955-2.351-8.955l.715-2.047l-.562-1.381s.716-.768 "
+                     "1.585-1.638c.868-.87 2.708-.358 2.708-.358L8.321 0h7.36zm-3.679 "
+                     "14.936c-.14 0-1.038.317-1.758.69s-1.242.637-1.409.742s-.065.301.087.409s2.194 "
+                     "1.69 2.393 1.866c.198.175.489.464.687.464s.49-.29.688-.464s2.24-1.759 "
+                     "2.392-1.866s.254-.305.087-.41s-.689-.368-1.41-.741c-.72-.373-1.617-.69-1.757-.69m0-11.278s-.409.001-1.022.206s-1.278.46-1.584.46s-2.581-.434-2.581-.434s-2.695 "
+                     "3.262-2.695 3.959s.339.881.68 1.243l2.02 2.149c.192.203.59.511.356 "
+                     "1.066c-.235.555-.58 1.26-.196 1.977c.384.716 1.042 1.194 1.464 "
+                     "1.115c.421-.08 1.412-.598 1.776-.834c.364-.237 1.518-1.19 "
+                     "1.518-1.554s-1.193-1.02-1.413-1.168c-.22-.15-1.226-.725-1.247-.95c-.02-.227-.012-.293.284-.851c.297-.559.831-1.304.742-1.8c-.089-.495-.95-.753-1.565-.986s-1.799-.671-1.947-.74s-.11-.133.339-.175c.448-.043 "
+                     "1.719-.212 2.292-.052s1.552.403 1.632.532c.079.13.149.134.067.579s-.5 "
+                     "2.581-.541 2.96c-.04.38-.12.63.288.724c.409.094 1.097.256 "
+                     "1.333.256s.924-.162 1.333-.256c.408-.093.329-.344.288-.723c-.04-.38-.46-2.516-.541-2.961s-.012-.45.067-.579c.08-.129 "
+                     "1.059-.372 1.632-.532s1.845.009 2.292.052c.449.042.487.107.339.175c-.148.069-1.332.508-1.947.74c-.615.233-1.476.49-1.565.986c-.09.496.445 "
+                     "1.241.742 1.8s.304.624.284.85s-1.026.802-1.247.95c-.22.15-1.413.804-1.413 "
+                     "1.169c0 .364 1.154 1.317 1.518 1.554s1.154.597 1.776.834c.422.078 "
+                     "1.08-.399 1.464-1.115c.384-.717.039-1.422-.196-1.977c-.234-.555.164-.863.356-1.066l2.02-2.149c.341-.362.68-.546.68-1.243s-2.695-3.959-2.695-3.959s-2.274.434-2.581.434s-.977-.255-1.584-.46s-1.022-.206-1.022-.206Z"),
+             0xfffb542b);
+    } else {
+        // Official Kagi mark.
+        fillPath(ctx, svgPath(
+                 19, "M14.4829 18.392h-5.109c-1.3827 0-1.6231-1.5076-1.3827-2.1106.1203-.3015.4208-.7236.6612-1.0251.9618.5427 "
+                     "2.1039.8442 3.306.8442 3.847 0 6.9126-3.1357 6.9126-6.9347 "
+                     "0-2.0502-.9016-3.8593-2.2843-5.186l.1805-.1808c.3605-.3618.9016-.603 "
+                     "1.4426-.5427l.8414.0603V0h-1.4425c-1.683 0-3.0656 1.0251-3.6667 "
+                     "2.4724-.6011-.181-1.2622-.3016-1.9234-.3016-3.847 0-6.9126 3.1357-6.9126 "
+                     "6.9347 0 1.5076.481 2.9548 1.3225 4.1005-.1203.1206-.3005.2412-.4208.3015l-.1803.181c-1.3826 "
+                     "1.3266-2.0436 3.015-1.6832 4.9448.1805 1.025 1.0821 2.1105 1.9838 "
+                     "2.7134.601.4222 1.3824.6031 2.1637.6031l5.7706-.2413c.6612 0 1.2623.3015 "
+                     "1.6228.9046L16.4065 24l3.5464-1.206-.6011-1.3268c-.9016-1.8692-2.765-3.0752-4.869-3.0752M12.0186 "
+                     "5.8493c1.8033 0 3.306 1.5075 3.306 3.3165s-1.5027 3.3166-3.306 "
+                     "3.3166-3.306-1.5075-3.306-3.3166c0-1.8693 1.4426-3.3166 3.306-3.3166Z"),
+             0xffffb319);
+    }
+}
+
 static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, float size = 20.f) {
     if (!gpu.d2dFactory || !gpu.solid)
         return;
-    D2D1_MATRIX_3X2_F saved{};
-    ctx->GetTransform(&saved);
-    float s = size / 24.f;
-    ctx->SetTransform(D2D1::Matrix3x2F::Scale(s, s) * D2D1::Matrix3x2F::Translation(x, y) * saved);
+    IconSpace icon(ctx, x, y, size);
 
-    auto fill = [&](ID2D1PathGeometry *g, DWORD c) {
-        if (!g)
-            return;
-        gpu.solid->SetColor(colorFromARGB(c));
-        ctx->FillGeometry(g, gpu.solid.Get());
-    };
-    auto stroke = [&](ID2D1PathGeometry *g, DWORD c, float w) {
-        if (!g)
-            return;
-        gpu.solid->SetColor(colorFromARGB(c));
-        ctx->DrawGeometry(g, gpu.solid.Get(), w, gpu.roundStroke.Get());
-    };
     if (hostIs(h, L"youtube.com")) {
-        box(ctx, {-12.f, -8.f, 24.f, 16.f}, 5.f, 0xffff1236);
-        fill(gpu.shape(0, [](auto *k) {
-            k->BeginFigure({-2.5f, -4.f}, D2D1_FIGURE_BEGIN_FILLED);
-            k->AddLine({4.5f, 0.f});
-            k->AddLine({-2.5f, 4.f});
-            k->EndFigure(D2D1_FIGURE_END_CLOSED);
-        }), white);
+        box(ctx, {-5.f, -5.f, 10.f, 10.f}, 1.f, white);
+        fillPath(ctx, svgPath(
+                 10, "M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 "
+                     "3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 "
+                     "3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 "
+                     "9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 "
+                     "24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"),
+             0xffff0000);
     } else if (hostIs(h, L"github.com")) {
-        dot(ctx, 0.f, 0.f, 11.5f, white);
-        fill(gpu.shape(1, [](auto *k) {
-            k->BeginFigure({-7.f, -1.f}, D2D1_FIGURE_BEGIN_FILLED);
-            k->AddBezier(D2D1::BezierSegment({-7.f, -4.f}, {-8.f, -5.f}, {-6.f, -7.f}));
-            k->AddLine({-3.f, -5.f});
-            k->AddLine({3.f, -5.f});
-            k->AddLine({6.f, -7.f});
-            k->AddBezier(D2D1::BezierSegment({8.f, -5.f}, {7.f, -4.f}, {7.f, -1.f}));
-            k->AddBezier(D2D1::BezierSegment({8.f, 7.f}, {-8.f, 7.f}, {-7.f, -1.f}));
-            k->EndFigure(D2D1_FIGURE_END_CLOSED);
-        }), 0xff24242b);
-        box(ctx, {-3.f, 4.f, 6.f, 8.f}, 2.f, 0xff24242b);
-        stroke(gpu.shape(2, [](auto *k) {
-            k->BeginFigure({-2.f, 8.f}, D2D1_FIGURE_BEGIN_HOLLOW);
-            k->AddBezier(D2D1::BezierSegment({-8.f, 8.f}, {-5.f, 5.f}, {-9.f, 5.f}));
-            k->EndFigure(D2D1_FIGURE_END_OPEN);
-        }), 0xff24242b, 1.8f);
+        fillPath(ctx, svgPath(
+                 11, "M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 "
+                     "11.385.6.105.825-.255.825-.57 "
+                     "0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 "
+                     "1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 "
+                     "3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 "
+                     "0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 "
+                     "1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 "
+                     "1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 "
+                     "5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 "
+                     ".315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"),
+             white);
     } else if (hostIs(h, L"spotify.com")) {
-        dot(ctx, 0.f, 0.f, 11.5f, 0xff1ed760);
-        stroke(gpu.shape(3, [](auto *k) {
-            for (int i = 0; i < 3; i++) {
-                float top = -4.f + float(i) * 4.f, in = float(i);
-                k->BeginFigure({-7.f + in, top}, D2D1_FIGURE_BEGIN_HOLLOW);
-                k->AddBezier(D2D1::BezierSegment({-2.f, top - 1.6f}, {3.f, top - 1.f}, {7.f - in, top + 1.6f}));
-                k->EndFigure(D2D1_FIGURE_END_OPEN);
-            }
-        }), 0xff10241c, 2.1f);
+        dot(ctx, 0.f, 0.f, 9.8f, 0xff0d1110);
+        fillPath(ctx, svgPath(
+                 12, "M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 "
+                     "17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 "
+                     "4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 "
+                     "1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 "
+                     "9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 "
+                     "8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 "
+                     "4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"),
+             0xff1ed760);
     } else if (hostIs(h, L"discord.com")) {
-        dot(ctx, 0.f, 0.f, 11.5f, 0xff6469fa);
-        box(ctx, {-7.7f, -4.7f, 15.4f, 10.f}, 4.6f, white);
-        for (int i : {-1, 1}) {
-            line(ctx, float(i) * 3.f, -5.f, float(i) * 6.f, -4.f, white, 1.8f);
-            dot(ctx, float(i) * 3.f, 0.5f, 1.6f, 0xff6469fa);
-            line(ctx, float(i) * 5.f, 5.f, float(i) * 7.f, 4.f, white, 2.f);
-        }
+        dot(ctx, 0.f, 0.f, 12.f, 0xff5865f2);
+        D2D1_MATRIX_3X2_F inner{};
+        ctx->GetTransform(&inner);
+        ctx->SetTransform(D2D1::Matrix3x2F::Scale(0.68f, 0.68f) * inner);
+        fillPath(ctx, svgPath(
+                 13, "M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 "
+                     "1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 "
+                     "0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 "
+                     "9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 "
+                     "3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 "
+                     "1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 "
+                     "1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 "
+                     "1 .077-.011c3.927 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 "
+                     ".078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 "
+                     "1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 "
+                     "0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 "
+                     "0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 "
+                     "0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 "
+                     "2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 "
+                     "0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 "
+                     "2.418-2.157 2.418z"),
+             white);
+        ctx->SetTransform(inner);
     } else if (hostIs(h, L"reddit.com")) {
-        dot(ctx, 0.f, 0.f, 11.5f, 0xffff581a);
-        line(ctx, 0.f, -4.f, 2.f, -8.f, white, 1.5f);
-        line(ctx, 2.f, -8.f, 6.f, -7.f, white, 1.3f);
-        dot(ctx, 6.f, -7.f, 1.7f, white);
-        ctx->FillEllipse(D2D1::Ellipse({0.f, 1.5f}, 8.f, 5.5f), gpu.solid.Get());
-        for (int i : {-1, 1}) {
-            dot(ctx, float(i) * 7.f, -1.f, 2.3f, white);
-            dot(ctx, float(i) * 3.f, 1.f, 1.5f, 0xffff581a);
-        }
-        stroke(gpu.shape(4, [](auto *k) {
-            k->BeginFigure({-2.9f, 3.6f}, D2D1_FIGURE_BEGIN_HOLLOW);
-            k->AddBezier(D2D1::BezierSegment({-1.2f, 5.2f}, {1.2f, 5.2f}, {2.9f, 3.6f}));
-            k->EndFigure(D2D1_FIGURE_END_OPEN);
-        }), 0xffff581a, 1.1f);
+        dot(ctx, 0.f, 0.5f, 9.5f, white);
+        fillPath(ctx, svgPath(
+                 14, "M12 0C5.373 0 0 5.373 0 12c0 3.314 1.343 6.314 3.515 8.485l-2.286 "
+                     "2.286C.775 23.225 1.097 24 1.738 24H12c6.627 0 12-5.373 12-12S18.627 0 12 "
+                     "0Zm4.388 3.199a1.999 1.999 0 1 1-1.947 2.46v.002a2.37 2.37 0 0 0-2.032 "
+                     "2.341v.007c1.776.067 3.4.567 4.686 1.363a2.802 2.802 0 1 1 2.908 "
+                     "4.753c-.088 3.256-3.637 5.876-7.997 5.876c-4.361 "
+                     "0-7.91-2.62-7.997-5.876a2.802 2.802 0 1 1 2.908-4.753c1.286-.796 "
+                     "2.91-1.296 4.686-1.363v-.007a2.37 2.37 0 0 0-2.032-2.341v-.002a1.999 1.999 "
+                     "0 1 1-1.947-2.46a2 2 0 0 1 1.727 1.041a4.32 4.32 0 0 1 "
+                     "2.158-.574h.001c.732 0 1.424.18 2.032.502a2 2 0 0 1 1.728-1.041Zm-7.85 "
+                     "9.172a1.9 1.9 0 1 0-.001 3.801a1.9 1.9 0 0 0 .001-3.801Zm7.472 0a1.9 1.9 "
+                     "0 1 0-.001 3.801a1.9 1.9 0 0 0 .001-3.801Zm-5.32 3.125c.61.61 1.79.67 "
+                     "2.36.67s1.75-.06 2.36-.67a.34.34 0 0 0 0-.48a.34.34 0 0 0-.48 "
+                     "0c-.42.42-1.26.54-1.88.54s-1.46-.12-1.88-.54a.34.34 0 0 0-.48 0a.34.34 0 "
+                     "0 0 0 .48Z"),
+             0xffff4500);
     } else if (hostIs(h, L"chatgpt.com")) {
-        dot(ctx, 0.f, 0.f, 11.5f, white);
-        gpu.solid->SetColor(colorFromARGB(0xff22222c));
-        D2D1_MATRIX_3X2_F baseT{};
-        ctx->GetTransform(&baseT);
-        for (int i = 0; i < 6; i++) {
-            ctx->SetTransform(D2D1::Matrix3x2F::Rotation(float(i) * 60.f) * baseT);
-            ctx->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(-5.f, -8.f, 4.f, 4.f), 4.5f, 4.5f),
-                                      gpu.solid.Get(), 1.45f);
-        }
-        ctx->SetTransform(baseT);
+        fillPath(ctx, svgPath(
+                 15, "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 "
+                     "0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 "
+                     "2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 "
+                     "6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 "
+                     "0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 "
+                     "0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 "
+                     "1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 "
+                     ".3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 "
+                     "4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 "
+                     "1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 "
+                     "0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 "
+                     "4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 "
+                     "2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 "
+                     "3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 "
+                     "0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 "
+                     "0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 "
+                     "8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 "
+                     "0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 "
+                     "4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 "
+                     "1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 "
+                     "5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 "
+                     "1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"),
+             white);
     } else if (hostIs(h, L"blood-lang.org")) {
         auto *drop = gpu.shape(5, [](auto *k) {
             k->BeginFigure({0.f, -11.5f}, D2D1_FIGURE_BEGIN_FILLED);
@@ -318,11 +518,14 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
             br->SetEndPoint({0.f, 12.f});
             ctx->FillGeometry(drop, br);
         }
-        stroke(gpu.shape(6, [](auto *k) {
+        auto *shine = gpu.shape(6, [](auto *k) {
             k->BeginFigure({-3.5f, -0.5f}, D2D1_FIGURE_BEGIN_HOLLOW);
             k->AddBezier(D2D1::BezierSegment({-5.2f, 2.5f}, {-4.5f, 5.8f}, {-2.2f, 7.2f}));
             k->EndFigure(D2D1_FIGURE_END_OPEN);
-        }), 0x55ffb3c1, 1.2f);
+        });
+        gpu.solid->SetColor(colorFromARGB(0x55ffb3c1));
+        if (shine)
+            ctx->DrawGeometry(shine, gpu.solid.Get(), 1.2f, gpu.roundStroke.Get());
         dot(ctx, -2.2f, -2.2f, 1.1f, 0x99ffe0e6);
     } else if (hostIs(h, L"wikipedia.org")) {
         box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
@@ -337,7 +540,6 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
         line(ctx, -7.2f, -2.2f, 7.2f, -2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
         line(ctx, -7.2f, 2.2f, 7.2f, 2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
     }
-    ctx->SetTransform(saved);
 }
 
 static const wchar_t *spaceIconGlyph(int iconIdx) {
@@ -491,6 +693,17 @@ static void sky(bool modalActive) {
     lastWallBlend = spaceBlend;
 }
 
+// Gradient handles use a 0..1000 coordinate space, independent of DPI and layout.
+static D2D1_POINT_2F pointAt(size_t n, size_t i) {
+    auto &pts = settingsState.bgPoints;
+    if (pts.size() == n * 2 && i < n)
+        return {pts[2*i] * .001f, pts[2*i+1] * .001f};
+    if (n <= 1)
+        return {.5f, .5f};
+    if (n == 2 && i == 1)
+        i = 2;
+    return {i == 0 || i == 3 ? 0.f : 1.f, i < 2 ? 0.f : 1.f};
+}
 static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int blendPct) {
     size_t n = colors.size();
     if (n == 0)
@@ -498,12 +711,18 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
     if (n == 1)
         return colors[0] & 0x00ffffffu;
     float bn = std::clamp(float(blendPct) / 100.f, 0.f, 1.f);
-    // Low blend = crisp corner dominance; high blend = buttery soft atmospheric mist.
+    // Low blend = sharper corner contrast; high blend = softer gradient falloff.
     float sharp = 1.15f + (1.f - bn) * 2.4f;
+    bool custom = &colors == &settingsState.bgColors && settingsState.bgPoints.size() == 2 * n;
     if (n == 2) {
         // Explicit 2-color semantics requested by user:
         // Color 0 = Top-Left (0,0), Color 1 = Bottom-Right (1,1).
         float d = std::clamp((u + v) * 0.5f, 0.f, 1.f);
+        if (custom) {
+            auto a = pointAt(n, 0), b = pointAt(n, 1);
+            float dx = b.x - a.x, dy = b.y - a.y;
+            d = std::clamp(((u-a.x)*dx + (v-a.y)*dy) / std::max(.0001f, dx*dx + dy*dy), 0.f, 1.f);
+        }
         float t = d < 0.5f ? 0.5f * powf(d * 2.f, sharp * 0.72f)
                            : 1.f - 0.5f * powf((1.f - d) * 2.f, sharp * 0.72f);
         return lerpColor(colors[0] & 0x00ffffffu, colors[1] & 0x00ffffffu, t) & 0x00ffffffu;
@@ -517,8 +736,9 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
     float wSum = 0.f, rSum = 0.f, gSum = 0.f, bSum = 0.f;
     size_t count = std::min<size_t>(n, 4);
     for (size_t i = 0; i < count; i++) {
-        float dx = u - ax[i];
-        float dy = v - ay[i];
+        auto p = custom ? pointAt(n, i) : D2D1_POINT_2F{ax[i], ay[i]};
+        float dx = u - p.x;
+        float dy = v - p.y;
         float dist2 = dx * dx + dy * dy;
         float w = 1.f / powf(dist2 + eps, power * 0.5f);
         DWORD c = colors[i];
@@ -535,6 +755,16 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
     return (r << 16) | (g << 8) | b;
 }
 
+// Sample the same mesh as the window, with a neutral dark base for text contrast.
+static DWORD surface(float depth = .5f, float opacity = 1.f) {
+    DWORD tint = activeAccentColor();
+    bool custom = settingsState.bgMode && !settingsState.bgColors.empty();
+    if (custom)
+        tint = 0xff000000u | blendedCornerRGB(.32f, depth, settingsState.bgColors, settingsState.bgBlend);
+    DWORD base = lerpColor(0xff242526, 0xff101112, depth);
+    return scaleAlpha(lerpColor(base, tint, custom ? .34f : .095f), opacity);
+}
+
 static void buildCornerMesh(vector<uint32_t> &out, int W, int H, const vector<DWORD> &colors, int blendPct,
                             float alpha) {
     out.resize(size_t(W * H));
@@ -548,52 +778,51 @@ static void buildCornerMesh(vector<uint32_t> &out, int W, int H, const vector<DW
     }
 }
 
+// Everything that shapes a colour mesh.
+static vector<DWORD> meshKey(const vector<DWORD> &colors, int blendPct, float alpha) {
+    vector<DWORD> key = colors;
+    key.push_back(DWORD(blendPct) << 16 | DWORD(std::lround(alpha * 1000.f)));
+    if (&colors == &settingsState.bgColors)
+        key.insert(key.end(), settingsState.bgPoints.begin(), settingsState.bgPoints.end());
+    return key;
+}
+static ID2D1BitmapBrush *meshBrush(const vector<DWORD> &colors, int blendPct, float alpha, const RectF &r) {
+    constexpr int MW = 16, MH = 12;
+    auto key = meshKey(colors, blendPct, alpha);
+    auto it = std::find_if(gpu.meshes.begin(), gpu.meshes.end(), [&](const MeshEntry &e) { return e.key == key; });
+    if (it == gpu.meshes.end()) {
+        vector<uint32_t> px;
+        buildCornerMesh(px, MW, MH, colors, blendPct, alpha);
+        ComPtr<ID2D1Bitmap1> bmp;
+        MeshEntry e{std::move(key), nullptr};
+        gpu.uploadBitmap(nullptr, MW, MH, px.data(), bmp);
+        if (!gpu.getBitmapBrush(e.brush, bmp.Get()))
+            return nullptr;
+        if (gpu.meshes.size() >= 16)
+            gpu.meshes.erase(gpu.meshes.begin());
+        gpu.meshes.push_back(std::move(e));
+        it = gpu.meshes.end() - 1;
+    }
+    it->brush->SetTransform(D2D1::Matrix3x2F::Scale(r.Width / float(MW), r.Height / float(MH)) *
+                            D2D1::Matrix3x2F::Translation(r.X, r.Y));
+    return it->brush.Get();
+}
+
 static void drawCornerGradientPreview(ID2D1DeviceContext *ctx, RectF r, float rad,
                                       const vector<DWORD> &colors, int blendPct, float alpha,
                                       bool showChecker = false, int grainPct = 0) {
-    if (!ctx || r.Width <= 0.f || r.Height <= 0.f)
+    if (r.Width <= 0.f || r.Height <= 0.f)
         return;
+    rad = std::min({rad, r.Width * 0.5f, r.Height * 0.5f});
+    const auto shape = D2D1::RoundedRect(r.toD2D(), rad, rad);
     if (showChecker)
-        drawCheckerboard(ctx, r, rad, 6.f, 1.f);
-    if (colors.empty()) {
-        // Neutral tint for the transparent preview.
+        drawCheckerboard(ctx, r, rad);
+    if (colors.empty()) // neutral tint for the transparent preview
         box(ctx, r, rad, premultiplyARGB(0x16141d, std::min(alpha, 0.32f)));
-    } else {
-        constexpr int MW = 16, MH = 12;
-        vector<uint32_t> px;
-        buildCornerMesh(px, MW, MH, colors, blendPct, alpha);
-        ComPtr<ID2D1Bitmap1> tmp;
-        D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (SUCCEEDED(ctx->CreateBitmap(D2D1::SizeU(MW, MH), px.data(), MW * 4, &bp, &tmp))) {
-            ComPtr<ID2D1BitmapBrush> br;
-            D2D1_BITMAP_BRUSH_PROPERTIES bbp =
-                D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
-                                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-            if (SUCCEEDED(ctx->CreateBitmapBrush(tmp.Get(), &bbp, nullptr, &br))) {
-                br->SetTransform(D2D1::Matrix3x2F::Scale(r.Width / float(MW), r.Height / float(MH)) *
-                                 D2D1::Matrix3x2F::Translation(r.X, r.Y));
-                float rr = std::min({rad, r.Width * 0.5f, r.Height * 0.5f});
-                ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rr, rr), br.Get());
-            }
-        }
-    }
-    if (grainPct > 0) {
-        if (auto *gb = gpu.ensureGrainBrush(float(std::clamp(grainPct, 0, 100)) * 0.0014f)) {
-            float rr = std::min({rad, r.Width * 0.5f, r.Height * 0.5f});
-            ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rr, rr), gb);
-        }
-    }
-}
-
-static wstring currentBgSignature() {
-    wchar_t buf[192] = {};
-    swprintf_s(buf, L"%d|%d|%d|%d|%d|%d|%d|%d|%s", settingsState.transparency ? 1 : 0,
-               settingsState.bgMode, settingsState.glassOpacity, settingsState.bgBlend,
-               settingsState.glassContrast, settingsState.bgPerSpace ? 1 : 0,
-               spaceAccentIndex(space), spaceAccentIndex(prevColorSpace), bgColorsCsvW().c_str());
-    return buf;
+    else if (auto *br = meshBrush(colors, blendPct, alpha, r))
+        ctx->FillRoundedRectangle(shape, br);
+    if (auto *grain = gpu.ensureGrainBrush(float(std::clamp(grainPct, 0, 100)) * 0.0014f))
+        ctx->FillRoundedRectangle(shape, grain);
 }
 
 static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
@@ -629,36 +858,29 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
         box(ctx, {0.f, 0.f, w, h}, 0.f, c);
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     } else if (useCustomColors) {
-        wstring sig = currentBgSignature();
-        if (sig != lastBgSignature || targetBgPixels.size() != size_t(MW * MH)) {
-            if (targetBgPixels.size() == size_t(MW * MH)) {
-                prevBgPixels = blendBgPixels.size() == size_t(MW * MH) ? blendBgPixels : targetBgPixels;
-                bgFade = effectiveAnim() && IsWindowVisible(win) ? 0.f : 1.f;
-                if (bgFade < 1.f)
-                    kickAnim();
-            } else {
-                bgFade = 1.f;
+        constexpr size_t N = size_t(MW * MH);
+        bool upload = !gpu.bgMeshBmp;
+        auto key = meshKey(settingsState.bgColors, settingsState.bgBlend, baseAlpha);
+        if (key != lastBgKey || targetBgPixels.size() != N) {
+            bgFade = targetBgPixels.size() == N && effectiveAnim() && !draggingPoint && IsWindowVisible(win) ? 0.f : 1.f;
+            if (bgFade < 1.f) {
+                prevBgPixels = blendBgPixels; // what is on screen now
+                kickAnim();
             }
             buildCornerMesh(targetBgPixels, MW, MH, settingsState.bgColors, settingsState.bgBlend, baseAlpha);
-            lastBgSignature = sig;
-            bgMeshDirty = true;
+            lastBgKey = std::move(key);
         }
-        const uint32_t *uploadPtr = targetBgPixels.data();
-        if (bgFade < 0.999f && prevBgPixels.size() == size_t(MW * MH)) {
-            blendBgPixels.resize(size_t(MW * MH));
-            float t = std::clamp(bgFade, 0.f, 1.f);
-            float ease = t * t * (3.f - 2.f * t);
-            for (size_t i = 0; i < blendBgPixels.size(); i++)
+        if (bgFade < 1.f && prevBgPixels.size() == N) {
+            const float ease = bgFade * bgFade * (3.f - 2.f * bgFade);
+            for (size_t i = 0; i < N; i++)
                 blendBgPixels[i] = lerpColor(prevBgPixels[i], targetBgPixels[i], ease);
-            uploadPtr = blendBgPixels.data();
-            bgMeshDirty = true;
-        } else {
+            upload = true;
+        } else if (blendBgPixels != targetBgPixels) {
             blendBgPixels = targetBgPixels;
+            upload = true;
         }
-        if (!gpu.bgMeshBmp || bgMeshDirty) {
-            gpu.uploadBitmap(gpu.bgMeshBmp.Get(), MW, MH, uploadPtr, gpu.bgMeshBmp);
-            bgMeshDirty = false;
-        }
+        if (upload)
+            gpu.uploadBitmap(gpu.bgMeshBmp.Get(), MW, MH, blendBgPixels.data(), gpu.bgMeshBmp);
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
         if (auto *br = gpu.getBitmapBrush(gpu.bgMeshBrush, gpu.bgMeshBmp.Get(), 1.f)) {
             br->SetTransform(D2D1::Matrix3x2F::Scale(w / float(MW), h / float(MH)));
@@ -700,7 +922,8 @@ static void fillBitmap(ID2D1DeviceContext *ctx, const RectF &r, float rad, ID2D1
 }
 
 // The picture of a page that is opening again, as wide as the page itself.
-static bool drawCover(ID2D1DeviceContext *ctx, const RectF &r, float rad) {
+static bool drawCover(ID2D1DeviceContext *ctx, const RectF &bounds, float rad) {
+    const auto r = pixelAligned(bounds);
     if (!coverData.empty()) {
         gpu.uploadBitmap(gpu.coverBmp.Get(), coverData.w, coverData.h, coverData.pixels.data(), gpu.coverBmp);
         coverData.reset();
@@ -709,7 +932,11 @@ static bool drawCover(ID2D1DeviceContext *ctx, const RectF &r, float rad) {
     auto *br = gpu.coverBmp ? gpu.getBitmapBrush(gpu.cardBrush, gpu.coverBmp.Get(), 1.f) : nullptr;
     if (!br)
         return false;
-    const float scale = r.Width / float(std::max<UINT32>(1, gpu.coverBmp->GetPixelSize().width));
+    // At fractional DPI the WebView capture can include an extra column.
+    // Clip that rounding difference instead of resampling every glyph.
+    const int pixels = int(gpu.coverBmp->GetPixelSize().width);
+    const bool native = std::abs(px(r.Width) - pixels) <= std::ceil(dpi);
+    const float scale = native ? 1.f / dpi : r.Width / float(std::max(1, pixels));
     br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
     return true;

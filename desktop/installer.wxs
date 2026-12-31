@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="GL-browser" Language="3082" Codepage="1252" Version="$(var.Version)"
+           Manufacturer="GL-browser" UpgradeCode="{0FA37F68-00AE-4509-9F3F-EE77972D635B}">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Ya tienes una versión más reciente de GL-browser."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Binary Id="GL.ico" SourceFile="icon.ico"/>
+    <Icon Id="GL.ico" SourceFile="icon.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="GL.ico"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder"/>
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLDIR" Name="GL-browser App">
+            <Component Id="Browser" Guid="{3770CB08-41BA-4640-9D97-2619AEA405BD}" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\GL-browser" Name="Version"
+                             Type="string" Value="[ProductVersion]" KeyPath="yes"/>
+              <File Id="BrowserExe" Source="GL-browser.exe" Checksum="yes"/>
+              <File Id="BloodLicense" Name="Blood-LICENSE.txt" Source="licenses\Blood\LICENSE"/>
+              <File Id="ThirdParty" Source="licenses\Blood\THIRD-PARTY-NOTICES.md"/>
+              <File Id="UnicodeLicense" Source="licenses\Blood\UNICODE-LICENSE.txt"/>
+              <File Id="WebViewLicense" Name="WebView2-LICENSE.txt" Source="licenses\WebView2\LICENSE.txt"/>
+              <File Id="WebViewNotice" Name="WebView2-NOTICE.txt" Source="licenses\WebView2\NOTICE.txt"/>
+              <Shortcut Directory="ProgramMenuFolder" Id="StartMenu" Name="GL-browser"
+                        Target="[#BrowserExe]" WorkingDirectory="INSTALLDIR" Icon="GL.ico"/>
+              <RemoveFolder Id="RemoveInstallDir" Directory="INSTALLDIR" On="uninstall"/>
+            </Component>
+          </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="GL-browser" Level="1"><ComponentRef Id="Browser"/></Feature>
+    <CustomAction Id="LaunchBrowser" FileKey="BrowserExe" ExeCommand="" Execute="immediate" Return="asyncNoWait"/>
+    <UIRef Id="WixUI_Common"/>
+    <UI>
+      <DialogRef Id="ErrorDlg"/>
+      <DialogRef Id="FatalError"/>
+      <DialogRef Id="FilesInUse"/>
+      <DialogRef Id="MsiRMFilesInUse"/>
+      <DialogRef Id="UserExit"/>
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="13" Bold="yes"/>
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="10" Bold="yes"/>
+      <TextStyle Id="Body" FaceName="Segoe UI" Size="10"/>
+      <TextStyle Id="Title" FaceName="Segoe UI" Size="16" Bold="yes"/>
+      <Property Id="DefaultUIFont" Value="Body"/>
+      <Dialog Id="Welcome" Width="305" Height="150" Title="GL-browser">
+        <Control Id="Logo" Type="Icon" IconSize="48" X="16" Y="16" Width="38" Height="38" Text="GL.ico"/>
+        <Control Id="Name" Type="Text" X="61" Y="19" Width="215" Height="28" Text="{\Title}GL-browser"/>
+        <Control Id="Description" Type="Text" X="19" Y="58" Width="270" Height="37"
+                 Text="Se instalará para tu cuenta de Windows. Podrás abrirlo desde el menú Inicio."/>
+        <Control Id="Cancel" Type="PushButton" X="119" Y="111" Width="78" Height="23" Text="Cancelar" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+        <Control Id="Install" Type="PushButton" X="205" Y="111" Width="80" Height="23" Text="Instalar" Default="yes">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+      </Dialog>
+      <Dialog Id="Ready" Width="305" Height="116" Title="GL-browser">
+        <Control Id="Title" Type="Text" X="19" Y="19" Width="270" Height="31" Text="{\Title}GL-browser ya está listo"/>
+        <Control Id="Done" Type="PushButton" X="102" Y="74" Width="72" Height="24" Text="Cerrar" Cancel="yes">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Open" Type="PushButton" X="181" Y="74" Width="105" Height="24" Text="Abrir GL-browser" Default="yes">
+          <Condition Action="hide">REMOVE OR ACTION = "ADMIN"</Condition>
+          <Publish Event="DoAction" Value="LaunchBrowser" Order="1">1</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="2">1</Publish>
+        </Control>
+      </Dialog>
+      <AdminUISequence>
+        <Show Dialog="FatalError" OnExit="error">1</Show>
+        <Show Dialog="UserExit" OnExit="cancel">1</Show>
+        <Show Dialog="Ready" OnExit="success">NOT Installed AND ACTION &lt;&gt; "ADMIN"</Show>
+      </AdminUISequence>
+      <InstallUISequence>
+        <Show Dialog="FatalError" OnExit="error">1</Show>
+        <Show Dialog="UserExit" OnExit="cancel">1</Show>
+        <Show Dialog="Welcome" Before="ExecuteAction">NOT Installed</Show>
+        <Show Dialog="Ready" OnExit="success">NOT Installed AND NOT REMOVE</Show>
+      </InstallUISequence>
+    </UI>
+  </Product>
+</Wix>

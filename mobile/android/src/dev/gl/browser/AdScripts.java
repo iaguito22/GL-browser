@@ -8,6 +8,7 @@ import java.util.Collections;
 
 final class AdScripts {
     private AdScripts() {}
+    static final String RULES_SUMMARY = "453 reglas y 20 filtros";
     private static final byte[] EMPTY_AUCTION = (
         "(()=>{const w=window,run=f=>{try{typeof f=='function'&&f()}catch(e){console.warn(e)}},"
         + "any=new Proxy(function(){},{get:(_,k)=>k===Symbol.toPrimitive?()=>'':k==='then'?undefined:any,"
@@ -41,6 +42,35 @@ final class AdScripts {
         + "const u=new URL(f.src);if(u.protocol!=='https:'||u.origin!==e.origin||"
         + "!['www.youtube.com','www.youtube-nocookie.com','player.vimeo.com','geo.dailymotion.com','www.dailymotion.com'].includes(u.hostname))return;"
         + "u.searchParams.set('gl_play','1');u.searchParams.set('autoplay','1');f.src=u.href;break;}});";
+
+    private static final String[] TWO_PART_TLDS = {
+        "co.uk", "org.uk", "gov.uk", "ac.uk", "com.es", "gob.es", "edu.es",
+        "com.br", "com.mx", "com.ar", "com.co", "com.au", "net.au", "co.jp",
+    };
+
+    static String registrableDomain(String host) {
+        if (host == null) return "";
+        String h = host.toLowerCase(java.util.Locale.ROOT);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.startsWith("www.")) h = h.substring(4);
+        int last = h.lastIndexOf('.');
+        if (last <= 0) return h;
+        int prev = h.lastIndexOf('.', last - 1);
+        if (prev < 0) return h;
+        String tail = h.substring(prev + 1);
+        for (String t : TWO_PART_TLDS) {
+            if (tail.equals(t)) {
+                int third = h.lastIndexOf('.', prev - 1);
+                return third < 0 ? h : h.substring(third + 1);
+            }
+        }
+        return tail;
+    }
+
+    static boolean sameSite(String hostA, String hostB) {
+        if (hostA == null || hostA.isEmpty() || hostB == null || hostB.isEmpty()) return true;
+        return registrableDomain(hostA).equals(registrableDomain(hostB));
+    }
 
     static boolean player(Uri uri) {
         if (!"https".equals(uri.getScheme())) return false;

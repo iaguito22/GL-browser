@@ -17,7 +17,7 @@ public final class Icons {
         BACK, FORWARD, RELOAD, STOP, PLUS, MORE,
         READER, LINK, SHARE, CLOSE, SEARCH, MOON,
         STAR, STAR_FILLED, TRASH, CHEVRON_RIGHT, CHEVRON_UP, CHEVRON_DOWN,
-        HIBERNATE, CHECK,
+        HIBERNATE, CHECK, GRID, DECK,
         // 9 Desktop Space icons
         SPACE_HOME, SPACE_BRIEFCASE, SPACE_CODE, SPACE_MUSIC,
         SPACE_STAR, SPACE_HEART, SPACE_GLOBE, SPACE_BOOK, SPACE_GAMEPAD
@@ -48,7 +48,7 @@ public final class Icons {
     }
 
     public static final class IconView extends View {
-        private final Kind kind;
+        private Kind kind;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
@@ -66,6 +66,11 @@ public final class Icons {
             paint.setColor(color);
             fillPaint.setStyle(Paint.Style.FILL);
             fillPaint.setColor(color);
+        }
+
+        public void setKind(Kind kind) {
+            this.kind = kind;
+            invalidate();
         }
 
         public void setColor(int color) {
@@ -118,14 +123,33 @@ public final class Icons {
                     path.lineTo(cx + s * 0.6f, cy - s * 0.28f);
                     c.drawPath(path, paint);
                     break;
+                case DECK: {
+                    rect.set(cx - s * .55f, cy - s, cx + s * .55f, cy + s);
+                    c.drawRoundRect(rect, s * .2f, s * .2f, paint);
+                    c.drawLine(cx - s, cy - s * .65f, cx - s, cy + s * .65f, paint);
+                    c.drawLine(cx + s, cy - s * .65f, cx + s, cy + s * .65f, paint);
+                    break;
+                }
+                case GRID: {
+                    float gap = s * .18f;
+                    for (int i = 0; i < 2; i++) {
+                        float top = i == 0 ? cy - s : cy + gap;
+                        float bottom = i == 0 ? cy - gap : cy + s;
+                        rect.set(cx - s, top, cx - gap, bottom);
+                        c.drawRoundRect(rect, gap, gap, paint);
+                        rect.set(cx + gap, top, cx + s, bottom);
+                        c.drawRoundRect(rect, gap, gap, paint);
+                    }
+                    break;
+                }
                 case RELOAD: {
-                    rect.set(cx - s * 0.78f, cy - s * 0.78f, cx + s * 0.78f, cy + s * 0.78f);
-                    c.drawArc(rect, -35f, 295f, false, paint);
-                    float ax = cx + s * 0.78f * (float) Math.cos(Math.toRadians(-35));
-                    float ay = cy + s * 0.78f * (float) Math.sin(Math.toRadians(-35));
-                    path.moveTo(ax - s * 0.36f, ay + s * 0.02f);
-                    path.lineTo(ax + s * 0.02f, ay + s * 0.08f);
-                    path.lineTo(ax - s * 0.04f, ay - s * 0.36f);
+                    float r = s * .77f;
+                    rect.set(cx - r, cy - r, cx + r, cy + r);
+                    c.drawArc(rect, 33f, 282f, false, paint);
+                    float x = cx + r * .7071f, y = cy - r * .7071f;
+                    path.moveTo(x - r * .56f, y);
+                    path.lineTo(x, y);
+                    path.lineTo(x, y - r * .56f);
                     c.drawPath(path, paint);
                     break;
                 }

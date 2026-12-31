@@ -371,8 +371,7 @@ def open_menu_sheet(dev: Device) -> list[dict[str, Any]]:
     # '...' sits on the right side of the center pill (~76% x)
     dev.tap_node_or_fallback(
         nodes,
-        desc_contains="Menu",
-        id_contains="menu",
+        desc_contains="Menú",
         fallback=(int(dev.width * 0.76), pill_y),
     )
     time.sleep(0.8)
@@ -385,8 +384,7 @@ def open_tab_switcher(dev: Device) -> list[dict[str, Any]]:
     # Stacked tabs circle sits at left (~11% x)
     dev.tap_node_or_fallback(
         nodes,
-        desc_contains="Tabs",
-        id_contains="tabs",
+        desc_contains="Pestañas abiertas",
         fallback=(int(dev.width * 0.11), pill_y),
     )
     time.sleep(0.9)
@@ -466,7 +464,7 @@ def run_qa(args: argparse.Namespace) -> int:
         report["checks"]["menu_items_seen"] = menu_texts[-25:]
         blocked_found = None
         for idx, n in enumerate(menu_nodes):
-            if "block ads" in n["text"].lower():
+            if "bloquear anuncios" in n["text"].lower():
                 # Check nearby subsequent nodes (the counter sits right next to the label in the row)
                 for cand in menu_nodes[idx + 1 : idx + 6]:
                     if cand["text"].isdigit():
@@ -519,12 +517,13 @@ def run_qa(args: argparse.Namespace) -> int:
         deck_texts = [n["text"] for n in deck_nodes if n["text"]]
         report["checks"]["tab_switcher_texts"] = deck_texts[:30]
 
-        # Tap Done or Back to exit deck
-        dev.tap_node_or_fallback(deck_nodes, text_contains="Done", fallback=None)
-        time.sleep(0.5)
-        if dev.find_node(dev.dump_ui(), text_contains="Hibernate"):
+        # The carousel opens its centered card, the grid returns to the active one.
+        button = dev.find_node(deck_nodes, text_exact="Abrir") or dev.find_node(deck_nodes, text_exact="Listo")
+        if button:
+            dev.tap(button["cx"], button["cy"])
+        else:
             dev.key("KEYCODE_BACK")
-            time.sleep(0.5)
+        time.sleep(0.5)
 
         # 7. Omnibox / Command Sheet
         pill_y = dev.height - int(dev.height * 0.048)

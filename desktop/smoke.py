@@ -128,7 +128,7 @@ def snapshot(name):
 def start():
     global hwnd, proc
     now = time.perf_counter()
-    proc = subprocess.Popen([exe], env=dict(os.environ, GL_HOME=str(home)))
+    proc = subprocess.Popen([exe], env=dict(os.environ, GL_SKIP_SETUP="1", GL_HOME=str(home)))
     hwnd = 0
 
     def locate():
@@ -190,7 +190,7 @@ if __name__ == "__main__":
             assert not visible("Static")
             assert not psutil.Process(proc.pid).children(recursive=True)
             observed.clear()
-            click(100, 339)
+            click(100, 415)  # below the three rows of favorites
             assert observed.wait(5), "wake did not scroll the page"
             wait(lambda: visible("Static") and title().startswith("first 875"))
             keyboard(83)
@@ -205,14 +205,15 @@ if __name__ == "__main__":
             keyboard(76)
             enter(base + "/third")
             wait(lambda: title().startswith("third"))
+            time.sleep(.6)  # the title arrives before the history does
             click(140, 26)
             wait(lambda: title().startswith("first"))
             click(172, 26)
             wait(lambda: title().startswith("third"))
             keyboard(87)
             wait(lambda: title().startswith("second"))
-            click(100, 339, 517)
-            click(140, 358)
+            click(100, 415, 517)
+            click(140, 434)
             time.sleep(.85)
             assert session()["spaces"][0]["tabs"][0]["pinned"]
             close()

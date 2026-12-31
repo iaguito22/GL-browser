@@ -15,9 +15,9 @@ public final class GLCore {
     private static boolean loaded = false;
     private static String backendName = "fallback-java";
     private static long handle = 0L;
+    private static String cosmeticCss;
 
     public static final int CMD_SET_ADBLOCK_LEVEL = 77;
-    public static final int CMD_EXPORT_SYNC = 80;
     public static final int CMD_IMPORT_SYNC = 81;
 
     private static final String[] BLOCKED_SUFFIXES = {
@@ -81,7 +81,7 @@ public final class GLCore {
 
     public static String displayHost(String url) {
         if (url == null || url.isEmpty() || BrowserState.START_URL.equals(url)) {
-            return "New Tab";
+            return "Nueva pestaña";
         }
         if (isNativeActive()) {
             try {
@@ -124,10 +124,11 @@ public final class GLCore {
     }
 
     public static String cosmeticCss() {
+        if (cosmeticCss != null) return cosmeticCss;
         if (isNativeActive()) {
             try {
                 String css = nativeCosmeticCss();
-                if (css != null && !css.isEmpty()) return css;
+                if (css != null && !css.isEmpty()) return cosmeticCss = css;
             } catch (Throwable ignored) {}
         }
         return "ins.adsbygoogle,.adsbygoogle,[id^=\"google_ads_\"],[id^=\"div-gpt-ad\"],"
@@ -176,7 +177,7 @@ public final class GLCore {
     }
 
     public static int badgeColor(String host) {
-        if (host == null || host.isEmpty() || host.equals("New Tab")) return 0xFFE8253E;
+        if (host == null || host.isEmpty() || host.equals("Nueva pestaña")) return 0xFFE8253E;
         String h = host.toLowerCase(Locale.ROOT);
         if (h.contains("blood-lang")) return ThemePalette.ACCENT_CLAUDE_ORANGE;
         if (h.contains("wikipedia")) return 0xFFF4F4F6;
@@ -196,7 +197,7 @@ public final class GLCore {
     }
 
     public static String badgeGlyph(String host) {
-        if (host == null || host.isEmpty() || host.equals("New Tab")) return "G";
+        if (host == null || host.isEmpty() || host.equals("Nueva pestaña")) return "G";
         String h = host.toLowerCase(Locale.ROOT);
         if (h.contains("wikipedia")) return "W";
         if (h.contains("spotify")) return "S";
@@ -223,13 +224,11 @@ public final class GLCore {
     private static native long nativeCreate();
     private static native void nativeDestroy(long handle);
     private static native String nativeBackend();
-    private static native String nativeSaveJson(long handle);
     private static native String nativeResolveUrl(String input);
     private static native String nativeDisplayHost(String url);
     private static native int nativeShouldBlock(long handle, String url, int mainFrame);
     private static native String nativeCosmeticCss();
     private static native int nativeDispatch(long handle, int cmd, long argI64, String arg, byte[] out);
-    private static native int nativeSpringStep(double pos, double target, double vel, double stiffness, double damping, double dt, double[] out);
 
     private GLCore() {}
 }

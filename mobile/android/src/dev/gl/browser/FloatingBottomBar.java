@@ -20,10 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Ultra-clean borderless adaptive floating bottom bar:
- * [ (StackedTabs 48dp) ]   [ [Favicon] domain.org   (...) ]   [ (+) 48dp ]
- *
- * Smoothly crossfades its surface tint to harmonize with the EXACT sampled webpage background RGB.
+ * Adaptive floating bottom bar: tabs button, domain pill with menu, and new-tab button.
  */
 public final class FloatingBottomBar extends LinearLayout {
     public interface Listener {
@@ -33,7 +30,6 @@ public final class FloatingBottomBar extends LinearLayout {
         void onNewTabClicked();
         void onCycleTab(int delta);
         void onSwipeUpTabs();
-        default void onHideProgress(float hiddenFraction) {}
     }
 
     private final StackedTabsButton tabsBtn;
@@ -125,14 +121,14 @@ public final class FloatingBottomBar extends LinearLayout {
         domainText.setEllipsize(TextUtils.TruncateAt.END);
         domainText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         domainText.setLetterSpacing(-0.01f);
-        domainText.setText("New Tab");
+        domainText.setText("Nueva pestaña");
         LinearLayout.LayoutParams domLp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         domLp.rightMargin = ThemePalette.dp(ctx, 4);
         pillContent.addView(domainText, domLp);
 
         moreBtn = new Icons.IconView(ctx, Icons.Kind.MORE, ThemePalette.DARK_PILL_ICON, 1.8f);
-        moreBtn.setContentDescription("Menu");
+        moreBtn.setContentDescription("Menú");
         int moreSize = ThemePalette.dp(ctx, 36);
         pillContent.addView(moreBtn, new LinearLayout.LayoutParams(moreSize, moreSize));
         SpringPhysics.attachPressScale(moreBtn, 0.88f);
@@ -162,7 +158,7 @@ public final class FloatingBottomBar extends LinearLayout {
         });
         plusCircle.setClickable(true);
         plusCircle.setFocusable(true);
-        plusCircle.setContentDescription("New tab");
+        plusCircle.setContentDescription("Nueva pestaña");
 
         plusIcon = new Icons.IconView(ctx, Icons.Kind.PLUS, ThemePalette.DARK_PLUS_ICON, 1.65f);
         int iconPx = ThemePalette.dp(ctx, 22);
@@ -179,13 +175,11 @@ public final class FloatingBottomBar extends LinearLayout {
 
         hideSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, SpringPhysics.DAMPING_SNAPPY);
         hideSpring.setUpdateListener(v -> {
-            float clamped = Math.max(0f, Math.min(1f, v));
             float travel = ThemePalette.dpf(ctx, 96);
             setTranslationY(travel * v);
             setAlpha(Math.max(0f, Math.min(1f, 1f - v * 0.85f)));
             setScaleX(1f - v * 0.04f);
             setScaleY(1f - v * 0.04f);
-            if (listener != null) listener.onHideProgress(clamped);
         });
 
         scrubSpring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 30f);

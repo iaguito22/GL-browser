@@ -70,7 +70,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home, \
             ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        proc = subprocess.Popen([exe], env=dict(os.environ, GL_HOME=home))
+        proc = subprocess.Popen([exe], env=dict(os.environ, GL_SKIP_SETUP="1", GL_HOME=home))
         settle(1.6)
         hwnd = u.FindWindowW("GLBrowser", None)
         try:

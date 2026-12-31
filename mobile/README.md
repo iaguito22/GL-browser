@@ -1,11 +1,13 @@
-# GL-browser Mobile v0.0.8
+# GL-browser Mobile v0.1.0
 
 Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_core.so`).
+
+The first regular launch draws the GL mark over the loading start page. Returning profiles, external links and devices with animations disabled skip it.
 
 ## Architecture
 
 - **`core/`** — Blood 0.0.26 package `gl_mobile` (`gl_*` C ABI via `core/gl_mobile.h`):
-  - `adblock.blood` — 443-domain reverse-suffix FNV-1a table + 20 aggressive path tokens + 422 B cosmetic CSS (zero heap alloc on hot checks)
+  - `adblock.blood` — 453-domain reverse-suffix FNV-1a table + 20 aggressive path tokens + 422 B cosmetic CSS (zero heap alloc on hot checks)
   - `navigation.blood`, `session.blood`, `omnibox.blood`, `pool.blood`, `motion.blood`
   - `ffi.blood` — `@export("gl_*")` shared-box handle lifecycle (`std.hot.try_box_new_shared`)
   - `tests.blood` — unit, property, FFI round-trip, sync v1/v2, and zero-alloc budget tests

@@ -21,6 +21,7 @@ const FLAG_PAUSED: u64 = 8
 const FLAG_REUSE: u64 = 16
 const FLAG_TITLE_UPDATE: u64 = 32
 const FLAG_SPLIT: u64 = 64
+const FLAG_SETUP: u64 = 128
 
 @export("gl_blocked")
 pub fn filter(host: [u8]) -> bool {
@@ -61,6 +62,7 @@ pub fn night_shade_css() -> str {
 priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     let w = s.current
     let flags: u64 = 0
+    if s.setup_pending { flags += FLAG_SETUP }
     if s.sidebar { flags += FLAG_SIDEBAR }
     if s.blocking { flags += FLAG_BLOCKING }
     if s.spaces[w].folded { flags += FLAG_FOLDED }
@@ -90,6 +92,7 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     for tab in s.spaces[w].tabs {
         Desktop.row(if tab.pinned { 5 } else { 1 }, tab.page.title, tab.page.url)
         Desktop.row(44, "${tab.id}", "${tab.folder_id}")
+        if !tab.favorite.is_empty() || !tab.glance.is_empty() { Desktop.row(46, tab.favorite, tab.glance) }
     }
     for p in s.recent { Desktop.row(17, p.title, p.url) }
     let cosmetic = if s.settings.cosmetic_filter { "1" } else { "0" }
@@ -126,9 +129,12 @@ priv fn persist(path: str, s: Session) needs { Desktop, std.sys.Fs } {
     save(path, s) catch { std.sys.IoError { .. } => Desktop.control(99) }
 }
 
-priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
+priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = std.path.join(dir, "session.json")
     let s = load(path)
+    if s.setup_pending && (active(s) != 0 || (std.sys.Env.var("GL_SKIP_SETUP") ?? "") == "1") {
+        s.setup_pending = false
+    }
     persist(backup_path(path), s)
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
@@ -137,7 +143,7 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
     let title = Vec.filled<u8>(TITLE_BUF_LEN, 0)
     publish(s, paused, 0)
     if !paused { sync_view(s, mut lease, active(s), false) }
-    if active(s) == 0 { Desktop.control(10) }
+    if !s.setup_pending && active(s) == 0 { Desktop.control(10) }
     loop {
         let index: u64 = 0
         let owner: u64 = 0
@@ -146,6 +152,12 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
         if scroll != std.u64.MAX { snapshot(mut s, owner, scroll) }
         if code == 0 { persist(path, s); break }
         if code == 31 { persist(path, s); continue }
+        if code == 51 {
+            // The overlay is already drawn. Saving it must not change the live page lease.
+            apply(mut s, code, index, unpack(data))
+            Desktop.control(31)
+            continue
+        }
         if code == 30 {
             if owner == lease.owner && owner != 0 {
                 let w = s.current
@@ -167,6 +179,13 @@ priv fn run(dir: str) needs { Desktop, std.sys.Fs, std.sys.Clock } {
             if code == 0 { continue }
             if code == 10 || code == 11 || code == 22 || code == 48 { Desktop.control(code); continue }
             if code >= 100 { index = code - 100; code = 3 }
+        }
+        if code == 52 && s.setup_pending {
+            apply(mut s, code, index, "")
+            persist(path, s)
+            publish(s, paused, code)
+            Desktop.control(10)
+            continue
         }
         let previous = active(s)
         let prev_split = s.split_tab

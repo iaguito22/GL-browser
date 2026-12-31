@@ -56,7 +56,7 @@ class App:
             serial=max(1, len(tabs)), split_tab=2 if split else 0, settings=settings, recent=[page(r) for r in recent],
             favorites=[dict(url='https://github.com/', title='GitHub'),
                        dict(url='https://www.youtube.com/', title='YouTube')])), 'utf-8')
-        self.process = subprocess.Popen([exe], env=dict(os.environ, GL_LANG='en', GL_HOME=self.home.name))
+        self.process = subprocess.Popen([exe], env=dict(os.environ, GL_LANG='en', GL_SKIP_SETUP="1", GL_HOME=self.home.name))
         self.hwnd = until(lambda: u.FindWindowW('GLBrowser', None))
         until(lambda: u.IsWindowVisible(self.hwnd))
         self.dpi = u.GetDpiForWindow(self.hwnd) / 96
@@ -194,7 +194,7 @@ def issue1():
             if focused() == ['Appearance']: break
             a.key(TAB, SHIFT, wait=.08)
         a.key(DOWN); a.key(DOWN); a.shot('1-settings-performance')
-        assert 'Put a page in the background to sleep after' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
+        assert 'Hibernate after minimizing' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
         a.key(ESC, wait=1); assert a.focus().startswith('Chrome'), a.focus()
 
 

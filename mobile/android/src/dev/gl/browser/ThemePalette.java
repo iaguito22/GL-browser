@@ -7,8 +7,7 @@ import android.util.TypedValue;
 import java.util.Locale;
 
 /**
- * Ultra-clean borderless visual tokens for GL-browser Mobile v0.0.5.
- * Relies on quiet soft surface elevation & spacing rather than boxy strokes.
+ * Visual color tokens and dimension helpers for GL-browser Mobile.
  */
 public final class ThemePalette {
     // Dark baseline surfaces
@@ -19,7 +18,6 @@ public final class ThemePalette {
     public static final int DARK_PLUS_ICON = 0xFFF5F5FA;
 
     // Light baseline surfaces
-    public static final int LIGHT_PILL_BG = 0xF2FFFFFF;
     public static final int LIGHT_PILL_TEXT = 0xFF1C1C1E;
     public static final int LIGHT_PILL_ICON = 0xFF3A3A3C;
     public static final int LIGHT_PLUS_ICON = 0xFF1C1C1E;

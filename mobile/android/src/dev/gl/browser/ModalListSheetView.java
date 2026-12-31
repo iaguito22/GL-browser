@@ -16,8 +16,7 @@ import android.widget.TextView;
 import java.util.List;
 
 /**
- * Ultra-clean borderless dark modal sheet used for History, Bookmarks, Downloads,
- * and Site Settings (including New Tab Page customization toggles).
+ * Modal bottom sheet for History, Bookmarks, Downloads, and Settings.
  */
 public final class ModalListSheetView extends FrameLayout {
     public interface OnUrlClick {
@@ -25,6 +24,10 @@ public final class ModalListSheetView extends FrameLayout {
     }
 
     public interface SiteSettingsCallback {
+        void onSetAdblockLevel(int level);
+        void onToggleCosmeticFilter(boolean enabled);
+        void onToggleBlockRedirects(boolean enabled);
+        void onToggleClickToPlay(boolean enabled);
         void onToggleJavaScript(boolean enabled);
         void onToggleShowHistoryOnNewTab(boolean enabled);
         void onToggleShowFavoritesOnNewTab(boolean enabled);
@@ -121,16 +124,16 @@ public final class ModalListSheetView extends FrameLayout {
     }
 
     public void showHistory(List<BrowserState.Page> items, OnUrlClick onOpen, Runnable onClear) {
-        titleView.setText("History");
+        titleView.setText("Historial");
         actionBtn.setVisibility(items.isEmpty() ? GONE : VISIBLE);
-        actionBtn.setText("Clear");
+        actionBtn.setText("Borrar");
         onHeaderAction = () -> {
             onClear.run();
             showHistory(items, onOpen, onClear);
         };
         listContainer.removeAllViews();
         if (items.isEmpty()) {
-            addEmpty("No browsing history yet.");
+            addEmpty("Aún no hay historial.");
         } else {
             LinearLayout card = makeCard();
             for (int i = 0; i < items.size(); i++) {
@@ -147,17 +150,17 @@ public final class ModalListSheetView extends FrameLayout {
 
     public void showBookmarks(List<BrowserState.Page> items, String currentUrl, boolean isCurrentSaved,
                               OnUrlClick onOpen, Runnable onToggleCurrent) {
-        titleView.setText("Bookmarks");
+        titleView.setText("Marcadores");
         boolean canToggle = currentUrl != null && !currentUrl.isEmpty() && !BrowserState.START_URL.equals(currentUrl);
         actionBtn.setVisibility(canToggle ? VISIBLE : GONE);
-        actionBtn.setText(isCurrentSaved ? "Remove" : "+ Add");
+        actionBtn.setText(isCurrentSaved ? "Quitar" : "+ Añadir");
         onHeaderAction = () -> {
             onToggleCurrent.run();
             hide();
         };
         listContainer.removeAllViews();
         if (items.isEmpty()) {
-            addEmpty("No bookmarks saved.");
+            addEmpty("Aún no hay marcadores.");
         } else {
             LinearLayout card = makeCard();
             for (int i = 0; i < items.size(); i++) {
@@ -173,12 +176,12 @@ public final class ModalListSheetView extends FrameLayout {
     }
 
     public void showDownloads(List<BrowserState.DownloadItem> items, OnUrlClick onOpen) {
-        titleView.setText("Downloads");
+        titleView.setText("Descargas");
         actionBtn.setVisibility(GONE);
         onHeaderAction = null;
         listContainer.removeAllViews();
         if (items.isEmpty()) {
-            addEmpty("No downloads yet.");
+            addEmpty("Aún no hay descargas.");
         } else {
             LinearLayout card = makeCard();
             for (int i = 0; i < items.size(); i++) {
@@ -194,7 +197,7 @@ public final class ModalListSheetView extends FrameLayout {
     }
 
     public void showSiteSettings(BrowserState state, SiteSettingsCallback cb) {
-        titleView.setText("Site Settings");
+        titleView.setText("Ajustes");
         actionBtn.setVisibility(GONE);
         onHeaderAction = null;
         listContainer.removeAllViews();
@@ -202,62 +205,87 @@ public final class ModalListSheetView extends FrameLayout {
         Context ctx = getContext();
 
         // New Tab Page customization card (History-first by default!)
-        addSectionHeader("NEW TAB PAGE");
+        addSectionHeader("NUEVA PESTAÑA");
         LinearLayout ntpCard = makeCard();
         ToggleSwitchView histToggle = new ToggleSwitchView(ctx);
         histToggle.setChecked(state.showHistoryOnNewTab, false);
         histToggle.setOnToggleListener(cb::onToggleShowHistoryOnNewTab);
-        addSwitchRow(ntpCard, "Show History on New Tab", histToggle);
+        addSwitchRow(ntpCard, "Mostrar historial", histToggle);
         addDivider(ntpCard);
 
         ToggleSwitchView favToggle = new ToggleSwitchView(ctx);
         favToggle.setChecked(state.showFavoritesOnNewTab, false);
         favToggle.setOnToggleListener(cb::onToggleShowFavoritesOnNewTab);
-        addSwitchRow(ntpCard, "Show Favorites on New Tab", favToggle);
-        addDivider(ntpCard);
+        addSwitchRow(ntpCard, "Mostrar favoritos", favToggle);
+
+        addSectionHeader("NAVEGACIÓN");
+        LinearLayout navigation = makeCard();
 
         ToggleSwitchView bottomClearToggle = new ToggleSwitchView(ctx);
         bottomClearToggle.setChecked(state.avoidBottomOverlap, false);
         bottomClearToggle.setOnToggleListener(cb::onToggleAvoidBottomOverlap);
-        addSwitchRow(ntpCard, "Keep Page Controls Above Bar", bottomClearToggle);
+        addSwitchRow(navigation, "Controles web sobre la barra", bottomClearToggle);
 
-        addSectionHeader("PRIVACY & RUNTIME");
+        addSectionHeader("PRIVACIDAD Y RENDIMIENTO");
         LinearLayout card = makeCard();
+        int curTier = state.blocking ? Math.max(1, Math.min(2, state.adblockLevel)) : 0;
+        addSegmentedRow(card, "Bloqueo de anuncios", new String[]{"Desactivado", "Normal", "Estricto"},
+                curTier, cb::onSetAdblockLevel);
+        addDivider(card);
+
+        ToggleSwitchView cosToggle = new ToggleSwitchView(ctx);
+        cosToggle.setChecked(state.cosmeticFilter, false);
+        cosToggle.setOnToggleListener(cb::onToggleCosmeticFilter);
+        addSwitchRow(card, "Ocultar huecos de anuncios", cosToggle);
+        addDivider(card);
+
+        ToggleSwitchView redirToggle = new ToggleSwitchView(ctx);
+        redirToggle.setChecked(state.blockRedirects, false);
+        redirToggle.setOnToggleListener(cb::onToggleBlockRedirects);
+        addSwitchRow(card, "Bloquear redirecciones", redirToggle);
+        addDivider(card);
+
+        ToggleSwitchView ctpToggle = new ToggleSwitchView(ctx);
+        ctpToggle.setChecked(state.clickToPlay, false);
+        ctpToggle.setOnToggleListener(cb::onToggleClickToPlay);
+        addSwitchRow(card, "Vídeos bajo demanda", ctpToggle);
+        addDivider(card);
+
         ToggleSwitchView jsToggle = new ToggleSwitchView(ctx);
         jsToggle.setChecked(state.javascriptEnabled, false);
         jsToggle.setOnToggleListener(cb::onToggleJavaScript);
         addSwitchRow(card, "JavaScript", jsToggle);
         addDivider(card);
 
-        addActionRow(card, "Hibernate Inactive Tabs", state.sleepingCount + " sleeping", () -> {
+        addActionRow(card, "Suspender pestañas inactivas", state.sleepingCount + " en pausa", () -> {
             cb.onHibernateInactive();
             hide();
         });
         addDivider(card);
 
-        addActionRow(card, "Clear Cache & Cookies", "Free RAM", () -> {
+        addActionRow(card, "Borrar caché y cookies", "", () -> {
             cb.onClearData();
             hide();
         });
 
         LinearLayout infoCard = makeCard();
-        addInfoRow(infoCard, "Core Engine", GLCore.backendLabel());
+        addInfoRow(infoCard, "Motor", GLCore.backendLabel());
         addDivider(infoCard);
-        addInfoRow(infoCard, "WebView Pool", "Single live instance (15s sleep)");
+        addInfoRow(infoCard, "Páginas", "Una activa");
         addDivider(infoCard);
-        addInfoRow(infoCard, "Adblock Rules", "443 rules + 20 path tokens");
+        addInfoRow(infoCard, "Bloqueo", AdScripts.RULES_SUMMARY);
         addDivider(infoCard);
-        addInfoRow(infoCard, "Blocked Trackers", String.valueOf(state.blockedTotal));
+        addInfoRow(infoCard, "Bloqueos", String.valueOf(state.blockedTotal));
 
         // Desktop <-> Mobile SyncBundle JSON v2
-        addSectionHeader("SYNC");
+        addSectionHeader("SINCRONIZACIÓN");
         LinearLayout syncCard = makeCard();
-        addActionRow(syncCard, "Export Sync JSON", "gl-sync.json", () -> {
+        addActionRow(syncCard, "Exportar datos", "gl-sync.json", () -> {
             cb.onExportSync();
             hide();
         });
         addDivider(syncCard);
-        addActionRow(syncCard, "Import Sync JSON", "Replace spaces", () -> {
+        addActionRow(syncCard, "Importar datos", "Reemplaza espacios", () -> {
             cb.onImportSync();
             hide();
         });
@@ -267,7 +295,7 @@ public final class ModalListSheetView extends FrameLayout {
         lanRow.setOrientation(LinearLayout.VERTICAL);
         lanRow.setPadding(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 14));
         TextView lanLabel = new TextView(ctx);
-        lanLabel.setText("PC LAN Sync URL");
+        lanLabel.setText("Dirección del PC en la red local");
         lanLabel.setTextColor(ThemePalette.SHEET_TEXT);
         lanLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         lanRow.addView(lanLabel);
@@ -293,7 +321,7 @@ public final class ModalListSheetView extends FrameLayout {
         lanBar.addView(urlInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView pullBtn = new TextView(ctx);
-        pullBtn.setText("Pull");
+        pullBtn.setText("Importar");
         pullBtn.setTextColor(0xFFFFFFFF);
         pullBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         pullBtn.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -411,6 +439,65 @@ public final class ModalListSheetView extends FrameLayout {
         texts.addView(s);
         row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(row);
+    }
+
+    private void addSegmentedRow(LinearLayout card, String label, String[] options, int selected,
+                                 java.util.function.IntConsumer onSelect) {
+        Context ctx = getContext();
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 14));
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextColor(ThemePalette.SHEET_TEXT);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        box.addView(tv);
+
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable barBg = new GradientDrawable();
+        barBg.setColor(ThemePalette.SHEET_PILL);
+        barBg.setCornerRadius(ThemePalette.dpf(ctx, 12));
+        bar.setBackground(barBg);
+        int pad = ThemePalette.dp(ctx, 3);
+        bar.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = ThemePalette.dp(ctx, 8);
+
+        TextView[] btns = new TextView[options.length];
+        Runnable[] styleAll = new Runnable[1];
+        int[] cur = new int[]{selected};
+        styleAll[0] = () -> {
+            for (int i = 0; i < btns.length; i++) {
+                boolean on = i == cur[0];
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(on ? ThemePalette.ACCENT_BLOOD : 0x00000000);
+                bg.setCornerRadius(ThemePalette.dpf(ctx, 9));
+                btns[i].setBackground(bg);
+                btns[i].setTextColor(on ? 0xFFFFFFFF : ThemePalette.SHEET_TEXT_MUTED);
+                btns[i].setTypeface(null, on ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            }
+        };
+        for (int i = 0; i < options.length; i++) {
+            final int idx = i;
+            TextView b = new TextView(ctx);
+            b.setText(options[i]);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 8));
+            b.setClickable(true);
+            b.setOnClickListener(v -> {
+                cur[0] = idx;
+                styleAll[0].run();
+                onSelect.accept(idx);
+            });
+            btns[i] = b;
+            bar.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        styleAll[0].run();
+        box.addView(bar, bLp);
+        card.addView(box);
     }
 
     private void addSwitchRow(LinearLayout card, String label, ToggleSwitchView sw) {

@@ -65,6 +65,12 @@ STANDARD_DOMAINS = [
     "smaato.net", "semasio.net", "ssp.wp.pl", "1rx.io", "rtbscale.com", "blismedia.com",
     "simpli.fi", "omnitagjs.com", "loopme.me", "vungle.com", "applovin.com",
     "unityads.unity3d.com", "confiant-integrations.net",
+    # Popunder, ad-redirect and affiliate click-hijack networks
+    "popads.net", "popcash.net", "propellerads.com", "onclkds.com", "onclickalgo.com",
+    "exoclick.com", "juicyads.com", "trafficjunky.net", "clickadu.com", "hilltopads.net",
+    "adsterra.com", "highperformanceformat.com", "adcash.com", "acscdn.com", "monetag.com",
+    "alwingulla.com", "s.click.aliexpress.com", "click.aliexpress.com",
+    "linksynergy.com", "ojrq.net", "dpbolvw.net", "tkqlhce.com", "kqzyfj.com",
     # Google Ads & core ad stack
     "doubleclick.net",
     "googlesyndication.com",

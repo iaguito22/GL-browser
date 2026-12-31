@@ -374,6 +374,74 @@ static bool blockedByRules(const wstring &url) {
                           U(std::clamp(settingsState.adblockLevel, 0, 2)), false);
 }
 
+static bool blockedRedirectHost(const wstring &url) {
+    auto u8 = utf8(url);
+    return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(), 2, true);
+}
+
+static wstring registrableDomain(wstring h) {
+    for (auto &c : h)
+        c = towlower(c);
+    while (!h.empty() && h.back() == L'.')
+        h.pop_back();
+    if (h.rfind(L"www.", 0) == 0)
+        h.erase(0, 4);
+    size_t last = h.rfind(L'.');
+    if (last == wstring::npos)
+        return h;
+    size_t prev = h.rfind(L'.', last - 1);
+    if (prev == wstring::npos)
+        return h;
+    wstring tail = h.substr(prev + 1);
+    static const wchar_t *kTwoPartTlds[] = {
+        L"co.uk", L"org.uk", L"gov.uk", L"ac.uk", L"com.es", L"gob.es", L"edu.es",
+        L"com.br", L"com.mx", L"com.ar", L"com.co", L"com.au", L"net.au", L"co.jp",
+    };
+    for (const wchar_t *t : kTwoPartTlds) {
+        if (tail == t) {
+            size_t third = h.rfind(L'.', prev - 1);
+            return third == wstring::npos ? h : h.substr(third + 1);
+        }
+    }
+    return tail;
+}
+
+static bool sameSiteHost(const wstring &a, const wstring &b) {
+    if (a.empty() || b.empty())
+        return true;
+    return registrableDomain(a) == registrableDomain(b);
+}
+
+static ULONGLONG lastAppNavTick = 0;
+static ULONGLONG lastRealGestureTick = 0;
+
+static const wchar_t *kGestureTrackScript =
+    L"(()=>{if(window.__glG)return;window.__glG=1;let t=0;"
+    L"const ping=()=>{const n=Date.now();if(n-t<400)return;t=n;fetch('/__gl_gesture',{keepalive:true}).catch(()=>{});};"
+    L"addEventListener('pointerdown',e=>{if(e.isTrusted)ping();},true);"
+    L"addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='Enter'||e.key===' '))ping();},true);})();";
+
+static bool shouldBlockMainRedirect(ICoreWebView2 *sender, const wstring &destUrl, BOOL isRedir) {
+    if (!settingsState.blockRedirects || !sender)
+        return false;
+    ULONGLONG now = GetTickCount64();
+    if (now - lastAppNavTick < 2500)
+        return false;
+    if (sourceAllowlisted(sender))
+        return false;
+    wstring fromUrl = sourceOf(sender);
+    if (fromUrl.rfind(L"http://", 0) != 0 && fromUrl.rfind(L"https://", 0) != 0)
+        return false;
+    wstring fromHost = clean(fromUrl), toHost = clean(destUrl);
+    if (sameSiteHost(fromHost, toHost))
+        return false;
+    if (adblockOn() && !isAllowlisted(toHost) && blockedRedirectHost(destUrl))
+        return true;
+    if (isRedir)
+        return false;
+    return (now - lastRealGestureTick) > 2500;
+}
+
 static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
     // One catch-all filter, matched by our own hash table: registering a pattern per domain cost 66 ms for
     // every new page and was no faster per request. Asking for every source kind is what makes requests from
@@ -416,7 +484,7 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
                 if (blockedByRules(url)) {
                     a->put_Cancel(TRUE);
                     countBlocked();
-                } else if (settingsState.adblockLevel >= 2 && settingsState.cosmeticFilter && isPlayerEmbed(url) &&
+                } else if (settingsState.clickToPlay && isPlayerEmbed(url) &&
                            !knows(*unlocked, url)) {
                     remember(*facades, url);
                 }
@@ -424,12 +492,32 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
             })
             .Get(),
         &t);
+    v->AddScriptToExecuteOnDocumentCreated(kGestureTrackScript, nullptr);
     v->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>([=](auto *sender, auto *a) -> HRESULT {
-            if (!adblockOn() || !env)
+            if (!env)
                 return S_OK;
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT type;
             a->get_ResourceContext(&type);
+            if ((type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH ||
+                 type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) &&
+                settingsState.blockRedirects) {
+                ComPtr<ICoreWebView2WebResourceRequest> greq;
+                LPWSTR guri = nullptr;
+                if (SUCCEEDED(a->get_Request(&greq)) && SUCCEEDED(greq->get_Uri(&guri)) && guri) {
+                    bool isPing = wcsstr(guri, L"/__gl_gesture") != nullptr;
+                    CoTaskMemFree(guri);
+                    if (isPing) {
+                        lastRealGestureTick = GetTickCount64();
+                        ComPtr<ICoreWebView2WebResourceResponse> ok;
+                        if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &ok)))
+                            a->put_Response(ok.Get());
+                        return S_OK;
+                    }
+                }
+            }
+            if (!adblockOn())
+                return S_OK;
             if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && facades->empty())
                 return S_OK; // Ad frames were already refused, and the page itself always loads.
             ComPtr<ICoreWebView2WebResourceRequest> req;
@@ -572,11 +660,80 @@ static void attachFavicon(ICoreWebView2 *v) {
         &t);
 }
 
+static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<ContextItem> &out) {
+    UINT32 count = 0;
+    list->get_Count(&count);
+    for (UINT32 i = 0; i < count; ++i) {
+        ComPtr<ICoreWebView2ContextMenuItem> item;
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND kind{};
+        BOOL enabled = FALSE, checked = FALSE;
+        INT32 command = 0;
+        LPWSTR label = nullptr;
+        if (FAILED(list->GetValueAtIndex(i, &item)) || FAILED(item->get_Kind(&kind)) ||
+            kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR ||
+            FAILED(item->get_IsEnabled(&enabled)) || !enabled ||
+            FAILED(item->get_Label(&label)) || !label)
+            continue;
+        wstring text(label);
+        CoTaskMemFree(label);
+        text.erase(std::remove(text.begin(), text.end(), L'&'), text.end());
+        if (kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU) {
+            ComPtr<ICoreWebView2ContextMenuItemCollection> children;
+            if (FAILED(item->get_Children(&children)) || !children)
+                continue;
+            ContextItem sub{ACT_SUBMENU, 0, text, L"", L"\uE76C"};
+            sub.children.push_back({ACT_MENU_BACK, 0, T(L"Back"), L"", L"\uE72B"});
+            readPageMenu(children.Get(), sub.children);
+            if (sub.children.size() > 1)
+                out.push_back(std::move(sub));
+        } else if (SUCCEEDED(item->get_CommandId(&command))) {
+            item->get_IsChecked(&checked);
+            out.push_back({ACT_WEB_COMMAND, command, text, L"", checked ? L"\uE73E" : nullptr});
+        }
+    }
+}
+
+static void attachPageMenu(ICoreWebView2 *v) {
+    ComPtr<ICoreWebView2_11> v11;
+    if (FAILED(v->QueryInterface(IID_PPV_ARGS(&v11))))
+        return;
+    EventRegistrationToken t;
+    v11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+        [](auto *sender, auto *a) -> HRESULT {
+            if (mode || (sender != web.Get() && sender != splitWeb.Get() && sender != peekWeb.Get()))
+                return S_OK;
+            ComPtr<ICoreWebView2ContextMenuItemCollection> list;
+            ComPtr<ICoreWebView2ContextMenuTarget> target;
+            if (FAILED(a->get_MenuItems(&list)) || FAILED(a->get_ContextMenuTarget(&target)))
+                return S_OK;
+            vector<ContextItem> items;
+            LPWSTR link = nullptr;
+            if (sender == web.Get() && SUCCEEDED(target->get_LinkUri(&link)) && link && allowed(link))
+                items.push_back({ACT_WEB_GLANCE, 0, T(L"Open link in Glance"), link, L"\uE8A7"});
+            CoTaskMemFree(link);
+            readPageMenu(list.Get(), items);
+            if (items.empty())
+                return S_OK;
+            closeContextMenu();
+            if (FAILED(a->GetDeferral(&menuDeferral)))
+                return S_OK;
+            menuRequest = a;
+            a->put_Handled(TRUE);
+            POINT pt{};
+            a->get_Location(&pt);
+            MapWindowPoints(sender == web.Get() ? panel : sender == splitWeb.Get() ? splitPanel : peekPanel, win, &pt, 1);
+            openContextMenu(pt.x / dpi, pt.y / dpi, std::move(items));
+            SetCapture(win);
+            return S_OK;
+        }).Get(), &t);
+}
+
 static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool isPrimary, bool wantFavicon,
                              COREWEBVIEW2_COLOR bg) {
     if (!v || !c)
         return;
     applyLeanSettings(v);
+    attachPageMenu(v);
     ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
         c2->put_DefaultBackgroundColor(bg);
@@ -671,6 +828,7 @@ static void goHistory(int dir) {
     auto &from = dir < 0 ? pastBack : pastForward;
     auto &to = dir < 0 ? pastForward : pastBack;
     if (real || from.empty()) {
+        lastAppNavTick = GetTickCount64();
         dir < 0 ? web->GoBack() : web->GoForward();
         return;
     }
@@ -681,23 +839,71 @@ static void goHistory(int dir) {
     web->ExecuteScript((L"location.replace('" + jsEscape(url) + L"')").c_str(), nullptr);
 }
 
+// Only real anchor activations enter Glance. Forms, downloads, fragment jumps,
+// scripted navigation and Ctrl/middle-click retain their normal browser behavior.
+static constexpr auto linkScript = LR"JS((()=>{
+if(window!==top || window.__glAnchorInstalled)return;
+window.__glAnchorInstalled=true;
+const openLink=window.open.bind(window);
+addEventListener('click',e=>{
+ if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.altKey||
+    (!e.shiftKey&&window.__glLinks===false))return;
+ const a=e.composedPath().find(n=>n instanceof HTMLAnchorElement&&n.hasAttribute('href'));
+ if(!a||a.hasAttribute('download')||a.isContentEditable||a.getAttribute('role')==='button'||
+    !/^https?:$/.test(a.protocol)||a.username||a.password||!a.href||
+    (a.origin===location.origin&&a.pathname===location.pathname&&a.search===location.search))return;
+ // Keep site navigation and changes to the current view in the parent tab.
+ if(!e.shiftKey){
+   if(a.closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[role="tab"],[role="menuitem"],[role="toolbar"],[aria-haspopup],[aria-expanded]')||
+      a.relList.contains('next')||a.relList.contains('prev'))return;
+   if(a.origin===location.origin&&(a.pathname===location.pathname||a.pathname==='/'||
+      a.closest('[role="banner"],[role="contentinfo"],body > header,body > footer')))return;
+ }
+ e.preventDefault();e.stopImmediatePropagation();
+ openLink(a.href,'gl_read_link');
+},true);
+})())JS";
+static void setLinkMode(ICoreWebView2 *v) {
+    v->ExecuteScript(settingsState.glanceLinks ? L"window.__glLinks=true" : L"window.__glLinks=false", nullptr);
+}
+static bool glanceRequest(ICoreWebView2NewWindowRequestedEventArgs *a) {
+    ComPtr<ICoreWebView2NewWindowRequestedEventArgs2> a2;
+    LPWSTR name = nullptr;
+    bool match = SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) &&
+                 SUCCEEDED(a2->get_Name(&name)) && name && !wcscmp(name, L"gl_read_link");
+    CoTaskMemFree(name);
+    return match;
+}
+
 static void attachPrimaryHandlers(bool runConfig) {
     EventRegistrationToken t;
     const auto id = epoch;
     if (runConfig)
         configureWebView(web.Get(), controller.Get(), true, true, {255, 28, 28, 36});
+    web->AddScriptToExecuteOnDocumentCreated(linkScript, nullptr);
+    if (!runConfig) {
+        web->ExecuteScript(linkScript, nullptr);
+        setLinkMode(web.Get());
+    }
     attachAudio(web.Get(), id);
     syncMemoryTarget();
     applyZoomForActive(-1);
     attachAccelerators(controller.Get(), &epoch);
     web->add_NavigationStarting(
-        Callback<ICoreWebView2NavigationStartingEventHandler>([id](auto *, auto *a) -> HRESULT {
+        Callback<ICoreWebView2NavigationStartingEventHandler>([id](auto *sender, auto *a) -> HRESULT {
             LPWSTR uri = nullptr;
             a->get_Uri(&uri);
+            BOOL isRedir = FALSE;
+            a->get_IsRedirected(&isRedir);
             auto *k = keptBy(id);
             if ((id != epoch && !k) || !uri || !allowed(uri))
                 a->put_Cancel(TRUE);
-            else if (k)
+            else if (id == epoch && shouldBlockMainRedirect(sender, uri, isRedir)) {
+                a->put_Cancel(TRUE);
+                ++blockedCount;
+                if (shieldOpen)
+                    redraw();
+            } else if (k)
                 k->loading = true;
             else {
                 if (restoreReady) // the page is already going somewhere else
@@ -717,7 +923,9 @@ static void attachPrimaryHandlers(bool runConfig) {
             return S_OK;
         }).Get(),
         &t);
-    web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>([id](auto *, auto *) -> HRESULT {
+    web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>([id](auto *v, auto *) -> HRESULT {
+                                if (id == epoch)
+                                    setLinkMode(v);
                                 if (id == epoch && restoring && !restoreReady) {
                                     restoreReady = true;
                                     restoreSince = GetTickCount64();
@@ -770,6 +978,8 @@ static void attachPrimaryHandlers(bool runConfig) {
                 stopRestore();
             }
             metadata(v, owner);
+            if (peekOpen && previewData[0].empty())
+                blurPage();
             if (findOpen)
                 runFind(true, true);
             redraw();
@@ -777,14 +987,19 @@ static void attachPrimaryHandlers(bool runConfig) {
         }).Get(),
         &t);
     web->add_NewWindowRequested(
-        Callback<ICoreWebView2NewWindowRequestedEventHandler>([id](auto *, auto *a) -> HRESULT {
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>([id](auto *sender, auto *a) -> HRESULT {
             a->put_Handled(TRUE);
             LPWSTR uri = nullptr;
             BOOL gesture = FALSE;
             a->get_IsUserInitiated(&gesture);
             a->get_Uri(&uri);
             if (id == epoch && gesture && uri && allowed(uri)) {
-                if ((GetKeyState(VK_SHIFT) < 0) || (GetKeyState(VK_MENU) < 0))
+                if (settingsState.blockRedirects && adblockOn() && !sourceAllowlisted(sender) &&
+                    !isAllowlisted(clean(uri)) && blockedRedirectHost(uri)) {
+                    ++blockedCount;
+                    if (shieldOpen)
+                        redraw();
+                } else if (glanceRequest(a) || (GetKeyState(VK_SHIFT) < 0) || (GetKeyState(VK_MENU) < 0))
                     openPeek(uri);
                 else
                     enqueue(Event(10, 0, uri));
@@ -847,16 +1062,38 @@ static void targetSplitView() {
         creatingSplit = false;
 }
 
-static void closePeek() {
-    if (!peekOpen && !peekController)
+static int peekSpace = 0;
+static void dropPreviews();
+static void savePeek(const wstring &url) {
+    if (!peekOwner)
         return;
+    for (auto &tab : tabs)
+        if (tab.id == peekOwner) {
+            if (tab.glance == url)
+                return;
+            tab.glance = url;
+        }
+    enqueue(Event(51, peekOwner, url));
+}
+static void releasePeek() {
+    if (peekOpen && !mode) {
+        ++blurToken;
+        pendingCaptures = 0;
+        KillTimer(win, TIMER_BLUR);
+        dropPreviews();
+    }
     peekOpen = false;
-    peekCanBack = peekCanFwd = false;
+    peekOwner = 0;
     resetController(peekEpoch, creatingPeek, peekController, peekWeb, peekPanel);
+    if (!mode)
+        resetModalShadow();
     peekUrl.clear();
-    peekTitle.clear();
-    peekHost.clear();
+}
+static void closePeek() {
+    savePeek(L"");
+    releasePeek();
     updateView();
+    restoreFocus();
     redraw();
 }
 
@@ -871,12 +1108,12 @@ static void expandPeekToTab() {
         ++peekEpoch;
         creatingPeek = false;
         peekOpen = false;
-        peekCanBack = peekCanFwd = false;
+        savePeek(L"");
+        peekOwner = 0;
         adoptNextRender = true; // gl_render() takes it once the page behind has been put away
         adoptHost = clean(u);
         peekUrl.clear();
-        peekTitle.clear();
-        peekHost.clear();
+
         enqueue(Event(10, 0, u));
         return;
     }
@@ -884,36 +1121,31 @@ static void expandPeekToTab() {
     enqueue(Event(10, 0, u));
 }
 
-static void peekNav(int op) {
-    if (!peekWeb)
+static void openPeek(const wstring &url) {
+    if (!owner || !allowed(url) || !env || !peekPanel || settingsTabActive())
         return;
-    if (op == 0)
-        peekWeb->GoBack();
-    else if (op == 1)
-        peekWeb->GoForward();
-    else
-        peekWeb->Reload();
-}
-
-static void openPeek(const wstring &url, const wstring &title) {
-    if (!allowed(url) || !env || !peekPanel)
-        return;
-    closePeek();
+    releasePeek();
     peekOpen = true;
-    peekCanBack = peekCanFwd = false;
+    peekOwner = owner;
+    peekSpace = space;
     peekUrl = url;
-    peekHost = clean(url);
-    peekTitle = title.empty() ? peekHost : title;
+    if (!loading)
+        blurPage();
+    savePeek(url);
     layoutPanelOnly();
     creatingPeek = true;
     U id = ++peekEpoch;
     auto hr = env->CreateCoreWebView2Controller(
         peekPanel, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                        [id, url](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
-                           creatingPeek = false;
-                           if (FAILED(hr) || !c)
+                           if (id == peekEpoch)
+                               creatingPeek = false;
+                           if (FAILED(hr) || !c) {
+                               if (id == peekEpoch)
+                                   closePeek();
                                return S_OK;
-                           if (!peekOpen || id != peekEpoch) {
+                           }
+                           if (id != peekEpoch) {
                                c->Close();
                                return S_OK;
                            }
@@ -928,45 +1160,75 @@ static void openPeek(const wstring &url, const wstring &title) {
                                    [id](auto *v, auto *) -> HRESULT {
                                        if (id != peekEpoch)
                                            return S_OK;
-                                       BOOL b = FALSE, f = FALSE;
-                                       v->get_CanGoBack(&b);
-                                       v->get_CanGoForward(&f);
-                                       peekCanBack = b != FALSE;
-                                       peekCanFwd = f != FALSE;
-                                       LPWSTR src = nullptr;
-                                       if (SUCCEEDED(v->get_Source(&src)) && src) {
+                                       auto src = sourceOf(v);
+                                       if (allowed(src) && src != peekUrl) {
                                            peekUrl = src;
-                                           peekHost = clean(peekUrl);
-                                           CoTaskMemFree(src);
-                                       }
-                                       redraw();
-                                       return S_OK;
-                                   })
-                                   .Get(),
-                               &t);
-                           peekWeb->add_DocumentTitleChanged(
-                               Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
-                                   [id](auto *v, auto *) -> HRESULT {
-                                       if (id != peekEpoch)
-                                           return S_OK;
-                                       LPWSTR tt = nullptr;
-                                       if (SUCCEEDED(v->get_DocumentTitle(&tt)) && tt && *tt) {
-                                           peekTitle = tt;
+                                           savePeek(src);
                                            redraw();
                                        }
-                                       CoTaskMemFree(tt);
                                        return S_OK;
-                                   })
-                                   .Get(),
-                               &t);
+                                   }).Get(), &t);
+                           peekWeb->add_NewWindowRequested(
+                               Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                                   [id](auto *v, auto *args) -> HRESULT {
+                                       if (id != peekEpoch)
+                                           return S_OK;
+                                       args->put_Handled(TRUE);
+                                       BOOL gesture = FALSE;
+                                       LPWSTR link = nullptr;
+                                       args->get_IsUserInitiated(&gesture);
+                                       args->get_Uri(&link);
+                                       if (gesture && link && allowed(link) && !shouldBlockMainRedirect(v, link, FALSE))
+                                           v->Navigate(link);
+                                       CoTaskMemFree(link);
+                                       return S_OK;
+                                   }).Get(), &t);
+                           layoutPanelOnly();
                            updateView();
+                           if (peekOpen)
+                               restoreFocus();
                            peekWeb->Navigate(url.c_str());
                            return S_OK;
                        })
                        .Get());
     if (FAILED(hr))
-        creatingPeek = false;
+        closePeek();
     redraw();
+}
+
+// Keep the last reading position live while visiting another tab. Only one
+// extra view is retained. Other tabs can rebuild their sheet from the session.
+static void syncPeek() {
+    if (adoptNextRender || !owner || !current() || tabs[selected].id != owner)
+        return;
+    const auto &saved = tabs[selected].glance;
+    if (peekOwner == owner && !saved.empty()) {
+        peekOpen = true;
+        if (!loading)
+            blurPage();
+        ComPtr<ICoreWebView2_3> v3;
+        if (peekWeb && SUCCEEDED(peekWeb.As(&v3)))
+            v3->Resume();
+        layoutPanelOnly();
+        updateView();
+    } else if (allowed(saved) && !settingsTabActive())
+        openPeek(saved);
+}
+static void parkPeek(U next) {
+    if (adoptNextRender || !peekOwner)
+        return;
+    bool removed = ownerSpace == space && std::none_of(tabs.begin(), tabs.end(),
+        [](const Page &p) { return p.id == peekOwner; });
+    if (!next || (removed && peekOwner == owner)) {
+        releasePeek();
+    } else if (peekOpen && peekOwner != next) {
+        peekOpen = false;
+        updateView();
+        ComPtr<ICoreWebView2_3> v3;
+        if (peekWeb && SUCCEEDED(peekWeb.As(&v3)))
+            v3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+                [](HRESULT, BOOL) -> HRESULT { return S_OK; }).Get());
+    }
 }
 
 // Native find: Chromium paints readable highlights on any page and keeps the count.
@@ -1028,15 +1290,15 @@ static void updateView() {
     // Keep the live page on screen until its blurred stand-in is ready.
     if (pendingCaptures && mode && !IsIconic(win))
         return;
-    bool hideForOverlay = mode || modalClosing || settingsTabActive() || failed || !owner || paused || IsIconic(win);
+    bool hideForOverlay = mode || modalClosing || (peekOpen && !previewData[0].empty()) || settingsTabActive() || failed || !owner || paused || IsIconic(win);
     bool show = controller && !hideForOverlay && !covering;
     if (show) {
         wallData.reset();
         gpu.releaseWall();
     }
-    auto syncPane = [](ICoreWebView2Controller *c, HWND h, bool visible) {
+    auto syncPane = [hideForOverlay](ICoreWebView2Controller *c, HWND h, bool visible) {
         if (c)
-            c->put_IsVisible(visible);
+            c->put_IsVisible(visible || (c == controller.Get() && covering && !hideForOverlay));
         if (h)
             ShowWindow(h, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (visible && c && h) {
@@ -1046,8 +1308,13 @@ static void updateView() {
         }
     };
     syncPane(controller.Get(), panel, show);
-    if (covering && controller && !hideForOverlay)
-        controller->put_IsVisible(TRUE); // painting behind its picture
+    if (covering && controller && !hideForOverlay) {
+        // Lay out at the final viewport before restoring scroll, not at the
+        // controller's initial size followed by a resize on reveal.
+        RECT bounds{};
+        GetClientRect(panel, &bounds);
+        controller->put_Bounds(bounds);
+    }
     syncPane(splitController.Get(), splitPanel, splitController && splitActive() && !hideForOverlay);
     syncPane(peekController.Get(), peekPanel, peekController && peekOpen && !mode && !modalClosing && !IsIconic(win));
 }
@@ -1140,6 +1407,7 @@ static bool wakeView(U tab) {
     syncMemoryTarget();
     syncHistory();
     applyZoomForActive(-1);
+    setLinkMode(web.Get());
     applyNightShade(web.Get(), sourceOf(web.Get()));
     layoutPanelOnly();
     updateView();
@@ -1160,11 +1428,15 @@ static void targetView() {
         auto options = Make<CoreWebView2EnvironmentOptions>();
         if (options) {
             // Keep default V8 pipeline (Sparkplug/Maglev/TurboFan) & HW GPU raster ON.
-            options->put_AdditionalBrowserArguments(
+            wstring args =
                 L"--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
                 L"--use-angle=d3d11 --force_high_performance_gpu "
                 L"--disable-background-networking --disable-default-apps --disable-component-update "
-                L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion");
+                L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion";
+            // Avoid RGB fringes on small glyphs without changing page scale or layout.
+            if (!settingsState.subpixelText)
+                args += L" --disable-lcd-text";
+            options->put_AdditionalBrowserArguments(args.c_str());
             ComPtr<ICoreWebView2EnvironmentOptions6> opt6;
             if (SUCCEEDED(options.As(&opt6)))
                 opt6->put_AreBrowserExtensionsEnabled(FALSE);
@@ -1217,8 +1489,11 @@ static void targetView() {
                            }
                        }
                        controller->get_CoreWebView2(&web);
+                       layoutPanelOnly();
                        attachPrimaryHandlers(true);
                        updateView();
+                       syncPeek();
+                       lastAppNavTick = GetTickCount64();
                        if (FAILED(web->Navigate(address.c_str())))
                            report(L"Invalid address");
                        restoreFocus();
@@ -1233,6 +1508,8 @@ static void targetView() {
 }
 
 extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
+    closeContextMenu();
+    parkPeek(id);
     address = wide(u, n);
     auto syncSplit = []() {
         if (splitActive())
@@ -1278,6 +1555,7 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     adoptNextRender = false;
     if (owner == id && web && !failed) {
         stopRestore();
+        lastAppNavTick = GetTickCount64();
         web->Navigate(address.c_str());
         syncSplit();
         return;
@@ -1290,6 +1568,8 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
         releaseView();
     }
     if (id && wakeView(id)) {
+        syncPeek();
+        restoreFocus();
         syncSplit();
         return;
     }
@@ -1303,7 +1583,7 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     } else if (!creating) {
         closeAllKept();
         releaseSplitView();
-        closePeek();
+        releasePeek();
         env.Reset();
         releaseDrawCache();
         gpu.trim();
@@ -1327,10 +1607,10 @@ static void capturePreview(ICoreWebView2 *v, int slot) {
     auto hr = v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
                                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
                                     [stream, slot, id = blurToken](HRESULT hr) -> HRESULT {
-                                        if (id != blurToken || !mode)
+                                        if (id != blurToken || (!mode && !peekOpen))
                                             return S_OK;
                                         auto &d = previewData[slot];
-                                        if (SUCCEEDED(hr) && decodeStreamPBGRA(gpu.wicFactory(), stream.Get(), 48, 32,
+                                        if (SUCCEEDED(hr) && decodeStreamPBGRA(gpu.wicFactory(), stream.Get(), peekOpen ? 960 : 48, peekOpen ? 640 : 32,
                                                                                true, d.w, d.h, d.pixels))
                                             previewDirty = true;
                                         if (pendingCaptures && --pendingCaptures == 0)

@@ -91,31 +91,6 @@ Java_dev_gl_browser_GLCore_nativeBackend(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_gl_browser_GLCore_nativeSaveJson(JNIEnv *env, jclass cls, jlong handle) {
-    (void)cls;
-    if (handle == 0) return NULL;
-    size_t cap = 4096;
-    uint8_t *out = (uint8_t *)malloc(cap);
-    if (!out) return NULL;
-
-    GL_THREAD_ENTER();
-    int32_t rc = gl_save_json((uint64_t)handle, out, cap);
-    if (rc > (int32_t)cap && rc < 1024 * 1024) {
-        uint8_t *grown = (uint8_t *)realloc(out, (size_t)rc);
-        if (grown) {
-            out = grown;
-            cap = (size_t)rc;
-            rc = gl_save_json((uint64_t)handle, out, cap);
-        }
-    }
-    GL_THREAD_LEAVE();
-
-    jstring res = (rc >= 0 && rc <= (int32_t)cap) ? bytes_to_jstring(env, out, rc) : NULL;
-    free(out);
-    return res;
-}
-
-JNIEXPORT jstring JNICALL
 Java_dev_gl_browser_GLCore_nativeResolveUrl(JNIEnv *env, jclass cls, jstring input) {
     (void)cls;
     return call_string_fn_url(env, input, 0);
@@ -184,17 +159,3 @@ Java_dev_gl_browser_GLCore_nativeDispatch(JNIEnv *env, jclass cls, jlong handle,
     return rc;
 }
 
-JNIEXPORT jint JNICALL
-Java_dev_gl_browser_GLCore_nativeSpringStep(JNIEnv *env, jclass cls,
-                                            jdouble pos, jdouble target, jdouble vel,
-                                            jdouble stiffness, jdouble damping, jdouble dt,
-                                            jdoubleArray outPair) {
-    (void)cls;
-    double np = pos, nv = vel;
-    int32_t settled = gl_spring_step(pos, target, vel, stiffness, damping, dt, &np, &nv);
-    if (outPair && (*env)->GetArrayLength(env, outPair) >= 2) {
-        jdouble tmp[2] = {np, nv};
-        (*env)->SetDoubleArrayRegion(env, outPair, 0, 2, tmp);
-    }
-    return settled;
-}

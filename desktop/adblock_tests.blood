@@ -133,6 +133,9 @@ test "adblock cosmetic css is bounded and safe" {
 
 test "adblock hot checks keep zero heap allocations and zero buffer copies" {
     assert adblock_check_host("pagead2.googlesyndication.com", ADBLOCK_LEVEL_STANDARD)
+    assert adblock_check_host("popads.net", ADBLOCK_LEVEL_STANDARD)
+    assert adblock_check_host("s.click.aliexpress.com", ADBLOCK_LEVEL_STANDARD)
+    assert !adblock_check_host("www.aliexpress.com", ADBLOCK_LEVEL_AGGRESSIVE)
     assert adblock_check_host("cdn.segment.io", ADBLOCK_LEVEL_AGGRESSIVE)
     assert !adblock_check_host("github.com", ADBLOCK_LEVEL_AGGRESSIVE)
     assert adblock_check_url("https://example.com/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false)

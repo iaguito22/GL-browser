@@ -21,17 +21,16 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
-/**
- * Ultra-clean borderless floating Omnibox & Command Palette sheet.
- * Live suggestions: open tabs, bookmarks, history, smart URL/Google search, quick actions.
- */
+/** Compact, keyboard-anchored search and address field. */
 public final class OmniboxSheetView extends FrameLayout {
     public interface Listener {
         void onSubmit(String input, boolean newTab, boolean incognito);
         void onSwitchTab(int spaceIdx, int tabIdx);
-        void onQuickAction(String actionId);
+        void onDismissed();
     }
 
     private final View scrim;
@@ -42,7 +41,7 @@ public final class OmniboxSheetView extends FrameLayout {
     private final GradientDrawable panelBg = new GradientDrawable();
     private final GradientDrawable barBg = new GradientDrawable();
     private final GradientDrawable eyesBg = new GradientDrawable();
-    private final Icons.IconView searchIcon;
+    private final ScrollView scroll;
     private final EyesView eyes;
     private int fg = ThemePalette.SHEET_TEXT;
     private int muted = ThemePalette.SHEET_TEXT_MUTED;
@@ -56,6 +55,7 @@ public final class OmniboxSheetView extends FrameLayout {
     private Listener listener;
     private boolean open;
     private boolean openInNewTab;
+    private final java.util.Map<BrowserState.Page, String> recentSearches = new java.util.HashMap<>();
 
     public OmniboxSheetView(Context ctx) {
         super(ctx);
@@ -70,12 +70,14 @@ public final class OmniboxSheetView extends FrameLayout {
         panel = new LinearLayout(ctx);
         panel.setOrientation(LinearLayout.VERTICAL);
         int side = ThemePalette.dp(ctx, 10);
-        panel.setPadding(side, side, side, 0);
+        panel.setPadding(side, side, side, side);
         panel.setClickable(true);
         float radius = ThemePalette.dpf(ctx, 30);
-        panelBg.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        panelBg.setCornerRadius(radius);
         panel.setBackground(panelBg);
-        addView(panel, new LayoutParams(LayoutParams.MATCH_PARENT, 0, Gravity.BOTTOM));
+        LayoutParams panelLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        panelLp.leftMargin = panelLp.rightMargin = ThemePalette.dp(ctx, 8);
+        addView(panel, panelLp);
 
         // Borderless search input capsule
         LinearLayout searchBar = new LinearLayout(ctx);
@@ -86,19 +88,13 @@ public final class OmniboxSheetView extends FrameLayout {
         searchBar.setPadding(ThemePalette.dp(ctx, 16), 0, ThemePalette.dp(ctx, 8), 0);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 52));
-        sLp.bottomMargin = ThemePalette.dp(ctx, 12);
         panel.addView(searchBar, sLp);
 
-        searchIcon = new Icons.IconView(ctx, Icons.Kind.SEARCH, ThemePalette.SHEET_TEXT_MUTED, 1.9f);
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 20), ThemePalette.dp(ctx, 20));
-        icLp.rightMargin = ThemePalette.dp(ctx, 10);
-        searchBar.addView(searchIcon, icLp);
-
         input = new EditText(ctx);
-        input.setHint("Search or enter URL");
+        input.setHint("Buscar…");
         input.setHintTextColor(ThemePalette.SHEET_TEXT_MUTED);
         input.setTextColor(ThemePalette.SHEET_TEXT);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
         input.setSingleLine(true);
         input.setBackground(null);
         input.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -123,24 +119,27 @@ public final class OmniboxSheetView extends FrameLayout {
 
         clearBtn = new Icons.IconView(ctx, Icons.Kind.CLOSE, ThemePalette.SHEET_TEXT_MUTED, 1.8f);
         clearBtn.setVisibility(GONE);
-        clearBtn.setClickable(true);
+        clearBtn.setContentDescription("Borrar texto");
         clearBtn.setOnClickListener(v -> input.setText(""));
         searchBar.addView(clearBtn, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36)));
 
         eyes = new EyesView(ctx);
-        eyes.setContentDescription("Private search");
+        eyes.setContentDescription("Búsqueda privada");
         eyesBg.setShape(GradientDrawable.OVAL);
         eyes.setBackground(eyesBg);
-        eyes.setOnClickListener(v -> setIncognito(!incognito));
+        eyes.setOnClickListener(v -> {
+            setIncognito(!incognito);
+            rebuildSuggestions(input.getText().toString());
+        });
         searchBar.addView(eyes, new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 40), ThemePalette.dp(ctx, 40)));
 
-        ScrollView scroll = new ScrollView(ctx);
+        scroll = new ScrollView(ctx);
         scroll.setVerticalScrollBarEnabled(false);
         panel.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         suggestionsBox = new LinearLayout(ctx);
         suggestionsBox.setOrientation(LinearLayout.VERTICAL);
-        suggestionsBox.setPadding(0, 0, 0, ThemePalette.dp(ctx, 32));
+        suggestionsBox.setPadding(0, ThemePalette.dp(ctx, 4), 0, 0);
         scroll.addView(suggestionsBox);
 
         spring = new SpringPhysics.SpringRunner(0f, SpringPhysics.STIFFNESS_SNAPPY, 34f);
@@ -150,7 +149,10 @@ public final class OmniboxSheetView extends FrameLayout {
             panel.setTranslationY((1f - p) * panel.getLayoutParams().height * 0.35f);
         });
         spring.setEndListener(() -> {
-            if (!open) setVisibility(GONE);
+            if (!open) {
+                setVisibility(GONE);
+                if (listener != null) listener.onDismissed();
+            }
         });
     }
 
@@ -164,14 +166,17 @@ public final class OmniboxSheetView extends FrameLayout {
         sizePanel();
     }
 
-    /** Half of what the keyboard leaves free, resting on top of it. */
     private void sizePanel() {
-        int free = (getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels) - bottomInset;
+        int gap = ThemePalette.dp(getContext(), 8);
+        int height = getHeight() > 0 ? getHeight() : getResources().getDisplayMetrics().heightPixels;
+        int available = height - bottomInset - topInset - 2 * gap;
+        int rows = suggestionsBox.getChildCount();
+        int desired = ThemePalette.dp(getContext(), 72 + (rows == 0 ? 0 : 4 + Math.min(rows, 5) * 56));
         LayoutParams lp = (LayoutParams) panel.getLayoutParams();
-        int height = Math.max(ThemePalette.dp(getContext(), 220), Math.min(free / 2, free - topInset));
-        if (lp.height != height || lp.bottomMargin != bottomInset) {
-            lp.height = height;
-            lp.bottomMargin = bottomInset;
+        int target = Math.min(desired, Math.max(ThemePalette.dp(getContext(), 72), available / 2));
+        if (lp.height != target || lp.bottomMargin != bottomInset + gap) {
+            lp.height = target;
+            lp.bottomMargin = bottomInset + gap;
             panel.setLayoutParams(lp);
         }
     }
@@ -194,7 +199,6 @@ public final class OmniboxSheetView extends FrameLayout {
         barBg.setColor(tint);
         input.setTextColor(fg);
         input.setHintTextColor(muted);
-        searchIcon.setColor(muted);
         clearBtn.setColor(muted);
     }
 
@@ -203,7 +207,7 @@ public final class OmniboxSheetView extends FrameLayout {
         eyesBg.setColor(on ? (muted & 0x00FFFFFF) | 0x55000000 : 0);
         eyes.close(on, open && isShown());
         eyes.setSelected(on);
-        input.setHint(on ? "Private search" : openInNewTab ? "New tab \u2014 search or URL" : "Search or enter URL");
+        input.setHint(on ? "Búsqueda privada" : "Buscar…");
     }
 
     public boolean isOpen() {
@@ -213,21 +217,26 @@ public final class OmniboxSheetView extends FrameLayout {
     public void show(BrowserState state, String initialUrl, boolean newTabMode) {
         this.state = state;
         this.openInNewTab = newTabMode;
+        recentSearches.clear();
+        for (BrowserState.Page page : state.recent) {
+            String words = SearchLabel.forPage(page.title, page.url, true);
+            if (!words.isEmpty()) recentSearches.put(page, words);
+        }
         open = true;
         setVisibility(VISIBLE);
         bringToFront();
 
         String prefill = newTabMode || BrowserState.START_URL.equals(initialUrl) ? "" : initialUrl;
-        input.setText(prefill);
         applyColors();
         eyes.setVisibility(newTabMode ? VISIBLE : GONE);
         setIncognito(false);
+        input.setText(prefill);
         sizePanel();
         input.selectAll();
-        rebuildSuggestions(prefill);
 
         spring.animateTo(1f);
         post(() -> {
+            if (!open) return;
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
@@ -250,85 +259,70 @@ public final class OmniboxSheetView extends FrameLayout {
         if (listener != null) listener.onSubmit(trimmed, nt, nt && incognito);
     }
 
-    private void rebuildSuggestions(String queryRaw) {
+    private void rebuildSuggestions(String raw) {
         suggestionsBox.removeAllViews();
         if (state == null) return;
-        String q = queryRaw == null ? "" : queryRaw.trim().toLowerCase(Locale.ROOT);
-
-        LinearLayout card = makeCard();
-        int rows = 0;
-
-        if (!q.isEmpty()) {
-            String resolved = GLCore.resolveUrl(queryRaw);
-            boolean looksUrl = !queryRaw.contains(" ") && (queryRaw.contains(".") || q.startsWith("localhost") || q.startsWith("127."));
-            addRow(card, looksUrl ? "Go to " + GLCore.displayHost(resolved) : "Search Google for \"" + queryRaw.trim() + "\"",
-                    resolved, "GO", () -> submit(queryRaw), rows > 0);
-            rows++;
-        }
-
-        // Open Tabs matches
-        for (int si = 0; si < state.spaces.size() && rows < 10; si++) {
-            BrowserState.Space sp = state.spaces.get(si);
-            for (int ti = 0; ti < sp.tabs.size() && rows < 10; ti++) {
-                BrowserState.Tab t = sp.tabs.get(ti);
-                if (BrowserState.START_URL.equals(t.url)) continue;
-                String hay = (t.title + " " + t.url).toLowerCase(Locale.ROOT);
-                if (!q.isEmpty() && hay.contains(q)) {
-                    final int fsi = si, fti = ti;
-                    addRow(card, t.title.isEmpty() ? GLCore.displayHost(t.url) : t.title,
-                            sp.name + (t.hibernated ? " · Sleeping" : " · Active"),
-                            "TAB", () -> {
-                                hide();
-                                if (listener != null) listener.onSwitchTab(fsi, fti);
-                            }, rows > 0);
-                    rows++;
+        scroll.scrollTo(0, 0);
+        String q = raw.trim().toLowerCase(Locale.ROOT);
+        Set<String> seen = new HashSet<>();
+        if (!q.isEmpty()) addRow(raw.trim(), seen, () -> submit(raw));
+        if (!incognito) {
+            if (!q.isEmpty()) {
+                for (int si = 0; si < state.spaces.size() && seen.size() < 12; si++) {
+                    BrowserState.Space space = state.spaces.get(si);
+                    for (int ti = 0; ti < space.tabs.size() && seen.size() < 12; ti++) {
+                        BrowserState.Tab t = space.tabs.get(ti);
+                        if (t.incognito || BrowserState.START_URL.equals(t.url)) continue;
+                        final int spaceIndex = si, tabIndex = ti;
+                        suggest(SearchLabel.forPage(t.title, t.url), t.url, q, seen, () -> {
+                            hide();
+                            if (listener != null) listener.onSwitchTab(spaceIndex, tabIndex);
+                        });
+                    }
                 }
             }
+            // A blank search shows just past queries. Page titles remain searchable as you type.
+            for (BrowserState.Page p : state.recent) {
+                if (seen.size() >= 12) break;
+                String words = recentSearches.get(p);
+                if (words != null) suggest(words, p.url, q, seen, () -> submit(p.url));
+                else if (!q.isEmpty()) suggest(p.title, p.url, q, seen, () -> submit(p.url));
+            }
+            if (!q.isEmpty()) for (BrowserState.Page p : state.bookmarks) {
+                if (seen.size() >= 12) break;
+                suggest(SearchLabel.forPage(p.title, p.url), p.url, q, seen, () -> submit(p.url));
+            }
         }
+        sizePanel();
+    }
 
-        // History first when empty or matching
-        for (BrowserState.Page p : state.recent) {
-            if (rows >= 12) break;
-            if (q.isEmpty() || p.title.toLowerCase(Locale.ROOT).contains(q) || p.url.toLowerCase(Locale.ROOT).contains(q)) {
-                addRow(card, p.title, GLCore.displayHost(p.url), "HISTORY", () -> submit(p.url), rows > 0);
-                rows++;
-            }
-        }
-        // Bookmarks
-        for (BrowserState.Page p : state.bookmarks) {
-            if (rows >= 12) break;
-            if (!q.isEmpty() && (p.title.toLowerCase(Locale.ROOT).contains(q) || p.url.toLowerCase(Locale.ROOT).contains(q))) {
-                addRow(card, p.title, GLCore.displayHost(p.url), "BOOKMARK", () -> submit(p.url), rows > 0);
-                rows++;
-            }
-        }
-        if (rows == 0) suggestionsBox.removeView(card);
+    private void suggest(String label, String url, String query, Set<String> seen, Runnable action) {
+        if (label == null || label.isEmpty()) label = GLCore.displayHost(url);
+        if (query.isEmpty() || label.toLowerCase(Locale.ROOT).contains(query)
+                || url.toLowerCase(Locale.ROOT).contains(query)) addRow(label, seen, action);
+    }
 
-        // Quick Actions
-        String[][] actions = {
-                {"hibernate", "Hibernate inactive tabs", state.sleepingCount + " sleeping"},
-                {"night_shade", "Toggle Night Shade", "Dark CSS filter"},
-                {"desktop", "Toggle Desktop Site", "Wide viewport"},
-                {"new_space", "Create New Space", "Organize tabs"}
-        };
-        int aRows = 0;
-        for (String[] a : actions) {
-            if (q.isEmpty() || a[1].toLowerCase(Locale.ROOT).contains(q)) aRows++;
-        }
-        if (aRows > 0) {
-            addSectionTitle("QUICK ACTIONS");
-            LinearLayout actionsCard = makeCard();
-            int idx = 0;
-            for (String[] a : actions) {
-                if (q.isEmpty() || a[1].toLowerCase(Locale.ROOT).contains(q)) {
-                    addRow(actionsCard, a[1], a[2], "CMD", () -> {
-                        hide();
-                        if (listener != null) listener.onQuickAction(a[0]);
-                    }, idx > 0);
-                    idx++;
-                }
-            }
-        }
+    private void addRow(String label, Set<String> seen, Runnable action) {
+        if (label.isEmpty() || !seen.add(label.toLowerCase(Locale.ROOT))) return;
+        Context ctx = getContext();
+        LinearLayout row = new LinearLayout(ctx);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = ThemePalette.dp(ctx, 12);
+        row.setPadding(pad, 0, pad, 0);
+        row.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(tint), null, barBg.getConstantState().newDrawable()));
+        row.setOnClickListener(v -> action.run());
+        int icon = ThemePalette.dp(ctx, 24);
+        row.addView(new Icons.IconView(ctx, Icons.Kind.SEARCH, muted, 1.8f), icon, icon);
+        TextView text = new TextView(ctx);
+        text.setPadding(pad, 0, 0, 0);
+        text.setText(label);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        text.setTextColor(fg);
+        text.setSingleLine(true);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(text, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        suggestionsBox.addView(row, LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 56));
     }
 
     /** Two eyes that shut while the search is private. */
@@ -389,87 +383,5 @@ public final class OmniboxSheetView extends FrameLayout {
                 }
             }
         }
-    }
-
-    private void addSectionTitle(String title) {
-        TextView tv = new TextView(getContext());
-        tv.setText(title);
-        tv.setTextColor(muted);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        tv.setLetterSpacing(0.08f);
-        tv.setPadding(ThemePalette.dp(getContext(), 6), ThemePalette.dp(getContext(), 10), 0, ThemePalette.dp(getContext(), 6));
-        suggestionsBox.addView(tv);
-    }
-
-    private LinearLayout makeCard() {
-        Context ctx = getContext();
-        LinearLayout card = new LinearLayout(ctx);
-        card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(tint);
-        bg.setCornerRadius(ThemePalette.dpf(ctx, 20));
-        card.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = ThemePalette.dp(ctx, 8);
-        suggestionsBox.addView(card, lp);
-        return card;
-    }
-
-    private void addRow(LinearLayout card, String title, String subtitle, String tag, Runnable action, boolean dividerAbove) {
-        Context ctx = getContext();
-        if (dividerAbove) {
-            View d = new View(ctx);
-            d.setBackgroundColor(tint);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, ThemePalette.dp(ctx, 0.7f)));
-            dLp.leftMargin = ThemePalette.dp(ctx, 16);
-            dLp.rightMargin = ThemePalette.dp(ctx, 16);
-            card.addView(d, dLp);
-        }
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12));
-        row.setClickable(true);
-        row.setOnClickListener(v -> action.run());
-
-        FaviconBadgeView badge = new FaviconBadgeView(ctx);
-        badge.bind(GLCore.displayHost(subtitle.startsWith("http") ? subtitle : title), null);
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ThemePalette.dp(ctx, 26), ThemePalette.dp(ctx, 26));
-        bLp.rightMargin = ThemePalette.dp(ctx, 12);
-        row.addView(badge, bLp);
-
-        LinearLayout texts = new LinearLayout(ctx);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = new TextView(ctx);
-        t.setText(title);
-        t.setTextColor(fg);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        TextView s = new TextView(ctx);
-        s.setText(subtitle);
-        s.setTextColor(muted);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        s.setSingleLine(true);
-        s.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        texts.addView(t);
-        texts.addView(s);
-        row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView pill = new TextView(ctx);
-        pill.setText(tag);
-        pill.setTextColor(muted);
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        pill.setLetterSpacing(0.06f);
-        pill.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3), ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 3));
-        GradientDrawable pBg = new GradientDrawable();
-        pBg.setColor(tint);
-        pBg.setCornerRadius(ThemePalette.dpf(ctx, 8));
-        pill.setBackground(pBg);
-        row.addView(pill);
-
-        card.addView(row);
     }
 }

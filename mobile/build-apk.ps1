@@ -33,7 +33,7 @@ $BloodExe = $env:BLOOD
 $ClangArm64 = $env:CLANG_ARM64
 $ClangX86 = $env:CLANG_X86_64
 
-Write-Host "=== GL-browser Mobile v0.0.8 APK Build ===" -ForegroundColor Cyan
+Write-Host "=== GL-browser Mobile APK Build ===" -ForegroundColor Cyan
 Write-Host "Build-Tools: $env:BUILD_TOOLS_DIR"
 Write-Host "Platform:    $AndroidJar"
 Write-Host "NDK:         $env:ANDROID_NDK_HOME"
@@ -75,13 +75,16 @@ $JavaFiles | ForEach-Object { '"' + ($_ -replace '\\','/') + '"' } | Set-Content
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 # 3. Dex bytecode with d8
-Write-Host "[3/6] Dexing with d8..." -ForegroundColor Yellow
+Write-Host "[3/6] Dexing with R8..." -ForegroundColor Yellow
 $DexJar = Join-Path $BuildDir 'classes.jar'
 & $JarExe cf $DexJar -C (Join-Path $BuildDir 'classes') .
 if ($LASTEXITCODE -ne 0) { throw "jar packaging failed" }
 
-& $D8 --min-api 28 --lib $AndroidJar --output (Join-Path $BuildDir 'dex') $DexJar
-if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
+# R8 ships inside d8.jar: drops unused code and debug data, and inlines small methods.
+& (Join-Path $env:JAVA_HOME 'bin\java.exe') -cp (Join-Path $env:BUILD_TOOLS_DIR 'lib\d8.jar') com.android.tools.r8.R8 `
+    --release --min-api 28 --lib $AndroidJar --pg-conf (Join-Path $AndroidDir 'proguard.pro') `
+    --output (Join-Path $BuildDir 'dex') $DexJar
+if ($LASTEXITCODE -ne 0) { throw "R8 failed" }
 
 # 4. Build native libraries:
 #    - arm64-v8a: real Blood 0.0.26 `libgl_core.so` + `libgl_jni.so` linked against it
@@ -153,6 +156,11 @@ if (-not $SkipX86Shim) {
         -o (Join-Path $X86Out 'libgl_jni.so')
     if ($LASTEXITCODE -ne 0) { throw "x86_64 JNI compile failed" }
     $BuiltX86 = $true
+}
+
+Get-ChildItem -Recurse -Filter '*.so' (Join-Path $BuildDir 'lib') | ForEach-Object {
+    & $env:LLVM_STRIP --strip-unneeded $_.FullName
+    if ($LASTEXITCODE -ne 0) { throw "strip failed: $($_.Name)" }
 }
 
 # 5. Package classes.dex + lib/<abi>/*.so into APK (aligned uncompressed .so for extractNativeLibs=false compatibility)

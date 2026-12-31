@@ -53,6 +53,12 @@ struct GradientEntry {
     ComPtr<ID2D1LinearGradientBrush> brush;
 };
 
+// A colour mesh ready to paint, keyed by everything that shapes it.
+struct MeshEntry {
+    std::vector<DWORD> key;
+    ComPtr<ID2D1BitmapBrush> brush;
+};
+
 struct GpuChrome {
     static constexpr UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     HANDLE frameReady = nullptr; // signalled once per displayed frame; paces animations to the monitor
@@ -85,6 +91,7 @@ struct GpuChrome {
     ComPtr<ID2D1BitmapBrush> bgMeshBrush;
     ComPtr<ID2D1Bitmap1> grainBmp;
     ComPtr<ID2D1BitmapBrush> grainBrush;
+    ComPtr<ID2D1BitmapBrush> checkerBrush;
     ComPtr<ID2D1Bitmap1> previewBmp[2];
     ComPtr<ID2D1Bitmap1> coverBmp; // picture of the page being opened again
     ComPtr<ID2D1Bitmap1> shadowBmp;
@@ -100,7 +107,8 @@ struct GpuChrome {
     ComPtr<IDWriteFactory> dwrite;
     std::vector<FormatCacheEntry> formats;
     std::vector<GradientEntry> gradients;
-    std::array<ComPtr<ID2D1PathGeometry>, 8> shapes; // device-independent icon outlines
+    std::vector<MeshEntry> meshes;
+    std::array<ComPtr<ID2D1PathGeometry>, 24> shapes; // device-independent icon outlines
 
     ComPtr<IDCompositionDevice> dcomp;
     ComPtr<IDCompositionTarget> dcompTarget;
@@ -269,6 +277,8 @@ struct GpuChrome {
         for (auto &b : previewBmp)
             b.Reset();
         gradients.clear();
+        meshes.clear();
+        checkerBrush.Reset();
         grainBrush.Reset();
         grainBmp.Reset();
         bgMeshBrush.Reset();
@@ -512,6 +522,20 @@ struct GpuChrome {
             grainBrush->SetOpacity(opacity);
         }
         return grainBrush.Get();
+    }
+
+    ID2D1BitmapBrush *ensureCheckerBrush() {
+        if (!checkerBrush) {
+            constexpr uint32_t cells[4] = {0xff34323f, 0xff23222b, 0xff23222b, 0xff34323f};
+            ComPtr<ID2D1Bitmap1> bmp;
+            uploadBitmap(nullptr, 2, 2, cells, bmp);
+            if (auto *br = getBitmapBrush(checkerBrush, bmp.Get())) {
+                br->SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
+                br->SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
+                br->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            }
+        }
+        return checkerBrush.Get();
     }
 
     void releasePreview() {

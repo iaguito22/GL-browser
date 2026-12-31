@@ -81,11 +81,12 @@ static void restoreFocus() {
         return;
     if (HWND f = activeField())
         SetFocus(f);
+    else if (peekOpen && peekController && !mode && !modalClosing)
+        peekController->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     else if (mode || modalClosing || !controller || !IsWindowVisible(panel))
         SetFocus(win);
     else
-        (peekOpen && peekController ? peekController : controller)
-            ->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
 
 static bool closeTopOverlay() {
@@ -109,8 +110,10 @@ static bool closeTopOverlay() {
     return true;
 }
 
+static ULONGLONG caretSince = 0;
 static void pokeCaret() {
     caretOn = true;
+    caretSince = GetTickCount64();
     SetTimer(win, TIMER_CARET, 530, nullptr);
     redraw();
 }
@@ -238,7 +241,7 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
     if (!EqualRect(&at, &state.at)) {
         state.at = at;
         SetWindowPos(h, nullptr, at.left, at.top, w, ht, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
-        if (c && IsWindowVisible(h))
+        if (c && (IsWindowVisible(h) || (h == panel && covering)))
             c->put_Bounds({0, 0, w, ht});
     }
     int d = px(radius * 2.f);
@@ -315,8 +318,8 @@ static void layoutPanelOnly() {
     if (peekOpen) {
         RectF r = peekRect();
         if (!holes.empty())
-            holes.erase(holes.begin()); // the Glance card itself
-        placePane(peekPanel, peekController.Get(), {r.X, r.Y + 38.f, r.Width, r.Height - 38.f}, 9.f, false, holes,
+            holes.erase(holes.begin(), holes.begin() + 3); // sheet and two controls
+        placePane(peekPanel, peekController.Get(), r, peekRadius(), false, holes,
                   peekState, windowRound);
     }
 }
@@ -398,7 +401,9 @@ static void tickAnim() {
     float dt = std::clamp(float(now - lastQpcSec), 0.001f, 0.05f);
     lastQpcSec = now;
     bool more = false;
-    bool anyDirty = animDirty;
+    if (welcome::tick(now))
+        more = true;
+    bool anyDirty = animDirty || more;
     animDirty = animAgain = false;
     if (glidesMoving()) {
         stepGlides(dt);
@@ -457,8 +462,6 @@ static void tickAnim() {
         anyDirty |= !tabPillSpring.settled();
         spring(tabPillSpring);
     }
-    anyDirty |= !hTabStartSpring.settled();
-    spring(hTabStartSpring);
     for (auto &ws : hTabWidthSprings) {
         anyDirty |= !ws.settled();
         spring(ws);
@@ -576,16 +579,16 @@ static void tickAnim() {
             more = true;
         anyDirty = true;
     }
-    int cols = favs.size() > 6 ? 4 : 3;
-    float fw = (side - 20.f - 7.f * float(cols - 1)) / float(cols);
+    int favLay = std::clamp(settingsState.favLayout, 0, 3);
+    int cols = favLay == 0 ? 2 : (favLay == 1 ? 3 : 4);
+    float tileH = favLay == 0 ? 58.f : (favLay == 1 ? 52.f : 40.f);
+    float rowPitchF = tileH + 7.f;
+    float gap = favLay == 2 ? 5.f : 7.f;
+    float fw = (side - 20.f - gap * float(cols - 1)) / float(cols);
     for (int i = 0; i < 8; i++) {
         float goal = 0.f;
-        if (!mode && isSidebarLayout() && i < int(favs.size())) {
-            RectF r{ox + 10.f + float(i % cols) * (fw + 7.f), 99.f + float(i / cols) * 59.f, fw, 52.f};
-            if (settingsState.favLayout == 1) {
-                float sw = (side - 20.f - 4.f * float(favs.size() - 1)) / float(favs.size());
-                r = {ox + 10.f + float(i) * (sw + 4.f), 97.f, sw, 32.f};
-            }
+        if (!mode && isSidebarLayout() && favLay < 3 && i < int(favs.size())) {
+            RectF r{ox + 10.f + float(i % cols) * (fw + gap), 99.f + float(i / cols) * rowPitchF, fw, tileH};
             if (!popoverOpen() && r.Contains(mx / dpi, my / dpi))
                 goal = 1.f;
         }
@@ -624,6 +627,15 @@ static void dialogOpened();
 }
 static void click(int a, int i);
 static void nav(int k) {
+    if (peekOpen && peekWeb) {
+        if (k == 53)
+            peekWeb->GoBack();
+        else if (k == 54)
+            peekWeb->GoForward();
+        else
+            peekWeb->Reload();
+        return;
+    }
     if (!web)
         return;
     if (k == 53)
@@ -676,7 +688,6 @@ static void setPickedColor() {
     if (selectedCornerIdx < 0 || selectedCornerIdx >= int(settingsState.bgColors.size()))
         return;
     settingsState.bgColors[size_t(selectedCornerIdx)] = hsvToRgb(pickerH, pickerS, pickerV);
-    bgMeshDirty = true;
     redraw();
 }
 static void updatePickerSVAt(int xPx, int yPx) {
@@ -696,8 +707,15 @@ static void updatePickerHueAt(int xPx) {
 }
 
 static void commitBgColors() {
-    bgMeshDirty = true;
-    sendSetting(L"bg_colors=" + bgColorsCsvW());
+    if (settingsState.bgPoints.size() != 2 * settingsState.bgColors.size())
+        settingsState.bgPoints.clear();
+    wstring patch = L"{\"bg_colors\":[";
+    for (size_t i = 0; i < settingsState.bgColors.size(); ++i)
+        patch += (i ? L",\"" : L"\"") + formatHexRGB(settingsState.bgColors[i]) + L"\"";
+    patch += L"],\"bg_points\":[";
+    for (size_t i = 0; i < settingsState.bgPoints.size(); ++i)
+        patch += (i ? L"," : L"") + std::to_wstring(settingsState.bgPoints[i]);
+    sendSetting(patch + L"]}");
 }
 
 static wstring readClipboardText() {
@@ -771,6 +789,12 @@ static void click(int a, int i) {
         closeContextMenu();
     redraw();
     switch (a) {
+    case welcome::Next:
+    case welcome::Finish:
+    case welcome::Back:
+    case welcome::Favorite:
+        welcome::navigate(a, i);
+        break;
     case 50:
         PostMessageW(win, WM_CLOSE, 0, 0);
         break;
@@ -902,15 +926,7 @@ static void click(int a, int i) {
     case ACT_ZOOM_RESET:
         stepZoom(0);
         break;
-    case ACT_PEEK_BACK:
-        peekNav(0);
-        break;
-    case ACT_PEEK_FWD:
-        peekNav(1);
-        break;
-    case ACT_PEEK_RELOAD:
-        peekNav(2);
-        break;
+
     case ACT_HIST_OPEN_ROW:
     case ACT_HIST_DEL_ROW: {
         if (i < 0 || i >= int(filteredHistoryIndices.size()))
@@ -942,6 +958,12 @@ static void click(int a, int i) {
     case ACT_SET_COSMETIC:
         toggleSetting(&SettingsState::cosmeticFilter);
         break;
+    case ACT_SET_REDIRECTS:
+        toggleSetting(&SettingsState::blockRedirects);
+        break;
+    case ACT_SET_CLICK_TO_PLAY:
+        toggleSetting(&SettingsState::clickToPlay);
+        break;
     case ACT_SHIELD_ALLOW:
         if (current())
             enqueue(Event(38, 0, tabs[selected].host));
@@ -970,12 +992,31 @@ static void click(int a, int i) {
         break;
     case ACT_TAB_PEEK:
         if (i >= 0 && i < int(tabs.size()))
-            openPeek(tabs[i].url, tabs[i].name);
+            openPeek(tabs[i].url);
         break;
     case ACT_CTX_ITEM: {
         if (i >= 0 && i < int(contextItems.size())) {
             auto item = contextItems[i];
+            if (item.action == ACT_SUBMENU) {
+                contextParents.push_back(std::move(contextItems));
+                openContextMenu(contextRect.X, contextRect.Y, std::move(item.children));
+                break;
+            }
+            if (item.action == ACT_MENU_BACK && !contextParents.empty()) {
+                auto parent = std::move(contextParents.back());
+                contextParents.pop_back();
+                openContextMenu(contextRect.X, contextRect.Y, std::move(parent));
+                break;
+            }
+            if (item.action == ACT_WEB_COMMAND && menuRequest)
+                menuRequest->put_SelectedCommandId(item.index);
             closeContextMenu();
+            if (item.action == ACT_WEB_COMMAND)
+                break;
+            if (item.action == ACT_WEB_GLANCE) {
+                openPeek(item.extra);
+                break;
+            }
             if (item.action == ACT_TAB_MOVE_FOLDER) {
                 wstring payload = std::to_wstring(item.index) + L",1," + item.extra;
                 enqueue(Event(28, U(item.index), payload));
@@ -1030,9 +1071,22 @@ static void click(int a, int i) {
             enqueue(Event(38, 0, settingsState.allowlist[i]));
         redraw();
         break;
-    case ACT_SET_HIBERNATE_NOW:
-        palette(0);
-        enqueue(Event(paused ? 16 : 15));
+    case ACT_SUBPIXEL_TEXT:
+        toggleSetting(&SettingsState::subpixelText);
+        break;
+    case ACT_GLANCE_LINKS:
+        toggleSetting(&SettingsState::glanceLinks);
+        if (web)
+            setLinkMode(web.Get());
+        break;
+    case ACT_RELEASE_IDLE:
+        for (size_t j = kept.size(); j-- > 0;)
+            if (!kept[j].audible() && !kept[j].hold && !kept[j].shooting)
+                closeKept(j);
+        if (!peekOpen && peekController)
+            releasePeek();
+        trimWorkingSet();
+        redraw();
         break;
     case ACT_SET_ENGINE:
         setSetting(&SettingsState::searchEngine, i);
@@ -1063,13 +1117,11 @@ static void click(int a, int i) {
     case ACT_SET_TRANSPARENCY:
         toggleSetting(&SettingsState::transparency);
         applyGlass(win);
-        bgMeshDirty = true;
         break;
     case ACT_SET_BG_MODE:
         setSetting(&SettingsState::bgMode, i);
         if (settingsState.bgMode == 0)
             selectedCornerIdx = -1;
-        bgMeshDirty = true;
         break;
     case ACT_SET_CORNER_NODE:
         if (i >= 0 && i < int(settingsState.bgColors.size())) {
@@ -1083,6 +1135,26 @@ static void click(int a, int i) {
         static const DWORD defaults[4] = {0x1e1b4b, 0x0f766e, 0xb45309, 0x831843};
         if (settingsState.bgColors.size() < 4) {
             DWORD next = defaults[settingsState.bgColors.size()];
+            if (!settingsState.bgPoints.empty()) {
+                // Keep moved handles in place. Add at the furthest free corner.
+                int best = -1, x = 0, y = 0;
+                for (int u : {0, 1000}) {
+                    for (int v : {0, 1000}) {
+                        int distance = 2000000;
+                        for (size_t j = 0; j + 1 < settingsState.bgPoints.size(); j += 2) {
+                            int dx = u - settingsState.bgPoints[j], dy = v - settingsState.bgPoints[j+1];
+                            distance = std::min(distance, dx*dx + dy*dy);
+                        }
+                        if (distance > best) {
+                            best = distance;
+                            x = u;
+                            y = v;
+                        }
+                    }
+                }
+                settingsState.bgPoints.push_back(x);
+                settingsState.bgPoints.push_back(y);
+            }
             settingsState.bgColors.push_back(next);
             selectedCornerIdx = int(settingsState.bgColors.size()) - 1;
             syncPickerFromCorner(selectedCornerIdx);
@@ -1096,6 +1168,9 @@ static void click(int a, int i) {
             int rem = (selectedCornerIdx >= 0 && selectedCornerIdx < int(settingsState.bgColors.size()))
                           ? selectedCornerIdx
                           : int(settingsState.bgColors.size()) - 1;
+            auto &points = settingsState.bgPoints;
+            if (points.size() == settingsState.bgColors.size()*2)
+                points.erase(points.begin()+2*rem, points.begin()+2*rem+2);
             settingsState.bgColors.erase(settingsState.bgColors.begin() + rem);
             if (settingsState.bgColors.empty())
                 selectedCornerIdx = -1;
@@ -1141,12 +1216,6 @@ static void click(int a, int i) {
         redraw();
         break;
     }
-    case ACT_SET_CORNER_USE_SPACE:
-        settingsState.bgColors.clear();
-        selectedCornerIdx = -1;
-        commitBgColors();
-        redraw();
-        break;
     case ACT_SET_PICKER_SV:
         draggingPickerSV = true;
         SetCapture(win);
@@ -1193,18 +1262,20 @@ static void click(int a, int i) {
         if (i >= 0 && i < 8) {
             const auto &pr = kMoodPresets[i];
             settingsState.bgMode = pr.bgMode;
-            settingsState.transparency = pr.transparency;
+            if (!welcome::active)
+                settingsState.transparency = pr.transparency;
             settingsState.bgBlend = pr.blend;
             settingsState.bgGrain = pr.grain;
             settingsState.rimOpacity = pr.rim;
             settingsState.glassOpacity = pr.opacity;
             settingsState.bgColors.clear();
+            settingsState.bgPoints.clear();
             for (int c = 0; c < pr.count; c++)
                 settingsState.bgColors.push_back(pr.colors[c]);
             selectedCornerIdx = -1;
             applyGlass(win);
             wstring patch = L"{\"bg_mode\":" + std::to_wstring(pr.bgMode) + L",\"transparency\":" +
-                            (pr.transparency ? L"true" : L"false") + L",\"bg_blend\":" +
+                            (settingsState.transparency ? L"true" : L"false") + L",\"bg_blend\":" +
                             std::to_wstring(pr.blend) + L",\"bg_grain\":" + std::to_wstring(pr.grain) +
                             L",\"rim_opacity\":" + std::to_wstring(pr.rim) + L",\"glass_opacity\":" +
                             std::to_wstring(pr.opacity) + L",\"bg_colors\":[";
@@ -1215,13 +1286,11 @@ static void click(int a, int i) {
             }
             patch += L"]}";
             sendSetting(patch);
-            bgMeshDirty = true;
             redraw();
         }
         break;
     case ACT_SET_BG_PER_SPACE:
         toggleSetting(&SettingsState::bgPerSpace);
-        bgMeshDirty = true;
         break;
     case ACT_SET_TAB_STYLE:
         setSetting(&SettingsState::activeTabStyle, i);
@@ -1239,6 +1308,9 @@ static void click(int a, int i) {
         // Everything on the Appearance page goes back to its default; the rest is kept.
         SettingsState fresh;
         fresh.hibernateSecs = settingsState.hibernateSecs;
+        fresh.keepTabs = settingsState.keepTabs;
+        fresh.blockRedirects = settingsState.blockRedirects;
+        fresh.clickToPlay = settingsState.clickToPlay;
         fresh.adblockLevel = settingsState.adblockLevel;
         fresh.cosmeticFilter = settingsState.cosmeticFilter;
         fresh.searchEngine = settingsState.searchEngine;
@@ -1368,16 +1440,21 @@ static void updateDragTarget(float xDip, float yDip) {
     dragInsertAt = -1.f;
     float best = 1e9f;
     if (isHorizontal()) {
+        // Use the frozen slots, never the positions of their animated neighbours.
+        if (dragFromIdx < 0 || dragFromIdx >= int(tabs.size()))
+            return;
+        dragDropPinned = tabs[dragFromIdx].pinned;
+        dragDropFolder = tabs[dragFromIdx].folderId;
         for (const auto &sl : lastHTabSlots) {
-            float mid = sl.x + sl.w * 0.5f, d = std::abs(xDip - mid);
-            if (d >= best || sl.tabIdx >= int(tabs.size()))
+            if (sl.tabIdx == dragFromIdx)
                 continue;
-            best = d;
-            dragDropPinned = tabs[sl.tabIdx].pinned;
-            dragDropFolder = tabs[sl.tabIdx].folderId;
-            dragDropTo = sl.tabIdx + (xDip >= mid ? 1 : 0);
-            dragInsertAt = xDip >= mid ? sl.x + sl.w + 2.f : sl.x - 2.f;
+            if (xDip < sl.x + sl.w*.5f) {
+                dragDropTo = sl.tabIdx;
+                break;
+            }
+            dragDropTo = sl.tabIdx + 1;
         }
+        kickAnim();
         return;
     }
     // Over a folder header: drop into that folder.
@@ -1411,7 +1488,10 @@ static void updateDragTarget(float xDip, float yDip) {
 static int fieldAnchor = -1; // selection start while dragging inside a text field, -1 = not dragging
 // Ends whichever drag is running. `drop` is false when Windows took the mouse away.
 static bool finishDrag(bool drop) {
-    if (activeSlider >= 0) {
+    if (draggingPoint) {
+        draggingPoint = false;
+        commitBgColors();
+    } else if (activeSlider >= 0) {
         int i = activeSlider;
         activeSlider = -1;
         sendSetting(kSliders[i].field);
@@ -1430,9 +1510,18 @@ static bool finishDrag(bool drop) {
         draggingTab = dragPending = false;
         dragFromIdx = -1;
         dragInsertAt = -1.f;
-        if (drop && from >= 0 && from < int(tabs.size()))
+        if (isHorizontal())
+            hTabWidthSprings.clear();
+        if (drop && from >= 0 && from < int(tabs.size()) && tabs[from].id == dragTabId &&
+            (!isHorizontal() || from != to))
             enqueue(Event(28, U(from),
                           std::to_wstring(to) + (dragDropPinned ? L",1," : L",0,") + std::to_wstring(dragDropFolder)));
+    } else if (dragPending && isHorizontal()) {
+        int from = dragFromIdx;
+        dragPending = false;
+        dragFromIdx = -1;
+        if (drop && from >= 0 && from < int(tabs.size()) && tabs[from].id == dragTabId)
+            click(dragAction, from);
     } else {
         dragPending = false;
         dragFromIdx = -1;
@@ -1508,7 +1597,7 @@ static void edgeHover(HWND h, int x, int y) {
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_LBUTTONDBLCLK:
-        if (settingsOpen()) {
+        if (settingsOpen() || welcome::active) {
             int at = atPoint(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (at >= 0 && hits[at].action == ACT_SET_SLIDER) {
                 int i = hits[at].index;
@@ -1617,6 +1706,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         layout();
         return 0;
     }
+    case WM_ENTERSIZEMOVE:
+    case WM_EXITSIZEMOVE:
+        systemLoop = m == WM_ENTERSIZEMOVE;
+        redraw();
+        return 0;
     case WM_MOVE:
         if (controller)
             controller->NotifyParentWindowPositionChanged();
@@ -1658,17 +1752,32 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == TIMER_CARET && activeField() && GetFocus() == activeField()) {
             caretOn = !caretOn;
+            if (GetTickCount64() - caretSince > 5000) { // like Windows, it rests lit when nobody types
+                caretOn = true;
+                KillTimer(h, w);
+            }
             redraw();
             return 0;
         }
         if (w == TIMER_EDGE) {
+            static POINT last{};
             POINT p;
+            if (!GetCursorPos(&p) || (!autoRevealing && !topEdgeHover && p.x == last.x && p.y == last.y))
+                return 0;
+            last = p;
             // A page that reaches the window edge takes the pointer's messages, so look for it here.
-            if (GetForegroundWindow() == h && GetAsyncKeyState(VK_LBUTTON) >= 0 && GetCursorPos(&p)) {
+            if (GetForegroundWindow() == h && GetAsyncKeyState(VK_LBUTTON) >= 0) {
                 HWND under = WindowFromPoint(p);
                 if (GetAncestor(under, GA_ROOT) == h && ScreenToClient(h, &p))
                     edgeHover(h, p.x, p.y);
             }
+            return 0;
+        }
+        if (w == TIMER_STATS) {
+            if (settingsOpen() && settingsCat == 2 && !minimized)
+                redraw();
+            else
+                KillTimer(h, TIMER_STATS);
             return 0;
         }
         if (w == TIMER_KEEP) {
@@ -1722,8 +1831,29 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         redraw();
         return 0;
     case WM_MOUSEMOVE: {
+        menuFocus = -1;
         mx = GET_X_LPARAM(l);
         my = GET_Y_LPARAM(l);
+        if (draggingPoint) {
+            auto &pts = settingsState.bgPoints;
+            int k = selectedCornerIdx * 2;
+            if (k >= 0 && k+1 < int(pts.size())) {
+                int u = std::clamp(int(std::round(1000.f * ((mx - pointOffsetX)/dpi - pointCanvas.X) / pointCanvas.Width)), 0, 1000);
+                int v = std::clamp(int(std::round(1000.f * ((my - pointOffsetY)/dpi - pointCanvas.Y) / pointCanvas.Height)), 0, 1000);
+                for (int j = 0; j + 1 < int(pts.size()); j += 2) {
+                    if (j == k)
+                        continue;
+                    float dx = (u - pts[j]) * pointCanvas.Width * .001f;
+                    float dy = (v - pts[j+1]) * pointCanvas.Height * .001f;
+                    if (dx*dx + dy*dy < 28.f*28.f)
+                        return 0;
+                }
+                pts[k] = u;
+                pts[k+1] = v;
+                redraw();
+            }
+            return 0;
+        }
         if (activeSlider >= 0) {
             updateSliderAt(activeSlider, mx);
             return 0;
@@ -1837,6 +1967,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOUSEWHEEL: {
         float wheelDelta = float(GET_WHEEL_DELTA_WPARAM(w));
+        if (welcome::active) {
+            welcome::scroll = std::clamp(welcome::scroll - wheelDelta*.54f, 0.f, welcome::limit);
+            redraw();
+            return 0;
+        }
+        if (contextOpen) {
+            menuFocus = -1;
+            menuFirst = std::clamp(menuFirst + (wheelDelta < 0 ? 2 : -2), 0, int(contextItems.size()) - menuRows);
+            redraw();
+            return 0;
+        }
         double tNow = nowSec();
         if (covering && cardRect().Contains(mx / dpi, my / dpi))
             endCover();
@@ -1889,8 +2030,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         finishDrag(true);
         return 0;
     case WM_CAPTURECHANGED:
-        if (HWND(l) != h)
+        if (HWND(l) != h) {
+            if (menuRequest)
+                closeContextMenu();
             finishDrag(false);
+        }
         return 0;
     case WM_LBUTTONDOWN: {
         int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
@@ -1899,7 +2043,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         mx = x;
         my = y;
         kbFocus = {};
+        welcome::focus = -1;
         int i = atPoint(x, y);
+        if (menuRequest && !contextRect.Contains(x / dpi, y / dpi)) {
+            closeContextMenu();
+            return 0;
+        }
         if (i < 0 && overField(x, y)) {
             static ULONGLONG lastFieldClick = 0;
             ULONGLONG now = GetTickCount64();
@@ -1924,23 +2073,54 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (i < 0) {
             if (popoverOpen())
                 closeTopOverlay();
+            else if (!mode && peekOpen && cardRect().Contains(x / dpi, y / dpi))
+                closePeek();
             else if (mode && !modalRect().Contains(x / dpi, y / dpi))
                 palette(0);
             return 0;
         }
         auto item = hits[i];
-        if (item.action == 1 && !mode && !popoverOpen()) {
-            // Selecting happens now; moving more than 6 px turns it into a reorder.
+        if (item.action == ACT_SET_CORNER_NODE && item.index >= 0 && item.index < int(settingsState.bgColors.size())) {
+            selectedCornerIdx = item.index;
+            syncPickerFromCorner(item.index);
+            auto count = settingsState.bgColors.size();
+            if (settingsState.bgPoints.size() != count * 2) {
+                vector<int> pts;
+                for (size_t j = 0; j < count; ++j) {
+                    auto p = pointAt(count, j);
+                    pts.push_back(int(p.x*1000));
+                    pts.push_back(int(p.y*1000));
+                }
+                settingsState.bgPoints = std::move(pts);
+            }
+            auto p = pointAt(count, item.index);
+            pointOffsetX = x - px(pointCanvas.X + p.x * pointCanvas.Width);
+            pointOffsetY = y - px(pointCanvas.Y + p.y * pointCanvas.Height);
+            draggingPoint = true;
+            SetCapture(h);
+            redraw();
+            return 0;
+        }
+        if ((item.action == 1 || (item.action == 11 && isHorizontal() && !lastHTabSlots.empty())) &&
+            !mode && !popoverOpen() && item.index >= 0 && item.index < int(tabs.size())) {
+            dragTabId = tabs[item.index].id;
+            dragAction = item.action;
+            dragGrab = x / dpi - item.rect.X;
             dragPending = true;
             dragFromIdx = item.index;
             dragStartX = x;
             dragStartY = y;
+            if (isHorizontal()) {
+                SetCapture(h);
+                return 0;
+            }
         }
         click(item.action, item.index);
         return 0;
     }
     case WM_RBUTTONUP:
     case WM_MBUTTONUP: {
+        if (welcome::active) return 0;
         int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
         int i = atPoint(x, y);
         if (i < 0) {
@@ -1949,7 +2129,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         auto item = hits[i];
-        if (item.action == 1) {
+        if (item.action == 1 || (item.action == 11 && isHorizontal() && !lastHTabSlots.empty()) || item.action == 2) {
             if (m == WM_RBUTTONUP)
                 openTabContextMenu(item.index, x / dpi, y / dpi);
             else
@@ -1963,8 +2143,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     break;
                 }
             }
-        } else if (item.action == 4 && m == WM_RBUTTONUP) {
-            click(20, item.index);
+        } else if (item.action == 4) {
+            int tab = favoriteTab(item.index);
+            if (m == WM_MBUTTONUP) {
+                if (tab >= 0)
+                    click(2, tab);
+            } else {
+                vector<ContextItem> items;
+                if (tab >= 0)
+                    items.push_back({2, tab, T(L"Close tab"), L"", L"\uE711"});
+                items.push_back({20, item.index, T(L"Remove favorite"), L"", L"\uE734", true});
+                openContextMenu(x / dpi, y / dpi, std::move(items));
+            }
         }
         return 0;
     }
@@ -1973,6 +2163,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         break;
     case WM_APPCOMMAND: {
+        if (welcome::active) return TRUE;
         int c = GET_APPCOMMAND_LPARAM(l);
         if (c == APPCOMMAND_BROWSER_BACKWARD || c == APPCOMMAND_BROWSER_FORWARD) {
             nav(c == APPCOMMAND_BROWSER_BACKWARD ? 53 : 54);
@@ -2084,6 +2275,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
 }
 
 extern "C" void gl_begin(U w, U i, U flags) {
+    welcome::active = (flags & FLAG_SETUP) != 0;
     int nextSpace = int(w);
     if (space != nextSpace) {
         prevColorSpace = space;
@@ -2165,6 +2357,12 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
             tabs[lastTabRowAdded].folderId = num(1);
         }
         return;
+    case 46:
+        if (lastTabRowAdded >= 0 && lastTabRowAdded < int(tabs.size())) {
+            tabs[lastTabRowAdded].favorite = wide(name, n);
+            tabs[lastTabRowAdded].glance = wide(url, m);
+        }
+        return;
     case 45: { // Settings JSON
         bool before = settingsState.transparency;
         parseSettingsJson(urlUtf8);
@@ -2184,7 +2382,7 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
     if (k == 30 && current()) {
         auto old = tabs[selected];
         tabs[selected] = {std::move(title), std::move(u), std::move(host), old.pinned, old.id, old.folderId,
-                          old.accent, old.icon};
+                          old.accent, old.icon, std::move(old.favorite), std::move(old.glance)};
     } else {
         list.push_back({std::move(title), std::move(u), std::move(host), k == 5, 0, 0, 0, 0});
         if (k == 1 || k == 5)
@@ -2193,7 +2391,18 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
 }
 
 extern "C" void gl_present() {
+    if (welcome::active) {
+        if (!IsWindowVisible(win)) {
+            welcome::started = nowSec();
+            welcome::suggestions = favs;
+            kickAnim();
+        }
+        welcome::previewFavorites();
+    }
     pruneKept();
+    if (peekOwner && !peekOpen && peekSpace == space &&
+        std::none_of(tabs.begin(), tabs.end(), [](const Page &p) { return p.id == peekOwner; }))
+        releasePeek();
     SetWindowTextW(win, current() ? (tabs[selected].name + L" · GL-browser").c_str() : L"GL-browser");
     if (splitActive())
         targetSplitView();
@@ -2235,6 +2444,68 @@ extern "C" void gl_control(U code) {
 // GL-browser shortcuts. Called for keys pressed in the window and for keys pressed inside a page.
 static bool runAccelerator(UINT k) {
     const bool ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    if (welcome::active && alt)
+        return k != VK_F4 && k != VK_SPACE;
+    if (welcome::active) {
+        if (welcome::leaving || GetCapture() == win)
+            return true;
+        if (welcome::age() < 1.4f) {
+            welcome::started = nowSec() - 2;
+            redraw();
+            return true;
+        }
+        int &focus = welcome::focus;
+        if (k == VK_ESCAPE) {
+            if (selectedCornerIdx >= 0)
+                click(ACT_SET_PICKER_CLOSE, 0);
+            else
+                welcome::navigate(welcome::page ? welcome::Back : welcome::Finish, 0);
+        } else if (k == VK_TAB && !hits.empty()) {
+            int n = int(hits.size());
+            for (int j = 0; j < n; ++j) {
+                focus = ((focus < 0 ? (shift ? 0 : n-1) : focus) + (shift ? n-1 : 1)) % n;
+                auto &hit = hits[focus];
+                if (hit.action > 52 && hit.rect.Height > 1.f && hit.rect.Width > 1.f)
+                    break;
+            }
+            redraw();
+        } else if (k == VK_PRIOR || k == VK_NEXT) {
+            welcome::scroll = std::clamp(welcome::scroll + (k == VK_NEXT ? 110.f : -110.f), 0.f, welcome::limit);
+            focus = -1;
+            redraw();
+        } else if (focus >= 0 && focus < int(hits.size()) && hits[focus].action == ACT_SET_SLIDER &&
+                   (k == VK_LEFT || k == VK_RIGHT)) {
+            int i = hits[focus].index;
+            setSliderValue(i, sliderValue(i) + (k == VK_LEFT ? -1 : 1));
+            sendSetting(kSliders[i].field);
+        } else if (k == VK_RETURN || k == VK_SPACE) {
+            if (focus < 0 || focus >= int(hits.size()))
+                welcome::navigate(welcome::Next, 0);
+            else {
+                auto item = hits[focus];
+                if (item.action != ACT_SET_SLIDER && item.action != ACT_SET_PICKER_SV && item.action != ACT_SET_PICKER_HUE)
+                    click(item.action, item.index);
+            }
+        }
+        return true;
+    }
+    if (contextOpen && !ctrl && !alt) {
+        int count = int(contextItems.size());
+        if (k == VK_UP || k == VK_DOWN) {
+            menuFocus = menuFocus < 0 ? (k == VK_UP ? count-1 : 0) : (menuFocus + (k == VK_UP ? -1 : 1) + count) % count;
+            menuFirst = std::clamp(menuFirst, menuFocus - menuRows + 1, menuFocus);
+            redraw();
+            return true;
+        }
+        if (k == VK_LEFT && !contextParents.empty()) {
+            click(ACT_CTX_ITEM, 0);
+            return true;
+        }
+        if (menuFocus >= 0 && (k == VK_RETURN || (k == VK_RIGHT && contextItems[menuFocus].action == ACT_SUBMENU))) {
+            click(ACT_CTX_ITEM, menuFocus);
+            return true;
+        }
+    }
     if (ctrl && alt)
         return false; // AltGr types characters
     if (!ctrl) {
@@ -2279,6 +2550,10 @@ static bool runAccelerator(UINT k) {
             printPage();
         return true;
     }
+    if (peekOpen && !mode && k == 'W' && GetKeyState(VK_SHIFT) >= 0) {
+        closePeek();
+        return true;
+    }
     if (k != VK_TAB && !(k >= '1' && k <= '9') && !wcschr(L"TLWSRDH", wchar_t(k)))
         return false;
     if (mode)
@@ -2293,7 +2568,9 @@ static void pump() {
     if (animActive) {
         HANDLE ready = gpu.frameReady;
         const DWORD n = ready && !gpu.frameCredit ? 1 : 0;
-        DWORD r = MsgWaitForMultipleObjectsEx(n, &ready, n ? 33 : 8, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        // The monitor is already waiting for a repaint: paint as soon as the pending input is handled.
+        const DWORD wait = n ? 33 : gpu.frameCredit && animDirty ? 0 : 8;
+        DWORD r = MsgWaitForMultipleObjectsEx(n, &ready, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (r == WAIT_TIMEOUT || (n && r == WAIT_OBJECT_0) || nowSec() - lastQpcSec > 0.03) {
             gpu.frameCredit |= r == WAIT_OBJECT_0 && n;
             tickAnim();
@@ -2414,7 +2691,8 @@ extern "C" void gl_finish() {
     lan::stop();
     downloads::releaseAll();
     releaseSplitView();
-    closePeek();
+    closeContextMenu();
+    releasePeek();
     releaseView();
     env.Reset();
     wallData.reset();

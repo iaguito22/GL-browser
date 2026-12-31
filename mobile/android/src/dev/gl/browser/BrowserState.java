@@ -103,6 +103,9 @@ public final class BrowserState {
     public final List<DownloadItem> downloads = new ArrayList<>();
     public volatile boolean blocking = true;
     public volatile int adblockLevel = 2;
+    public volatile boolean cosmeticFilter = true;
+    public volatile boolean blockRedirects = true;
+    public volatile boolean clickToPlay = true;
     public int blockedTotal = 0;
     public boolean nightShadeGlobal = false;
     public boolean javascriptEnabled = true;
@@ -119,11 +122,11 @@ public final class BrowserState {
     public static BrowserState fresh() {
         BrowserState s = new BrowserState();
         Space personal = new Space("Personal", ThemePalette.ACCENT_BLOOD, 0); // Home
-        personal.tabs.add(new Tab(s.nextId(), START_URL, "New Tab"));
+        personal.tabs.add(new Tab(s.nextId(), START_URL, "Nueva pestaña"));
         s.spaces.add(personal);
         // Other spaces stay empty until opened; activeTab() adds their start page then.
-        s.spaces.add(new Space("Work", ThemePalette.ACCENT_BLUE, 1)); // Briefcase
-        s.spaces.add(new Space("Studio", ThemePalette.ACCENT_PURPLE, 2)); // Code
+        s.spaces.add(new Space("Trabajo", ThemePalette.ACCENT_BLUE, 1)); // Briefcase
+        s.spaces.add(new Space("Estudio", ThemePalette.ACCENT_PURPLE, 2)); // Code
         s.currentSpace = 0;
 
         s.favorites.add(new Page("https://blood-lang.org", "Blood"));
@@ -167,6 +170,8 @@ public final class BrowserState {
                     .put("bookmarks", pagesToJson(bookmarks))
                     .put("recent", pagesToJson(recent))
                     .put("blocking", blocking).put("adblock", adblockLevel)
+                    .put("cosmetic", cosmeticFilter).put("redirects", blockRedirects)
+                    .put("clickToPlay", clickToPlay)
                     .put("blocked", blockedTotal).put("night", nightShadeGlobal)
                     .put("js", javascriptEnabled).put("zoom", zoomDefault)
                     .put("zooms", new JSONObject(domainZooms))
@@ -215,6 +220,9 @@ public final class BrowserState {
             pagesFromJson(root.optJSONArray("recent"), s.recent);
             s.blocking = root.optBoolean("blocking", true);
             s.adblockLevel = root.optInt("adblock", 2);
+            s.cosmeticFilter = root.optBoolean("cosmetic", true);
+            s.blockRedirects = root.optBoolean("redirects", true);
+            s.clickToPlay = root.optBoolean("clickToPlay", true);
             s.blockedTotal = root.optInt("blocked");
             s.nightShadeGlobal = root.optBoolean("night");
             s.javascriptEnabled = root.optBoolean("js", true);
@@ -259,7 +267,7 @@ public final class BrowserState {
     public Space activeSpace() {
         if (spaces.isEmpty()) {
             Space p = new Space("Personal", ThemePalette.ACCENT_BLOOD, 0);
-            p.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
+            p.tabs.add(new Tab(nextId(), START_URL, "Nueva pestaña"));
             spaces.add(p);
             currentSpace = 0;
         }
@@ -270,7 +278,7 @@ public final class BrowserState {
     public Tab activeTab() {
         Space sp = activeSpace();
         if (sp.tabs.isEmpty()) {
-            sp.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
+            sp.tabs.add(new Tab(nextId(), START_URL, "Nueva pestaña"));
             sp.selected = 0;
         }
         sp.selected = Math.max(0, Math.min(sp.selected, sp.tabs.size() - 1));
@@ -392,7 +400,7 @@ public final class BrowserState {
 
     public Tab addTab(String url, String title, boolean select) {
         Space sp = activeSpace();
-        Tab t = new Tab(nextId(), url == null || url.isEmpty() ? START_URL : url, title == null ? "New Tab" : title);
+        Tab t = new Tab(nextId(), url == null || url.isEmpty() ? START_URL : url, title == null ? "Nueva pestaña" : title);
         sp.tabs.add(t);
         if (select) {
             Tab prev = sp.tabs.get(sp.selected);
@@ -410,12 +418,10 @@ public final class BrowserState {
         if (spaceIdx < 0 || spaceIdx >= spaces.size()) return;
         Space sp = spaces.get(spaceIdx);
         if (tabIdx < 0 || tabIdx >= sp.tabs.size()) return;
-        Tab removed = sp.tabs.remove(tabIdx);
-        if (removed.thumbnail != null && !removed.thumbnail.isRecycled()) {
-            removed.thumbnail.recycle();
-        }
+        // The switcher and stacked previews may still be animating with this bitmap.
+        sp.tabs.remove(tabIdx).thumbnail = null;
         if (sp.tabs.isEmpty()) {
-            sp.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
+            sp.tabs.add(new Tab(nextId(), START_URL, "Nueva pestaña"));
             sp.selected = 0;
         } else if (tabIdx < sp.selected || sp.selected >= sp.tabs.size()) {
             sp.selected = Math.max(0, Math.min(sp.selected - 1, sp.tabs.size() - 1));
@@ -436,13 +442,9 @@ public final class BrowserState {
         };
         int idx = spaces.size();
         Space sp = new Space(name, palette[idx % palette.length], idx % 9);
-        sp.tabs.add(new Tab(nextId(), START_URL, "New Tab"));
+        sp.tabs.add(new Tab(nextId(), START_URL, "Nueva pestaña"));
         spaces.add(sp);
         setActiveTab(spaces.size() - 1, 0);
-    }
-
-    public String getThumbnailDomain(Tab t) {
-        return GLCore.displayHost(t.url);
     }
 
     private static final int[] DESKTOP_ACCENTS = {
@@ -569,7 +571,7 @@ public final class BrowserState {
                 JSONObject sObj = inSpaces.optJSONObject(si);
                 if (sObj == null) continue;
                 String name = sObj.optString("name", "").trim();
-                if (name.isEmpty() || name.length() > 80) name = "Space " + (si + 1);
+                if (name.isEmpty() || name.length() > 80) name = "Espacio " + (si + 1);
                 int icon = Math.abs(sObj.optInt("icon", si)) % 9;
                 Space sp = new Space(name, indexToAccent(sObj.optInt("accent", si)), icon);
                 sp.folded = sObj.optBoolean("folded", false);
@@ -593,7 +595,7 @@ public final class BrowserState {
                     }
                 }
                 if (sp.tabs.isEmpty()) {
-                    sp.tabs.add(new Tab(nextSerial++, START_URL, "New Tab"));
+                    sp.tabs.add(new Tab(nextSerial++, START_URL, "Nueva pestaña"));
                     sp.selected = 0;
                 } else {
                     int sel = sObj.optInt("selected", 0);

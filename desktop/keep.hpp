@@ -4,13 +4,12 @@
 // show meanwhile, scroll, typed text, the minute of the video and the back/forward list. All of it lives in memory.
 #include "drawing.hpp"
 
-constexpr int KEEP_TABS = 1;                      // asleep besides the one on screen
 constexpr int KEEP_MOST = 3;                      // counting those with unfinished work
 constexpr ULONGLONG KEEP_MS = 5 * 60 * 1000;      // how long an ordinary page stays asleep
 constexpr ULONGLONG KEEP_BUSY_MS = 30 * 60 * 1000; // the same for one with unfinished work
 constexpr ULONGLONG SETTLE_MS = 3000;             // time to finish what it was doing before sleeping
 constexpr ULONGLONG COVER_MS = 2500;              // the picture never hides the page for longer
-constexpr size_t SHOT_BYTES = 3 << 20;            // all the pictures together
+constexpr size_t SHOT_BYTES = 12 << 20;           // shared budget for lossless page snapshots
 constexpr size_t HISTORY_MOST = 20;
 
 enum Hold { HOLD_NONE = 0, HOLD_WRITING, HOLD_FILES }; // text being written; files chosen, perhaps uploading
@@ -50,6 +49,8 @@ static int leftHold = HOLD_NONE;
 static wstring restoreState;
 static bool restoring = false, restoreReady = false;
 static ULONGLONG restoreSince = 0;
+static bool restoreInFlight = false;
+static U restoreGeneration = 0;
 
 // Returns [scrollY, hold, state]. Passwords, card numbers and one-time codes are never read.
 static constexpr const wchar_t *kStateScript = LR"JS((()=>{
@@ -82,10 +83,10 @@ if(!g){g=w.__glBack={t:Date.now(),user:0};
 for(const k of['wheel','mousedown','keydown','touchstart'])addEventListener(k,()=>g.user=1,{capture:true,passive:true,once:true})}
 if(d.readyState=='loading')return 0;
 const full=d.readyState=='complete',late=Date.now()-g.t;
-if(!g.y){if(g.user||!S.y||scrollY+1>=S.y)g.y=1;
-else{scrollTo({left:S.x||0,top:S.y,behavior:'instant'});if(scrollY+1>=S.y)g.y=1}}
-if(S.s&&!g.s){const e=d.querySelector(S.s[0]);if(g.user)g.s=1;
-else if(e){e.scrollTo({top:S.s[1],behavior:'instant'});if(e.scrollTop+1>=S.s[1])g.s=1}}
+if(!g.user&&!g.revealed){
+ if(S.y && Math.abs(scrollY-S.y)>1)scrollTo({left:S.x||0,top:S.y,behavior:'instant'});
+ if(S.s){const e=d.querySelector(S.s[0]);if(e&&Math.abs(e.scrollTop-S.s[1])>1)e.scrollTo({top:S.s[1],behavior:'instant'})}
+}
 if(S.f&&S.f.length&&!g.f&&full){g.f=1;const l=d.querySelectorAll('input,textarea,select');
 for(const[i,n,v]of S.f){const e=l[i];if(!e||(e.name||e.id)!==n||e.type=='password'||e.type=='file')continue;
 const p=typeof v=='boolean'?'checked':'value';if(e[p]===v)continue;
@@ -96,8 +97,15 @@ for(const v of d.querySelectorAll('video')){
 if(!v.__glBack){v.__glBack=1;const go=()=>{if(!g.v&&Math.abs(v.duration-D)<1.5){g.v=1;if(v.currentTime<t)v.currentTime=t}};
 for(const k of['loadedmetadata','durationchange','playing'])v.addEventListener(k,go);go()}
 if(stop&&!g.user&&!v.paused)v.pause()}}
-const there=g.y&&(!S.s||g.s);
-return(there&&(full||late>600)?1:0)+(full&&(there||late>4000)&&(!S.v||late>8000)?2:0)})(
+const inner=S.s&&d.querySelector(S.s[0]);
+const there=(!S.y||Math.abs(scrollY-S.y)<=1)&&(!S.s||(inner&&Math.abs(inner.scrollTop-S.s[1])<=1));
+const signature=[innerWidth,innerHeight,d.documentElement.scrollHeight,scrollY,inner?.scrollTop].join('/');
+if(!g.revealed){
+ const ready=there&&(full||late>1000)&&(!d.fonts||d.fonts.status==='loaded')&&(!S.v||[...d.querySelectorAll('video')].every(v=>!v.seeking));
+ if(!ready||signature!==g.last){g.stable=0;g.last=signature}
+ else if(++g.stable>=2)g.revealed=1;
+}
+return(g.user||g.revealed?1:0)+(full&&(g.revealed||g.user||late>4000)&&(!S.v||late>8000)?2:0)})(
 )JS";
 
 static KeptView *keptBy(U view) {
@@ -192,8 +200,9 @@ static void pruneKept() {
 static void trimMemories() {
     size_t bytes = 0;
     for (size_t i = memories.size(); i-- > 0;) {
-        bytes += memories[i].shotBytes;
-        if (bytes > SHOT_BYTES) {
+        if (memories[i].shotBytes <= SHOT_BYTES - bytes) {
+            bytes += memories[i].shotBytes;
+        } else {
             memories[i].shot.Reset();
             memories[i].shotBytes = 0;
         }
@@ -208,7 +217,7 @@ template <typename F> static bool takeShot(ICoreWebView2 *v, ICoreWebView2Contro
     if (!v || !memoryOf(tab) || FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
         return false;
     c->put_IsVisible(TRUE);
-    return SUCCEEDED(v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
+    return SUCCEEDED(v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(),
                                        Callback<ICoreWebView2CapturePreviewCompletedHandler>(
                                            [stream, tab, done](HRESULT hr) -> HRESULT {
                                                STATSTG info{};
@@ -312,7 +321,7 @@ static void keepTick() {
             continue;
         }
         const ULONGLONG age = now - k.quiet;
-        const bool extra = ++all > KEEP_MOST || (!k.hold && ++plain > KEEP_TABS);
+        const bool extra = ++all > KEEP_MOST || (!k.hold && ++plain > settingsState.keepTabs);
         if (k.dead || age > (k.hold ? KEEP_BUSY_MS : KEEP_MS) || (!k.hold && scarce) || (extra && !k.shooting)) {
             closeKept(i);
             continue;
@@ -411,7 +420,8 @@ static void endCover() {
 static void stopRestore() {
     if (restoring)
         KillTimer(win, TIMER_RESTORE);
-    restoring = restoreReady = false;
+    ++restoreGeneration;
+    restoring = restoreReady = restoreInFlight = false;
     restoreState.clear();
     endCover();
 }
@@ -423,11 +433,15 @@ static void restoreTick() {
         endCover();
     if (age > 15000)
         return stopRestore();
-    if (!web || !restoreReady)
+    if (!web || !restoreReady || restoreInFlight)
         return;
-    web->ExecuteScript((kRestoreScript + restoreState + L")").c_str(),
-                       Callback<ICoreWebView2ExecuteScriptCompletedHandler>([view = epoch](HRESULT hr, LPCWSTR json) -> HRESULT {
-                           if (view != epoch || !restoring || FAILED(hr) || !json)
+    restoreInFlight = true;
+    auto hr = web->ExecuteScript((kRestoreScript + restoreState + L")").c_str(),
+                       Callback<ICoreWebView2ExecuteScriptCompletedHandler>([view = epoch, generation = restoreGeneration](HRESULT hr, LPCWSTR json) -> HRESULT {
+                           if (view != epoch || generation != restoreGeneration)
+                               return S_OK;
+                           restoreInFlight = false;
+                           if (!restoring || FAILED(hr) || !json)
                                return S_OK;
                            const int done = _wtoi(json);
                            if (done & 2)
@@ -436,6 +450,8 @@ static void restoreTick() {
                                endCover();
                            return S_OK;
                        }).Get());
+    if (FAILED(hr))
+        restoreInFlight = false;
 }
 // Called before the tab is opened from scratch.
 static void beginRestore(U tab, const wstring &url, U y) {
@@ -460,5 +476,5 @@ static void beginRestore(U tab, const wstring &url, U y) {
         return;
     restoring = true;
     restoreSince = GetTickCount64();
-    SetTimer(win, TIMER_RESTORE, 100, nullptr);
+    SetTimer(win, TIMER_RESTORE, 65, nullptr);
 }

@@ -21,7 +21,7 @@ public final class StartPageHtml {
         StringBuilder body = new StringBuilder();
 
         if (state.showFavoritesOnNewTab && !state.favorites.isEmpty()) {
-            body.append("<section class='sec'><div class='sec-title'>FAVORITES</div><div class='favs'>");
+            body.append("<section class='sec'><div class='sec-title'>FAVORITOS</div><div class='favs'>");
             List<BrowserState.Page> favList = state.favorites;
             for (int i = 0; i < Math.min(8, favList.size()); i++) {
                 BrowserState.Page p = favList.get(i);
@@ -36,10 +36,10 @@ public final class StartPageHtml {
         }
 
         if (state.showHistoryOnNewTab) {
-            body.append("<section class='sec'><div class='sec-title'>HISTORY</div>");
+            body.append("<section class='sec'><div class='sec-title'>HISTORIAL</div>");
             List<BrowserState.Page> hist = state.recent;
             if (hist.isEmpty()) {
-                body.append("<div class='empty'>No history yet</div>");
+                body.append("<div class='empty'>Aún no hay historial</div>");
             } else {
                 body.append("<div class='rows'>");
                 int limit = Math.min(24, hist.size());
@@ -59,7 +59,7 @@ public final class StartPageHtml {
             body.append("</section>");
         }
 
-        return "<!doctype html><html><head><meta charset='utf-8'>"
+        return "<!doctype html><html lang='es'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<meta name='theme-color' content='#09090B'>"
                 + "<title>GL-browser</title>"
@@ -99,7 +99,7 @@ public final class StartPageHtml {
                 + "<div class='pill-wrap'><a class='search-btn' href='gl://omnibox'>"
                 + "<svg width='17' height='17' viewBox='0 0 24 24' fill='none' stroke='#7E7E8A' stroke-width='2' stroke-linecap='round'>"
                 + "<circle cx='11' cy='11' r='7'/><line x1='20' y1='20' x2='16.2' y2='16.2'/></svg>"
-                + "<span>Search or enter URL</span></a></div>"
+                + "<span>Buscar…</span></a></div>"
                 + body
                 + "</body></html>";
     }

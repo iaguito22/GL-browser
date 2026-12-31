@@ -9,7 +9,8 @@ const MAX_SERIAL: u64 = 9007199254740991
 priv fn valid_settings(st: Settings) -> bool {
     if st.glass_opacity < 25 || st.glass_opacity > 95 ||
        st.bg_mode > 1 ||
-       st.bg_colors.len() > MAX_BG_COLORS ||
+       st.bg_colors.len() > MAX_BG_COLORS || st.keep_tabs > 3 ||
+       (!st.bg_points.is_empty() && st.bg_points.len() != st.bg_colors.len() * 2) ||
        st.bg_blend > 100 ||
        st.bg_grain > 100 ||
        st.glass_contrast > 100 ||
@@ -18,7 +19,7 @@ priv fn valid_settings(st: Settings) -> bool {
        st.overlay_blur > 32 ||
        st.active_tab_style > 2 ||
        st.tab_density > 2 ||
-       st.fav_layout > 2 ||
+       st.fav_layout > 3 ||
        st.sidebar_width < 200 || st.sidebar_width > 320 ||
        st.corner_radius > 20 ||
        st.hibernate_secs > 300 ||
@@ -33,6 +34,7 @@ priv fn valid_settings(st: Settings) -> bool {
     for c in st.bg_colors {
         if normalize_hex_color(c).is_empty() { return false }
     }
+    for p in st.bg_points { if p > 1000 { return false } }
     for z in st.zooms {
         if z.host.is_empty() || z.pct < MIN_ZOOM_PCT || z.pct > MAX_ZOOM_PCT { return false }
     }
@@ -56,6 +58,8 @@ pub fn valid(s: Session) -> bool {
         }
         for tab in w.tabs {
             if tab.id == 0 || tab.id > s.serial || !ids.insert(tab.id) || !web(tab.page.url) { return false }
+            if !tab.glance.is_empty() && !web(tab.glance) { return false }
+            if !tab.favorite.is_empty() && !web(tab.favorite) { return false }
             if tab.folder_id != 0 && !fids.contains(tab.folder_id) { return false }
         }
     }
@@ -82,7 +86,10 @@ pub fn backup_path(path: str) -> str { "${path}.bak" }
 // A damaged session falls back to the copy made at the last good start.
 pub fn load(path: str) -> Session needs { std.sys.Fs } {
     if read_session(path) is .Some(s) { return s }
-    read_session(backup_path(path)) ?? fresh()
+    if read_session(backup_path(path)) is .Some(backup) { return backup }
+    let initial = fresh()
+    initial.setup_pending = true
+    initial
 }
 
 pub fn export_sync_json(s: Session) -> str {
@@ -137,6 +144,8 @@ pub fn import_sync_json(mut s: Session, text: str) -> bool {
                 id: tid,
                 page: move tab.page,
                 scroll: tab.scroll,
+                favorite: if web(tab.favorite) { tab.favorite.clone() } else { "" },
+                glance: if web(tab.glance) { tab.glance.clone() } else { "" },
                 pinned: tab.pinned,
                 folder_id: fid,
             })
