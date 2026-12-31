@@ -219,7 +219,7 @@ pub fn favicon_badge(url: str) -> FaviconBadge {
     FaviconBadge { ch: ch, argb: hash_host_color(host) }
 }
 
-// Zero heap allocation FNV-1a lookup backed by Desktop's 381-domain + 19 path-token engine.
+// Zero heap allocation FNV-1a lookup backed by Desktop's generated + 20 path-token engine.
 pub fn blocked_host(host: str) -> bool {
     adblock_check_host(host, ADBLOCK_LEVEL_AGGRESSIVE)
 }

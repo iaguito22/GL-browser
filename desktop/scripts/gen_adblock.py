@@ -8,6 +8,7 @@ Usage:
 """
 from pathlib import Path
 import re
+import json
 
 OUT_PATH = Path(__file__).resolve().parent.parent / "adblock.blood"
 
@@ -47,6 +48,23 @@ PROTECTED_DOMAINS = {
 # Tier 1 — Standard (high-confidence ad networks, SSP/DSP, programmatic exchanges,
 # cross-site ad pixels & core tracking domains; minimal site breakage).
 STANDARD_DOMAINS = [
+    # Publisher ad servers and programmatic bidding, including Spanish-language media.
+    "ad-delivery.net", "adkernel.com", "admanmedia.com", "admedo.com",
+    "adnxs.net", "adpone.com", "adsafeprotected.com", "adscale.de", "ayads.co",
+    "bidsxchange.com", "bidtheatre.com", "cdn-adtech.com", "mfadsrvr.com",
+    "native-adserver.com", "sharethrough.com", "yieldlab.net", "minutemedia-prebid.com",
+    "adzonestatic.com", "positive-ads.com", "publinker.com", "revenuemakerdata.com",
+    "cdnpublicidad.milenio.com", "pub.tappx.com", "publyads.jstag.space",
+    "triggy-banners.web.app", "ssp.emol.com", "sspnm.emol.com", "bannersweb.s3.amazonaws.com",
+    "pbstck.com", "onetag-sys.com", "imasdk.googleapis.com", "adtcdn.unidadeditorial.es",
+    "sensic.net",
+    # User-sync, identity and bidding hosts seen loading inside third-party frames.
+    "bttrack.com", "gammaplatform.com", "adgrx.com", "yellowblue.io", "de17a.com",
+    "dmxleo.com", "dnacdn.net", "adition.com", "adtrafficquality.google",
+    "amx1.net", "mediagotechnology.com", "ctnsnet.com", "bidr.io", "pbs.yahoo.com",
+    "smaato.net", "semasio.net", "ssp.wp.pl", "1rx.io", "rtbscale.com", "blismedia.com",
+    "simpli.fi", "omnitagjs.com", "loopme.me", "vungle.com", "applovin.com",
+    "unityads.unity3d.com", "confiant-integrations.net",
     # Google Ads & core ad stack
     "doubleclick.net",
     "googlesyndication.com",
@@ -272,6 +290,8 @@ STANDARD_DOMAINS = [
 # Tier 2 — Aggressive (analytics beacons, telemetry, session replay, fingerprinting,
 # crash/error collectors, marketing pixels, social widgets, popunder/push ad nets).
 AGGRESSIVE_DOMAINS = [
+    "permutive.app", "marfeel.com",
+    "trafico.prensaiberica.es", "id5-sync.com", "eu-3-id5-sync.com", "eu-4-id5-sync.com",
     # Analytics & Product Telemetry
     "segment.io",
     "segment.com",
@@ -459,6 +479,10 @@ AGGRESSIVE_DOMAINS = [
     "gravatar-track.com",
     "sumome.com",
     "sumo.com",
+    "fundingchoicesmessages.google.com",
+    "mrf.io",
+    "events.newsroom.bi",
+    "pixelcounter.marca.com",
     "optinmonster.com",
     "a.omappapi.com",
     "privy.com",
@@ -528,6 +552,8 @@ AGGRESSIVE_DOMAINS = [
 
 # Exclude genuine first-party destinations / auth / payment / API services to avoid site breakage.
 REAL_EXCLUDE = {
+    # Bot checks: without them the visitor gets a captcha instead of the page.
+    "datadome.co", "perimeterx.net", "px-cdn.net", "px-cloud.net", "px-client.net",
     "yandex.ru", "nielsen.com", "comscore.com", "hubspot.com", "intercom.io",
     "drift.com", "pardot.com", "branch.io", "app.link", "klaviyo.com", "braze.com",
     "iterable.com", "launchdarkly.com", "maxmind.com", "ipinfo.io", "chartio.com",
@@ -556,71 +582,9 @@ PATH_TOKENS = [
     "/telemetry",
     "/__utm.gif",
     "/prebid",
+    "/pbma.js",
     "/popunder",
     "/syndication.js",
-]
-
-# Compact hot WebView2 native prefilter glob patterns (keeps Chromium's IPC
-# boundary quiet on clean Speedometer 3.1 traffic while intercepting the
-# highest-volume ad/tracker/replay networks natively).
-HOT_WEBVIEW_STANDARD = [
-    "*://*doubleclick.net/*",
-    "*://*googlesyndication.com/*",
-    "*://*google-analytics.com/*",
-    "*://*googletagmanager.com/*",
-    "*://*googletagservices.com/*",
-    "*://*googleadservices.com/*",
-    "*://*adservice.google.com/*",
-    "*://*2mdn.net/*",
-    "*://*amazon-adsystem.com/*",
-    "*://*bat.bing.com/*",
-    "*://*adnxs.com/*",
-    "*://*connect.facebook.net/*",
-    "*://*ads-twitter.com/*",
-    "*://*ads.linkedin.com/*",
-    "*://*analytics.tiktok.com/*",
-    "*://*criteo.com/*",
-    "*://*criteo.net/*",
-    "*://*pubmatic.com/*",
-    "*://*rubiconproject.com/*",
-    "*://*openx.net/*",
-    "*://*adsrvr.org/*",
-    "*://*taboola.com/*",
-    "*://*outbrain.com/*",
-    "*://*scorecardresearch.com/*",
-    "*://*moatads.com/*",
-    "*://*quantserve.com/*",
-    "*://*adroll.com/*",
-    "*://*demdex.net/*",
-    "*://*omtrdc.net/*",
-    "*://*casalemedia.com/*",
-    "*://*doubleverify.com/*",
-    "*://*adsafeprotected.com/*",
-]
-
-HOT_WEBVIEW_AGGRESSIVE_EXTRA = [
-    "*://*segment.io/*",
-    "*://*cdn.segment.com/*",
-    "*://*mixpanel.com/*",
-    "*://*amplitude.com/*",
-    "*://*hotjar.com/*",
-    "*://*clarity.ms/*",
-    "*://*fullstory.com/*",
-    "*://*logrocket.io/*",
-    "*://*mouseflow.com/*",
-    "*://*sentry.io/*",
-    "*://*bugsnag.com/*",
-    "*://*fpjs.io/*",
-    "*://*popads.net/*",
-    "*://*propellerads.com/*",
-    "*://*exoclick.com/*",
-    "*://*adsterra.com/*",
-    "*://*/gtag/js*",
-    "*://*/fbevents.js*",
-    "*://*/analytics.js*",
-    "*://*/pagead/*",
-    "*://*/ads/*",
-    "*://*/pixel.*",
 ]
 
 COSMETIC_CSS = (
@@ -629,6 +593,8 @@ COSMETIC_CSS = (
     ".ad-slot,.ad-banner,.ad-container,.ad-wrapper,.taboola-widget,.outbrain-widget,"
     "[data-ad-slot],[data-google-query-id]"
     "{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}"
+    # Dailymotion hides its frame until the player answers, which would hide our play button too.
+    "iframe.dailymotion-player{opacity:1!important;position:relative;z-index:1;}"
 )
 
 DOMAIN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
@@ -718,6 +684,40 @@ def build_path_dispatch(tokens):
     return "\n".join(arms)
 
 
+def write_mobile(content, standard_count, domains, table):
+    # Share the generated tables while retaining the platform-specific matchers.
+    mobile = OUT_PATH.parents[1] / "mobile"
+    core = mobile / "core/adblock.blood"
+    marker = "@inline(always)"
+    prefix = content.split(marker, 1)[0].replace("namespace gl", "namespace gl_mobile")
+    prefix = re.sub(r"pub const ADBLOCK_AGG_COUNT:.*\n", "", prefix)
+    suffix = core.read_text("utf-8").split(marker, 1)[1]
+    # Keep the mobile URL parser but share the generated dispatch and CSS.
+    start, end = "priv fn check_path_tokens", "priv fn split_url_fast"
+    suffix = (suffix[:suffix.index(start)] + content[content.index(start):content.index(end)]
+              + suffix[suffix.index(end):suffix.index("// Minimal, layout-safe")]
+              + content[content.index("// Minimal, layout-safe"):])
+    core.write_text(prefix + marker + suffix, encoding="utf-8", newline="\n")
+
+    header = mobile / "jni/adblock_tables.h"
+    text = header.read_text("utf-8").split("\n", 1)[1]
+    text = "/* Domain tables generated by desktop/scripts/gen_adblock.py. */\n" + text
+    for name, count in (("STD", standard_count), ("TOTAL", len(domains)), ("PATH", len(PATH_TOKENS))):
+        text = re.sub(rf"(#define ADBLOCK_{name}_COUNT +)\d+", rf"\g<1>{count}", text)
+    text = (text[:text.index("static const char ADBLOCK_COSMETIC_CSS")] +
+            "static const char ADBLOCK_COSMETIC_CSS[] =\n    " + json.dumps(COSMETIC_CSS) + ";\n\n" +
+            text[text.index("static const uint64_t ADBLOCK_HASH_TABLE"):])
+    start = text.index("static const uint64_t ADBLOCK_HASH_TABLE")
+    end = text.index("static const char *const ADBLOCK_PATH_TOKENS")
+    slots = re.sub(r"\d+", r"\g<0>ULL", fmt_u64_array(table))
+    text = (text[:start] +
+            f"static const uint64_t ADBLOCK_HASH_TABLE[{len(table)}] = {{\n{slots}\n}};\n\n"
+            f"static const char *const ADBLOCK_DOMAINS[{len(domains)}] = {{\n{fmt_str_array(domains)}\n}};\n\n"
+            f"static const char *const ADBLOCK_PATH_TOKENS[{len(PATH_TOKENS)}] = {{\n"
+            f"{fmt_str_array(PATH_TOKENS, per_line=4)}\n}};\n\n" + text[text.index("#endif", end):])
+    header.write_text(text, encoding="utf-8", newline="\n")
+
+
 def main():
     seen = set()
     std_domains = clean_list(STANDARD_DOMAINS, seen)
@@ -774,17 +774,6 @@ pub const ADBLOCK_DOMAINS: [str; {len(all_domains)}] = [
 // Checked only in Aggressive mode on subresources (!is_doc).
 pub const ADBLOCK_PATH_TOKENS: [str; {len(PATH_TOKENS)}] = [
 {fmt_str_array(PATH_TOKENS, per_line=4)}
-]
-
-// Compact native prefilter globs for WebView2 AddWebResourceRequestedFilter.
-// Registering ~{len(HOT_WEBVIEW_STANDARD)}–{len(HOT_WEBVIEW_STANDARD) + len(HOT_WEBVIEW_AGGRESSIVE_EXTRA)} targeted globs avoids BOTH the IPC storm of "*"
-// (which hurts Speedometer 3.1 on every subresource) AND scanning {len(all_domains)}+ native filters.
-pub const HOT_WEBVIEW_STANDARD: [str; {len(HOT_WEBVIEW_STANDARD)}] = [
-{fmt_str_array(HOT_WEBVIEW_STANDARD, per_line=2)}
-]
-
-pub const HOT_WEBVIEW_AGGRESSIVE_EXTRA: [str; {len(HOT_WEBVIEW_AGGRESSIVE_EXTRA)}] = [
-{fmt_str_array(HOT_WEBVIEW_AGGRESSIVE_EXTRA, per_line=2)}
 ]
 
 @inline(always)
@@ -1017,38 +1006,19 @@ priv fn adblock_check_url_allow(url: str, level: u64, is_doc: bool, allowlist: [
     false
 }}
 
-pub fn adblock_hot_filter_count(level: u64) -> u64 {{
-    if level == ADBLOCK_LEVEL_OFF {{ return 0 }}
-    if level == ADBLOCK_LEVEL_STANDARD {{ return {len(HOT_WEBVIEW_STANDARD)} }}
-    {len(HOT_WEBVIEW_STANDARD) + len(HOT_WEBVIEW_AGGRESSIVE_EXTRA)}
-}}
-
-pub fn adblock_hot_filter(index: u64, level: u64) -> str {{
-    if level == ADBLOCK_LEVEL_OFF {{ return "" }}
-    if index < {len(HOT_WEBVIEW_STANDARD)} {{ return HOT_WEBVIEW_STANDARD[index] }}
-    if level >= ADBLOCK_LEVEL_AGGRESSIVE {{
-        let extra = index - {len(HOT_WEBVIEW_STANDARD)}
-        if extra < {len(HOT_WEBVIEW_AGGRESSIVE_EXTRA)} {{
-            return HOT_WEBVIEW_AGGRESSIVE_EXTRA[extra]
-        }}
-    }}
-    ""
-}}
-
 // Minimal, layout-safe cosmetic CSS (no :has() or universal selectors) so
 // Speedometer 3.1 style/layout recalc overhead stays effectively zero.
 pub fn cosmetic_css() -> str {{
     "{cosmetic_escaped}"
 }}
 """
+    write_mobile(content, len(std_domains), all_domains, table)
     OUT_PATH.write_text(content, encoding="utf-8", newline="\n")
     print(f"Wrote {OUT_PATH}")
     print(f"  Standard domains : {len(std_domains)}")
     print(f"  Aggressive extra : {len(agg_domains)}")
     print(f"  Total domains    : {len(all_domains)}")
     print(f"  Path tokens      : {len(PATH_TOKENS)}")
-    print(f"  Hot WV2 Standard : {len(HOT_WEBVIEW_STANDARD)}")
-    print(f"  Hot WV2 Aggr.    : {len(HOT_WEBVIEW_STANDARD) + len(HOT_WEBVIEW_AGGRESSIVE_EXTRA)}")
     print(f"  Hash table       : {HASH_SLOTS} slots ({HASH_SLOTS * 8} B), load={load:.3f}, avg_probe={avg_probe:.2f}, max_probe={max_probe}")
     print(f"  Cosmetic CSS len : {len(COSMETIC_CSS)} bytes")
 

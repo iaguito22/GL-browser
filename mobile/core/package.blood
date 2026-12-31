@@ -1,6 +1,6 @@
 Package {
     name: "gl_mobile"
-    version: "0.0.7"
+    version: "0.0.8"
     ffi: .Some { value: Ffi {
         symbols: ["gl_*"]
     } }

@@ -64,7 +64,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.0.7";
+constexpr const wchar_t *GL_VERSION = L"0.0.8";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;

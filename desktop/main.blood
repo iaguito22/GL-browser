@@ -2,7 +2,6 @@ namespace gl
 
 extern service Desktop {
     fn start(dir: [u8]) -> bool = "gl_start"
-    fn block_rule(domain: [u8]) = "gl_block_rule"
     fn next(mut index: u64, mut owner: u64, mut y: u64, mut text: [u8], mut title: [u8]) -> u64 = "gl_next"
     fn begin(space: u64, selected: u64, flags: u64) = "gl_begin"
     fn row(kind: u64, name: [u8], url: [u8]) = "gl_row"
@@ -54,10 +53,8 @@ pub fn night_shade_css_export(mut out: [u8]) -> u64 {
     n
 }
 
-priv fn strip_filter_glob(glob: str) -> str {
-    let start: u64 = if glob.starts_with("*://*") { 5 } else { 0 }
-    let end: u64 = if glob.ends_with("/*") && glob.len() >= start + 2 { glob.len() - 2 } else { glob.len() }
-    glob[start..end]
+pub fn night_shade_css() -> str {
+    "html{filter:invert(0.92) hue-rotate(180deg)!important;background:#ffffff!important;min-height:100%!important;}img,video,canvas,svg,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important;}"
 }
 
 // Selection, flags and visibility changes reuse the existing native rows.
@@ -216,11 +213,6 @@ pub fn main() -> u8 {
         let base = std.sys.Env.var("GL_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "GL-browser")
         std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
         if !Desktop.start(base) { return 2 }
-        let filter_count = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)
-        for i in 0..filter_count {
-            let domain = strip_filter_glob(adblock_hot_filter(i, ADBLOCK_LEVEL_AGGRESSIVE))
-            if !domain.is_empty() { Desktop.block_rule(domain) }
-        }
         run(base)
         Desktop.finish()
         0

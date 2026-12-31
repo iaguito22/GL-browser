@@ -1,11 +1,11 @@
-# GL-browser Mobile v0.0.7
+# GL-browser Mobile v0.0.8
 
 Minimal-RAM native Android browser powered by a **Blood 0.0.26** core (`libgl_core.so`).
 
 ## Architecture
 
 - **`core/`** — Blood 0.0.26 package `gl_mobile` (`gl_*` C ABI via `core/gl_mobile.h`):
-  - `adblock.blood` — 381-domain reverse-suffix FNV-1a table + 19 aggressive path tokens + 347 B cosmetic CSS (zero heap alloc on hot checks)
+  - `adblock.blood` — 443-domain reverse-suffix FNV-1a table + 20 aggressive path tokens + 422 B cosmetic CSS (zero heap alloc on hot checks)
   - `navigation.blood`, `session.blood`, `omnibox.blood`, `pool.blood`, `motion.blood`
   - `ffi.blood` — `@export("gl_*")` shared-box handle lifecycle (`std.hot.try_box_new_shared`)
   - `tests.blood` — unit, property, FFI round-trip, sync v1/v2, and zero-alloc budget tests

@@ -245,7 +245,7 @@ public final class ModalListSheetView extends FrameLayout {
         addDivider(infoCard);
         addInfoRow(infoCard, "WebView Pool", "Single live instance (15s sleep)");
         addDivider(infoCard);
-        addInfoRow(infoCard, "Adblock Rules", "409 rules + 19 path tokens");
+        addInfoRow(infoCard, "Adblock Rules", "443 rules + 20 path tokens");
         addDivider(infoCard);
         addInfoRow(infoCard, "Blocked Trackers", String.valueOf(state.blockedTotal));
 

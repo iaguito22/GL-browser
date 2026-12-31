@@ -99,18 +99,25 @@ test "adblock allowlist respects dot boundaries and overrides host + path blocks
     assert adblock_check_url_allow("https://other.org/gtag/js?id=G-123", ADBLOCK_LEVEL_AGGRESSIVE, false, allow)
 }
 
-test "adblock hot webview filters and cosmetic css are bounded and safe" {
-    assert adblock_hot_filter_count(ADBLOCK_LEVEL_OFF) == 0
-    let std_n = adblock_hot_filter_count(ADBLOCK_LEVEL_STANDARD)
-    let agg_n = adblock_hot_filter_count(ADBLOCK_LEVEL_AGGRESSIVE)
-    assert std_n >= 20 && std_n <= 40
-    assert agg_n > std_n && agg_n <= 64
-    for i in 0..agg_n {
-        let p = adblock_hot_filter(i, ADBLOCK_LEVEL_AGGRESSIVE)
-        assert p.starts_with("*://*") && p.contains("*")
-    }
-    assert adblock_hot_filter(agg_n, ADBLOCK_LEVEL_AGGRESSIVE) == ""
+test "adblock publisher ads and regional telemetry respect tiers" {
+    assert adblock_check_url("https://cdn.admanmedia.com:8443/tag.js", ADBLOCK_LEVEL_STANDARD, false)
+    assert adblock_check_host("sub.trafico.prensaiberica.es", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert !adblock_check_host("trafico.prensaiberica.es", ADBLOCK_LEVEL_STANDARD)
+    assert !adblock_check_host("www.prensaiberica.es", ADBLOCK_LEVEL_AGGRESSIVE)
+    assert adblock_check_url("https://www.marca.com/js/prebid.min.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+}
 
+test "adblock covers user sync and bidding hosts without breaking players" {
+    assert adblock_check_url("https://cs.yellowblue.io/sync", ADBLOCK_LEVEL_STANDARD, false)
+    assert adblock_check_url("https://ep2.adtrafficquality.google/sodar", ADBLOCK_LEVEL_STANDARD, false)
+    assert adblock_check_url("https://e00-elmundo.uecdn.es/js/pbma.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    // The Dailymotion library never finishes starting without its event host.
+    assert !adblock_check_url("https://player.dm-event.net/", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://js.datadome.co/tags.js", ADBLOCK_LEVEL_AGGRESSIVE, false)
+    assert !adblock_check_url("https://geo.dailymotion.com/player/x.html?video=y", ADBLOCK_LEVEL_AGGRESSIVE, false)
+}
+
+test "adblock cosmetic css is bounded and safe" {
     let css = cosmetic_css()
     assert !css.is_empty() && css.len() < 512
     assert css.contains("ins.adsbygoogle")

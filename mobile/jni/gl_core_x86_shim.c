@@ -1,7 +1,7 @@
 /*
  * ABI-identical C shim matching core/gl_mobile.h for x86_64 Android emulator.
- * Mirrors the exact 381-domain reverse-suffix FNV-1a table + 19 Aggressive path tokens +
- * 347 B cosmetic CSS from mobile/core/adblock.blood.
+ * Mirrors the exact generated reverse-suffix FNV-1a table + 20 Aggressive path tokens +
+ * 422 B cosmetic CSS from mobile/core/adblock.blood.
  * On arm64-v8a real devices, build-apk.ps1 links the real compiled Blood 0.0.26 `libgl_core.so`.
  */
 #include <ctype.h>
@@ -115,6 +115,7 @@ static int check_path_tokens(const uint8_t *bytes, size_t from, size_t to) {
             if (starts_with_lower(bytes, i, to, "/pagead/") ||
                 starts_with_lower(bytes, i, to, "/pixel.") ||
                 starts_with_lower(bytes, i, to, "/prebid") ||
+                starts_with_lower(bytes, i, to, "/pbma.js") ||
                 starts_with_lower(bytes, i, to, "/popunder")) return 1;
         } else if (next == 's') {
             if (starts_with_lower(bytes, i, to, "/syndication.js")) return 1;

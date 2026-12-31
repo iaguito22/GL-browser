@@ -141,16 +141,6 @@ Java_dev_gl_browser_GLCore_nativeShouldBlock(JNIEnv *env, jclass cls, jlong hand
     return rc == 1 ? 1 : 0;
 }
 
-JNIEXPORT jint JNICALL
-Java_dev_gl_browser_GLCore_nativeBlockedCount(JNIEnv *env, jclass cls, jlong handle) {
-    (void)env; (void)cls;
-    if (handle == 0) return 0;
-    GL_THREAD_ENTER();
-    int32_t count = gl_blocked_count((uint64_t)handle);
-    GL_THREAD_LEAVE();
-    return count < 0 ? 0 : count;
-}
-
 JNIEXPORT jstring JNICALL
 Java_dev_gl_browser_GLCore_nativeCosmeticCss(JNIEnv *env, jclass cls) {
     (void)cls;

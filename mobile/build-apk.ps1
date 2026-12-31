@@ -33,7 +33,7 @@ $BloodExe = $env:BLOOD
 $ClangArm64 = $env:CLANG_ARM64
 $ClangX86 = $env:CLANG_X86_64
 
-Write-Host "=== GL-browser Mobile v0.0.7 APK Build ===" -ForegroundColor Cyan
+Write-Host "=== GL-browser Mobile v0.0.8 APK Build ===" -ForegroundColor Cyan
 Write-Host "Build-Tools: $env:BUILD_TOOLS_DIR"
 Write-Host "Platform:    $AndroidJar"
 Write-Host "NDK:         $env:ANDROID_NDK_HOME"

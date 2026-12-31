@@ -1021,7 +1021,7 @@ public final class MainActivity extends Activity {
         public void onToggleAdBlock(boolean enabled) {
             state.blocking = enabled;
             GLCore.setAdblockLevel(enabled ? state.adblockLevel : 0);
-            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (409 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this, enabled ? "Ad blocker enabled (443 rules)" : "Ad blocker paused", Toast.LENGTH_SHORT).show();
         }
 
         @Override

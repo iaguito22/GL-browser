@@ -123,15 +123,6 @@ public final class GLCore {
         return false;
     }
 
-    public static int nativeBlockedCountOr(int fallback) {
-        if (isNativeActive()) {
-            try {
-                return nativeBlockedCount(handle);
-            } catch (Throwable ignored) {}
-        }
-        return fallback;
-    }
-
     public static String cosmeticCss() {
         if (isNativeActive()) {
             try {
@@ -236,7 +227,6 @@ public final class GLCore {
     private static native String nativeResolveUrl(String input);
     private static native String nativeDisplayHost(String url);
     private static native int nativeShouldBlock(long handle, String url, int mainFrame);
-    private static native int nativeBlockedCount(long handle);
     private static native String nativeCosmeticCss();
     private static native int nativeDispatch(long handle, int cmd, long argI64, String arg, byte[] out);
     private static native int nativeSpringStep(double pos, double target, double vel, double stiffness, double damping, double dt, double[] out);

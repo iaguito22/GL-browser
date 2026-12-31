@@ -31,9 +31,9 @@ test "resolve, display_host, favicon_badge and ad blocker rules" {
     assert blocked_host("SUB.TABOOLA.COM")
     assert !blocked_host("nondoubleclick.net")
     assert !blocked_host("doubleclick.net.test")
-    assert ADBLOCK_DOMAINS.len() == 381
-    assert ADBLOCK_PATH_TOKENS.len() == 19
-    assert cosmetic_css().len() == 347
+    assert ADBLOCK_DOMAINS.len() == ADBLOCK_TOTAL_COUNT
+    assert ADBLOCK_PATH_TOKENS.len() == 20
+    assert cosmetic_css().contains("iframe.dailymotion-player")
     for i in 0..ADBLOCK_DOMAINS.len() {
         let host = ADBLOCK_DOMAINS[i]
         let expect_std = i < ADBLOCK_STD_COUNT
@@ -174,7 +174,7 @@ test "ffi handle lifecycle round trip" {
     assert gl_should_block(h, path_url.view_of(), 0) == 1
     assert gl_blocked_count(h) == 2
     let css_buf: [u8; 512] = [0; 512]
-    assert gl_cosmetic_css(mut css_buf) == 347
+    assert gl_cosmetic_css(mut css_buf) == cosmetic_css().len().to_i32()
     let buf: [u8; 8192] = [0; 8192]
     let open_arg = std.bytes.of_str("blood-lang.org")
     let n = gl_dispatch(h, CMD_OPEN_TAB, 0, open_arg.view_of(), mut buf)

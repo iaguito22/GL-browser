@@ -101,8 +101,8 @@ public final class BrowserState {
     public final List<Page> bookmarks = new ArrayList<>();
     public final List<Page> recent = new ArrayList<>();
     public final List<DownloadItem> downloads = new ArrayList<>();
-    public boolean blocking = true;
-    public int adblockLevel = 2; // 0 off, 1 standard (224), 2 aggressive (409 + 19 path)
+    public volatile boolean blocking = true;
+    public volatile int adblockLevel = 2;
     public int blockedTotal = 0;
     public boolean nightShadeGlobal = false;
     public boolean javascriptEnabled = true;

@@ -32,7 +32,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.Toast;
 
-import java.io.ByteArrayInputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.io.ByteArrayOutputStream;
 import java.net.URISyntaxException;
 import java.util.ArrayDeque;
@@ -68,7 +68,21 @@ public final class WebEngine {
     private static final String DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-    private static final byte[] NO_BYTES = new byte[0];
+    private final AtomicInteger pendingBlocks = new AtomicInteger();
+
+    private final Runnable flushBlocks = this::flushBlockedCount;
+
+    private void flushBlockedCount() {
+        int count = pendingBlocks.getAndSet(0);
+        if (count == 0) return;
+        state.blockedTotal += count;
+        if (callbacks != null) callbacks.onBlockedRequest(state.blockedTotal);
+    }
+
+    private void recordBlock() {
+        if (pendingBlocks.getAndIncrement() != 0) return;
+        host.postDelayed(flushBlocks, 100);
+    }
 
     private final Activity activity;
     private final FrameLayout host;
@@ -658,6 +672,8 @@ public final class WebEngine {
     }
 
     public void destroy() {
+        host.removeCallbacks(flushBlocks);
+        flushBlockedCount();
         host.removeCallbacks(keepTick);
         host.removeCallbacks(restoreTick);
         webView.removeCallbacks(scrollThemeProbeRunnable);
@@ -825,14 +841,11 @@ public final class WebEngine {
     private void injectCosmeticIfAllowed() {
         if (!state.blocking || state.adblockLevel <= 0 || BrowserState.START_URL.equals(currentUrl)) return;
         String css = GLCore.cosmeticCss();
-        int brace = css.indexOf('{');
-        if (brace <= 0) return;
-        String selectors = css.substring(0, brace).replace("\\", "\\\\").replace("'", "\\'");
-        String escaped = css.replace("\\", "\\\\").replace("'", "\\'");
-        String js = "(function(){if(document.getElementById('__gl_cosmetic'))return;"
-                + "if(!document.querySelector('" + selectors + "'))return;"
-                + "var s=document.createElement('style');s.id='__gl_cosmetic';"
-                + "s.textContent='" + escaped + "';document.head.appendChild(s);})();";
+        String js = "(()=>{if(document.getElementById('__gl_cosmetic'))return;"
+                + "const s=document.createElement('style');s.id='__gl_cosmetic';"
+                + "s.textContent=" + org.json.JSONObject.quote(css) + ";"
+                + "(document.head||document.documentElement).appendChild(s);"
+                + (state.adblockLevel == 2 ? AdScripts.PLAY_LISTENER : "") + "})();";
         webView.evaluateJavascript(js, null);
     }
 
@@ -891,19 +904,15 @@ public final class WebEngine {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            if (!state.blocking) return null;
-            String url = request.getUrl().toString();
-            if (url.startsWith("data:") || url.startsWith("about:") || url.startsWith("gl://")) {
-                return null;
+            if (!state.blocking || state.adblockLevel == 0 || request.isForMainFrame()) return null;
+            Uri uri = request.getUrl();
+            if (!"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) return null;
+            if (GLCore.shouldBlock(uri.toString(), false)) {
+                recordBlock();
+                return AdScripts.blocked(uri);
             }
-            boolean isMain = request.isForMainFrame();
-            if (GLCore.shouldBlock(url, isMain)) {
-                activity.runOnUiThread(() -> { // this method runs on a WebView worker thread
-                    int counted = state.blockedTotal + 1;
-                    state.blockedTotal = Math.max(counted, GLCore.nativeBlockedCountOr(counted));
-                    if (callbacks != null) callbacks.onBlockedRequest(state.blockedTotal);
-                });
-                return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(NO_BYTES));
+            if (state.adblockLevel == 2 && "GET".equals(request.getMethod()) && AdScripts.player(uri)) {
+                return AdScripts.playerButton();
             }
             return null;
         }
@@ -938,6 +947,7 @@ public final class WebEngine {
         @Override
         public void onPageCommitVisible(WebView view, String url) {
             if (view != webView || "about:blank".equals(url)) return;
+            injectCosmeticIfAllowed();
             if (restoring != null && !restoreReady) {
                 restoreReady = true;
                 restoreSince = SystemClock.elapsedRealtime();

@@ -12,7 +12,6 @@ static wstring fieldText(HWND field) {
     return text;
 }
 
-static vector<wstring> patterns;
 static wstring cachedCosmeticScript;
 static bool cosmeticScriptLoaded = false;
 static wstring cachedNightShadeScript;
@@ -23,10 +22,6 @@ static UINT64 lastZoomHostHash = 0;
 
 static void metadata(ICoreWebView2 *v, U tab);
 static void syncMemoryTarget();
-
-extern "C" void gl_block_rule(Bytes dom, size_t n) {
-    patterns.push_back(L"*://*" + wide(dom, n) + L"/*");
-}
 
 static wstring jsEscape(const wstring &s) {
     wstring out;
@@ -51,30 +46,44 @@ static const wstring &getCosmeticScript() {
         U n = gl_cosmetic_css(buf, sizeof(buf));
         if (n > 0 && n <= sizeof(buf)) {
             wstring css = wide(buf, size_t(n));
-            size_t brace = css.find(L'{');
-            if (brace != wstring::npos && brace > 0) {
+            if (!css.empty()) {
+                // A page whose CSP refuses inline styles gets a constructed sheet instead.
                 cachedCosmeticScript =
-                    L"(()=>{if(document.getElementById('gl-cosmetic')||!document.querySelector('" +
-                    jsEscape(css.substr(0, brace)) +
-                    L"'))return;const s=document.createElement('style');s.id='gl-cosmetic';s.textContent='" +
-                    jsEscape(css) + L"';(document.head||document.documentElement).appendChild(s);})()";
+                    L"(()=>{const d=document,put=()=>{if(d.getElementById('gl-cosmetic'))return;"
+                    L"const c='" +
+                    jsEscape(css) +
+                    L"',s=d.createElement('style');s.id='gl-cosmetic';s.textContent=c;"
+                    L"(d.head||d.documentElement).appendChild(s);"
+                    L"if(!s.sheet){const x=new CSSStyleSheet();x.replaceSync(c);"
+                    L"d.adoptedStyleSheets=[...d.adoptedStyleSheets,x];}};"
+                    L"if(d.documentElement)put();else new MutationObserver((_,o)=>{"
+                    L"if(d.documentElement){o.disconnect();put();}}).observe(d,{childList:true});})()";
             }
         }
     }
     return cachedCosmeticScript;
 }
 
-static void injectCosmeticFromSource(ICoreWebView2 *v) {
-    if (!v || !blocking || settingsState.adblockLevel < 1 || !settingsState.cosmeticFilter)
-        return;
-    const auto &script = getCosmeticScript();
-    if (script.empty())
-        return;
+static bool adblockOn() { return blocking && settingsState.adblockLevel > 0; }
+
+static bool sourceAllowlisted(ICoreWebView2 *v) {
+    if (settingsState.allowlist.empty())
+        return false;
     LPWSTR src = nullptr;
-    if (SUCCEEDED(v->get_Source(&src)) && src) {
-        if (!isAllowlisted(clean(src)))
+    bool ok = SUCCEEDED(v->get_Source(&src)) && src && isAllowlisted(clean(src));
+    CoTaskMemFree(src);
+    return ok;
+}
+
+static void injectCosmeticFromSource(ICoreWebView2 *v) {
+    if (!v)
+        return;
+    if (adblockOn() && settingsState.cosmeticFilter && !sourceAllowlisted(v)) {
+        const auto &script = getCosmeticScript();
+        if (!script.empty())
             v->ExecuteScript(script.c_str(), nullptr);
-        CoTaskMemFree(src);
+    } else {
+        v->ExecuteScript(L"(()=>{const s=document.getElementById('gl-cosmetic');if(s)s.remove();})()", nullptr);
     }
 }
 
@@ -284,51 +293,255 @@ static void syncMemoryTarget() {
                                                 : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
 }
 
+// Embedded players start decoding video on their own: hundreds of MB before anyone presses play.
+static bool isPlayerEmbed(const wstring &url) {
+    const wstring host = clean(url);
+    auto under = [&](std::wstring_view d) {
+        return host == d || (host.size() > d.size() && host[host.size() - d.size() - 1] == L'.' &&
+                             host.compare(host.size() - d.size(), d.size(), d) == 0);
+    };
+    auto has = [&](const wchar_t *part) { return url.find(part) != wstring::npos; };
+    if (under(L"dailymotion.com"))
+        return has(L"/player/") || has(L"/player.html") || has(L"/embed/");
+    // A page that drives the player through its API draws its own controls, so leave that one alone.
+    if (under(L"youtube.com") || under(L"youtube-nocookie.com"))
+        return has(L"/embed/") && !has(L"enablejsapi=1");
+    if (host == L"player.vimeo.com")
+        return has(L"/video/") && !has(L"background=1") && !has(L"api=1");
+    return false;
+}
+
+// Poster and play button served in place of the player. One click loads the real one.
+static constexpr char playerFacade[] =
+    "<!doctype html><meta charset=utf-8><style>"
+    "html,body,button{margin:0;width:100%;height:100%;overflow:hidden}"
+    "button{border:0;padding:0;cursor:pointer;background:#111116 center/cover no-repeat;display:grid;"
+    "place-items:center}"
+    "i{width:64px;height:64px;border-radius:50%;background:#111116;display:grid;place-items:center}"
+    "i:after{content:'';margin-left:5px;border:solid transparent;border-width:12px 0 12px 20px;"
+    "border-left-color:#fff}button:hover i,button:focus-visible i{background:#000}"
+    "</style><button aria-label=Play><i></i></button><script>"
+    "const u=new URL(location),b=document.querySelector('button'),h=u.hostname,"
+    "id=(u.searchParams.get('video')||u.pathname.split('/').pop()).replace(/[^\\w-]/g,'');"
+    "if(id)b.style.backgroundImage=h.includes('dailymotion')?"
+    "`url(https://www.dailymotion.com/thumbnail/video/${id})`:"
+    "h.includes('youtube')?`url(https://i.ytimg.com/vi/${id}/hqdefault.jpg)`:'';"
+    // The page itself reopens the frame, so the player sees the referrer it checks before agreeing to play.
+    // Frames the page cannot reach (nested ones) reload on their own instead.
+    "b.onclick=()=>fetch('/gl-play?'+encodeURIComponent(location.href)).finally(()=>"
+    "setTimeout(()=>location.reload(),1500))"
+    "</script>";
+
+// Pages often call the ad libraries without checking they loaded, and break (Marca never creates its video).
+// These answer every call and do nothing, so bid callbacks still run and the page carries on.
+static constexpr char adLibraryStub[] =
+    "(()=>{const w=window,run=f=>{try{typeof f=='function'&&f()}catch(e){console.warn(e)}},"
+    "any=new Proxy(function(){},{get:(_,k)=>k===Symbol.toPrimitive?()=>'':k==='then'?undefined:any,"
+    "set:()=>true,apply:()=>any}),"
+    "lib=own=>new Proxy(own,{get:(o,k)=>k in o?o[k]:any}),"
+    "drain=q=>{const old=Array.isArray(q)?q:[];old.forEach(run);return{push:(...f)=>(f.forEach(run),1),length:0}},"
+    "real=o=>o&&o.__glStub;"
+    "if(!real(w.pbjs)){const old=w.pbjs||{},p={__glStub:1,adUnits:[],addAdUnits(){},removeAdUnit(){},"
+    "getConfig:()=>({}),setConfig(){},getAdserverTargeting:()=>({}),getBidResponses:()=>({}),"
+    "getHighestCpmBids:()=>[],"
+    "requestBids:o=>{const d=o&&o.bidsBackHandler;d&&setTimeout(()=>run(()=>d({},false)));return Promise.resolve({bids:{}})}};"
+    "const q=[old.que,old.cmd];w.pbjs=lib(p);p.que=drain(q[0]);p.cmd=drain(q[1]);}"
+    "if(!real(w.apstag)){w.apstag=lib({__glStub:1,init:(_,c)=>run(c),"
+    "fetchBids:(_,c)=>{setTimeout(()=>run(()=>c&&c([])))},setDisplayBids(){},targetingKeys:()=>[]});}"
+    "if(!real(w.googletag)){const old=w.googletag||{},g={__glStub:1,apiReady:true,pubadsReady:true};"
+    "w.googletag=lib(g);g.cmd=drain(old.cmd);}})()";
+
+static bool isAdLibrary(const wstring &url) {
+    const wstring path = url.substr(0, url.find_first_of(L"?#"));
+    for (const wchar_t *name : {L"/gpt.js", L"/apstag.js", L"/pbma.js", L"prebid"})
+        if (path.find(name) != wstring::npos)
+            return true;
+    return false;
+}
+
+static ComPtr<ICoreWebView2WebResourceResponse> replyWith(const char *text, size_t n, LPCWSTR headers) {
+    ComPtr<IStream> body;
+    ComPtr<ICoreWebView2WebResourceResponse> reply;
+    body.Attach(SHCreateMemStream(reinterpret_cast<const BYTE *>(text), UINT(n)));
+    if (body)
+        env->CreateWebResourceResponse(body.Get(), 200, L"OK", headers, &reply);
+    return reply;
+}
+
+static bool blockedByRules(const wstring &url) {
+    auto u8 = utf8(url);
+    return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
+                          U(std::clamp(settingsState.adblockLevel, 0, 2)), false);
+}
+
 static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
-    // Scoped hot filters only (never catch-all * — preserves Speedometer 3.1).
-    for (const auto &pattern : patterns)
-        v->AddWebResourceRequestedFilter(pattern.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    // One catch-all filter, matched by our own hash table: registering a pattern per domain cost 66 ms for
+    // every new page and was no faster per request. Asking for every source kind is what makes requests from
+    // cross-site iframes and workers reach us at all; the plain filter only ever sees the main document's.
+    ComPtr<ICoreWebView2_22> v22;
+    if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&v22))) && v22)
+        v22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+            L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+    else
+        v->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    auto countBlocked = [isPrimary] {
+        ++blockedCount;
+        if (isPrimary && shieldOpen)
+            redraw();
+    };
+    // Players waiting for their facade. Requests do not say which frame they are for, so remember it here.
+    // `unlocked` holds the ones the user pressed play on, for as long as this page view lives.
+    auto facades = std::make_shared<vector<wstring>>(), unlocked = std::make_shared<vector<wstring>>();
+    auto pendingPlay = std::make_shared<vector<wstring>>();
+    auto remember = [](vector<wstring> &list, const wstring &url) {
+        if (list.size() >= 32)
+            list.erase(list.begin());
+        list.push_back(url.substr(0, url.find(L'#')));
+    };
+    auto knows = [](const vector<wstring> &list, const wstring &url) {
+        return std::find(list.begin(), list.end(), url.substr(0, url.find(L'#'))) != list.end();
+    };
     EventRegistrationToken t;
+    // Refusing the navigation itself means the ad frame never gets a renderer process of its own.
+    v->add_FrameNavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [=](ICoreWebView2 *sender, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
+                LPWSTR uri = nullptr;
+                if (!adblockOn() || FAILED(a->get_Uri(&uri)) || !uri)
+                    return S_OK;
+                wstring url(uri);
+                CoTaskMemFree(uri);
+                if (sourceAllowlisted(sender) || isAllowlisted(clean(url)))
+                    return S_OK;
+                if (blockedByRules(url)) {
+                    a->put_Cancel(TRUE);
+                    countBlocked();
+                } else if (settingsState.adblockLevel >= 2 && settingsState.cosmeticFilter && isPlayerEmbed(url) &&
+                           !knows(*unlocked, url)) {
+                    remember(*facades, url);
+                }
+                return S_OK;
+            })
+            .Get(),
+        &t);
     v->add_WebResourceRequested(
-        Callback<ICoreWebView2WebResourceRequestedEventHandler>([isPrimary](auto *sender, auto *a) -> HRESULT {
-            if (!blocking || settingsState.adblockLevel == 0 || !env)
+        Callback<ICoreWebView2WebResourceRequestedEventHandler>([=](auto *sender, auto *a) -> HRESULT {
+            if (!adblockOn() || !env)
                 return S_OK;
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT type;
             a->get_ResourceContext(&type);
-            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
-                return S_OK;
-            const bool hasAllow = !settingsState.allowlist.empty();
-            if (hasAllow) {
-                LPWSTR docUri = nullptr;
-                if (SUCCEEDED(sender->get_Source(&docUri)) && docUri) {
-                    bool docAllowed = isAllowlisted(clean(docUri));
-                    CoTaskMemFree(docUri);
-                    if (docAllowed)
-                        return S_OK;
-                }
-            }
+            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && facades->empty())
+                return S_OK; // Ad frames were already refused, and the page itself always loads.
             ComPtr<ICoreWebView2WebResourceRequest> req;
             LPWSTR uri = nullptr;
             if (FAILED(a->get_Request(&req)) || FAILED(req->get_Uri(&uri)) || !uri)
                 return S_OK;
-            wstring wuri(uri);
+            wstring url(uri);
             CoTaskMemFree(uri);
-            if (hasAllow && isAllowlisted(clean(wuri)))
+            ComPtr<ICoreWebView2WebResourceResponse> reply;
+            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+                if (!knows(*facades, url))
+                    return S_OK;
+                facades->erase(std::find(facades->begin(), facades->end(), url.substr(0, url.find(L'#'))));
+                remember(*pendingPlay, url);
+                reply = replyWith(playerFacade, sizeof(playerFacade) - 1,
+                                  L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+                if (reply)
+                    a->put_Response(reply.Get());
                 return S_OK;
-            auto u8 = utf8(wuri);
-            if (gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
-                               U(std::clamp(settingsState.adblockLevel, 0, 2)), false)) {
-                ComPtr<ICoreWebView2WebResourceResponse> empty;
-                if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &empty))) {
-                    a->put_Response(empty.Get());
-                    ++blockedCount;
-                    if (isPrimary && shieldOpen)
-                        redraw();
+            }
+            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH || type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) {
+                if (auto at = url.find(L"/gl-play?"); at != wstring::npos) { // the facade's play button
+                    wstring player = url.substr(at + 9);
+                    DWORD n = DWORD(player.size() + 1);
+                    if (SUCCEEDED(UrlUnescapeW(player.data(), nullptr, &n, URL_UNESCAPE_INPLACE))) {
+                        player.resize(wcslen(player.c_str()));
+                        if (!knows(*pendingPlay, player))
+                            return S_OK;
+                        player.resize(std::min(player.size(), player.find(L'#')));
+                        pendingPlay->erase(std::find(pendingPlay->begin(), pendingPlay->end(), player));
+                        wstring target = player;
+                        if (player.find(L"dailymotion.com/") == wstring::npos)
+                            target += player.find(L'?') == wstring::npos ? L"?autoplay=1" : L"&autoplay=1";
+                        remember(*unlocked, player);
+                        remember(*unlocked, target);
+                        sender->ExecuteScript((L"for(const f of document.querySelectorAll('iframe'))if(f.src==='" +
+                                               jsEscape(player) + L"')f.src='" + jsEscape(target) + L"'")
+                                                  .c_str(),
+                                              nullptr);
+                    }
+                    env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &reply);
+                    if (reply)
+                        a->put_Response(reply.Get());
+                    return S_OK;
                 }
+            }
+            // Cheapest test first: almost every request is allowed by it.
+            if (!blockedByRules(url) || sourceAllowlisted(sender) || isAllowlisted(clean(url)))
+                return S_OK;
+            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT && isAdLibrary(url))
+                reply = replyWith(adLibraryStub, sizeof(adLibraryStub) - 1,
+                                  L"Content-Type: text/javascript\r\nAccess-Control-Allow-Origin: *");
+            else
+                env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &reply);
+            if (reply) {
+                a->put_Response(reply.Get());
+                countBlocked();
             }
             return S_OK;
         }).Get(),
         &t);
+}
+
+// Hides ad slots before the first paint. Checked on every navigation, so changing the
+// setting or the allowlist never leaves a page with the previous choice.
+static void attachEarlyCosmetic(ICoreWebView2 *v) {
+    struct State {
+        wstring id;
+        bool wanted = false;
+    };
+    auto st = std::make_shared<State>();
+    auto sync = [st](ICoreWebView2 *view, bool want) {
+        if (want == st->wanted)
+            return;
+        st->wanted = want;
+        if (!want) {
+            if (!st->id.empty())
+                view->RemoveScriptToExecuteOnDocumentCreated(st->id.c_str());
+            st->id.clear();
+            return;
+        }
+        ComPtr<ICoreWebView2> keep(view);
+        view->AddScriptToExecuteOnDocumentCreated(
+            getCosmeticScript().c_str(),
+            Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [st, keep](HRESULT hr, LPCWSTR id) -> HRESULT {
+                    if (FAILED(hr) || !id)
+                        return S_OK;
+                    if (st->wanted && st->id.empty())
+                        st->id = id;
+                    else // turned off again before it was ready
+                        keep->RemoveScriptToExecuteOnDocumentCreated(id);
+                    return S_OK;
+                })
+                .Get());
+    };
+    auto wantFor = [](const wstring &url) {
+        return adblockOn() && settingsState.cosmeticFilter && !isAllowlisted(clean(url));
+    };
+    if (adblockOn() && settingsState.cosmeticFilter)
+        sync(v, true);
+    EventRegistrationToken t;
+    v->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                                  [sync, wantFor](ICoreWebView2 *view, auto *a) -> HRESULT {
+                                      LPWSTR uri = nullptr;
+                                      if (SUCCEEDED(a->get_Uri(&uri)) && uri)
+                                          sync(view, wantFor(uri));
+                                      CoTaskMemFree(uri);
+                                      return S_OK;
+                                  })
+                                  .Get(),
+                              &t);
 }
 
 static void attachFavicon(ICoreWebView2 *v) {
@@ -368,6 +581,7 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
         c2->put_DefaultBackgroundColor(bg);
     installFilterOn(v, isPrimary);
+    attachEarlyCosmetic(v);
     downloads::attach(v);
     if (wantFavicon)
         attachFavicon(v);
