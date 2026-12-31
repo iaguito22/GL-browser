@@ -2,6 +2,7 @@ package dev.gl.browser;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -20,6 +21,8 @@ import android.print.PrintManager;
 import android.util.Log;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.WebResourceError;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
@@ -83,6 +86,9 @@ public final class WebEngine {
     }
 
     private final Activity activity;
+    private String youtubeScript;
+    private PermissionRequest mediaRequest;
+    private AlertDialog mediaDialog;
     private final PullRefreshLayout host;
     private WebView webView;
     private final BrowserState state;
@@ -183,7 +189,7 @@ public final class WebEngine {
 
         webView.setDownloadListener(this::handleDownload);
         webView.setWebViewClient(new GLClient());
-        webView.setWebChromeClient(new GLChrome());
+        webView.setWebChromeClient(new GLChrome(webView));
         return webView;
     }
 
@@ -230,6 +236,7 @@ public final class WebEngine {
     }
 
     public void loadTab(BrowserState.Tab tab) {
+        finishMediaRequest(false);
         host.reset();
         if (shown != null && shown != tab) leave();
         for (Kept k : kept) {
@@ -679,6 +686,7 @@ public final class WebEngine {
     }
 
     public void destroy() {
+        finishMediaRequest(false);
         host.removeCallbacks(flushBlocks);
         flushBlockedCount();
         host.removeCallbacks(keepTick);
@@ -846,6 +854,23 @@ public final class WebEngine {
         probePageTheme();
     }
 
+    private void applyVideoPolicy(WebView view, String url) {
+        String host = Uri.parse(url).getHost();
+        if (host == null || !(host.equals("youtube.com") || host.endsWith(".youtube.com"))) return;
+        if (youtubeScript == null) {
+            try (java.io.InputStream in = activity.getAssets().open("youtube.js")) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                for (int n; (n = in.read(buf)) != -1;) out.write(buf, 0, n);
+                youtubeScript = out.toString("UTF-8");
+            } catch (java.io.IOException e) {
+                Log.w("GL", "YouTube playback policy unavailable", e);
+                return;
+            }
+        }
+        view.evaluateJavascript(youtubeScript, null);
+    }
+
     private final class GLClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -942,6 +967,7 @@ public final class WebEngine {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view != webView || "about:blank".equals(url)) return;
+            finishMediaRequest(false);
             if (restoreReady) stopRestore(); // it is already going somewhere else
             currentUrl = url;
             BrowserState.Tab tab = state.activeTab();
@@ -953,6 +979,7 @@ public final class WebEngine {
         @Override
         public void onPageCommitVisible(WebView view, String url) {
             if (view != webView || "about:blank".equals(url)) return;
+            applyVideoPolicy(view, url);
             injectCosmeticIfAllowed();
             if (restoring != null && !restoreReady) {
                 restoreReady = true;
@@ -969,8 +996,15 @@ public final class WebEngine {
         }
 
         @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (view == webView && request.isForMainFrame()) host.finishRefresh();
+        }
+
+        @Override
         public void onPageFinished(WebView view, String url) {
             if (view != webView || "about:blank".equals(url)) return;
+            host.finishRefresh();
+            applyVideoPolicy(view, url);
             currentUrl = url;
             String t = view.getTitle();
             if (t != null && !t.isEmpty()) currentTitle = t;
@@ -1001,7 +1035,48 @@ public final class WebEngine {
         }
     }
 
+    private void finishMediaRequest(boolean grant) {
+        PermissionRequest request = mediaRequest;
+        if (request == null) return;
+        mediaRequest = null;
+        mediaDialog.dismiss();
+        mediaDialog = null;
+        if (grant) request.grant(new String[]{PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID});
+        else request.deny();
+    }
+
     private final class GLChrome extends WebChromeClient {
+        private final WebView page;
+        GLChrome(WebView page) { this.page = page; }
+
+        @Override public void onPermissionRequest(PermissionRequest request) {
+            Uri origin = request.getOrigin();
+            Uri visible = Uri.parse(page.getUrl() == null ? "" : page.getUrl());
+            if (page != webView || stopped || activity.isFinishing() || activity.isDestroyed() ||
+                    mediaRequest != null || !"https".equals(origin.getScheme()) ||
+                    !"https".equals(visible.getScheme()) || !origin.getAuthority().equals(visible.getAuthority()) ||
+                    !java.util.Arrays.asList(request.getResources()).contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+                request.deny();
+                return;
+            }
+            mediaRequest = request;
+            mediaDialog = new AlertDialog.Builder(activity)
+                    .setTitle("Contenido protegido")
+                    .setMessage("¿Permitir que " + origin.getAuthority() +
+                            " use el identificador de contenido protegido para reproducir audio o vídeo?")
+                    .setPositiveButton("Permitir", (d, i) -> finishMediaRequest(true))
+                    .setNegativeButton("Denegar", (d, i) -> finishMediaRequest(false))
+                    .setOnCancelListener(d -> finishMediaRequest(false)).show();
+        }
+
+        @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (mediaRequest == request) {
+                mediaRequest = null;
+                mediaDialog.dismiss();
+                mediaDialog = null;
+            }
+        }
+
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             if (view == webView && callbacks != null) callbacks.onProgressChanged(newProgress);

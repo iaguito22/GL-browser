@@ -72,7 +72,29 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
         },
         6 => s.spaces[w].folded = !s.spaces[w].folded,
         7 => add_space(mut s),
-        8 => if n > 0 {
+        53 => {
+            // Clear only the regular rows of this space, in reverse index order.
+            let j = n
+            while j > 0 {
+                j -= 1
+                if !s.spaces[w].tabs[j].pinned && s.spaces[w].tabs[j].favorite.is_empty() {
+                    close_tab_in_session(mut s, j)
+                }
+            }
+        },
+        56 => if index < n {
+            let f = std.num.parse_u64(text) ?? return
+            let p = s.spaces[w].tabs[index].page.clone()
+            if f >= s.favorites.len() || !web(p.url) || !s.spaces[w].tabs[index].favorite.is_empty() { return }
+            for item in s.favorites { if item.url == p.url { return } }
+            let old = s.favorites[f].url.clone()
+            unbind_favorite(mut s, old)
+            s.spaces[w].tabs[index].favorite = p.url.clone()
+            s.favorites[f] = move p
+        },
+        8 | 54 => if n > 0 {
+            let i = if code == 54 { index } else { i }
+            if i >= n || !web(s.spaces[w].tabs[i].page.url) { return }
             let p = s.spaces[w].tabs[i].page.clone()
             let home = s.spaces[w].tabs[i].favorite.clone()
             for j in 0..s.favorites.len() {

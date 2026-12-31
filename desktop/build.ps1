@@ -1,6 +1,8 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 . .\env.ps1
+$youtube = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot '..\shared\youtube.js')
+Set-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto youtubeScript = LR"GLJS(' + $youtube + ')GLJS";')
 & $env:BLOOD_CC --target=x86_64-pc-windows-msvc -std=c++17 -fms-runtime-lib=dll -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -c windows.cpp -o glhost.obj
 if ($LASTEXITCODE) {throw "Windows adapter compilation failed"}
 llvm-lib /out:glhost.lib glhost.obj

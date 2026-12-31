@@ -36,6 +36,10 @@ static int controlState(int action, int i) {
         return s.sidebarAutoReveal;
     case ACT_SET_COMPACT_FLOAT:
         return s.compactFloatUrl;
+    case ACT_SAVE_SETTINGS:
+        return s.saveSettings;
+    case ACT_RESTORE_TABS:
+        return s.restoreTabs;
     case ACT_SUBPIXEL_TEXT:
         return s.subpixelText;
     case ACT_GLANCE_LINKS:

@@ -2,6 +2,7 @@
 #include "drawing.hpp"
 #include "downloads.hpp"
 #include "keep.hpp"
+#include "youtube.generated.hpp"
 #include <WebView2EnvironmentOptions.h>
 
 static wstring fieldText(HWND field) {
@@ -733,6 +734,7 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
     if (!v || !c)
         return;
     applyLeanSettings(v);
+    v->AddScriptToExecuteOnDocumentCreated(youtubeScript, nullptr);
     attachPageMenu(v);
     ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
@@ -854,10 +856,11 @@ addEventListener('click',e=>{
     (a.origin===location.origin&&a.pathname===location.pathname&&a.search===location.search))return;
  // Keep site navigation and changes to the current view in the parent tab.
  if(!e.shiftKey){
+   // Search results, video cards and ordinary in-site links navigate normally.
+   if(a.origin===location.origin || /(^|\.)(youtube\.com|youtu\.be|google\.(?:[a-z]{2,3}|com?\.[a-z]{2}))$/i.test(location.hostname))return;
    if(a.closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[role="tab"],[role="menuitem"],[role="toolbar"],[aria-haspopup],[aria-expanded]')||
       a.relList.contains('next')||a.relList.contains('prev'))return;
-   if(a.origin===location.origin&&(a.pathname===location.pathname||a.pathname==='/'||
-      a.closest('[role="banner"],[role="contentinfo"],body > header,body > footer')))return;
+   if(a.closest('[role="banner"],[role="contentinfo"],body > header,body > footer'))return;
  }
  e.preventDefault();e.stopImmediatePropagation();
  openLink(a.href,'gl_read_link');
@@ -873,6 +876,30 @@ static bool glanceRequest(ICoreWebView2NewWindowRequestedEventArgs *a) {
                  SUCCEEDED(a2->get_Name(&name)) && name && !wcscmp(name, L"gl_read_link");
     CoTaskMemFree(name);
     return match;
+}
+
+// A handoff carries numeric playback state only. It never shares page scripts or form fields.
+static void applyPlayback(ICoreWebView2 *v) {
+    auto p = std::exchange(pendingPlayback, Playback{});
+    if (!p.tab || p.tab != owner || p.url != fnv1a64(utf8(sourceOf(v))))
+        return;
+    ComPtr<ICoreWebView2_8> audio;
+    if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&audio))))
+        audio->put_IsMuted(p.muted);
+    auto script = LR"JS((([ms,play])=>{
+let tries=0,stop=false;
+const cancel=e=>{if(e.isTrusted)stop=true};
+for(const k of ['pointerdown','keydown'])addEventListener(k,cancel,true);
+const tick=()=>{
+ const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+ if(!stop && (!v||!v.readyState) && ++tries<80){setTimeout(tick,125);return}
+ for(const k of ['pointerdown','keydown'])removeEventListener(k,cancel,true);
+ if(stop||!v)return;
+ if(isFinite(v.duration)&&ms/1000<v.duration)v.currentTime=ms/1000;
+ if(play){window.__glResumeVideo?.(v);v.play().catch(()=>{})}else v.pause();
+};tick();
+})([)JS" + std::to_wstring(p.ms) + (p.playing ? L",true])" : L",false])");
+    v->ExecuteScript(script.c_str(), nullptr);
 }
 
 static void attachPrimaryHandlers(bool runConfig) {
@@ -977,6 +1004,7 @@ static void attachPrimaryHandlers(bool runConfig) {
             } else if (restoring) {
                 stopRestore();
             }
+            applyPlayback(v);
             metadata(v, owner);
             if (peekOpen && previewData[0].empty())
                 blurPage();
@@ -1431,10 +1459,10 @@ static void targetView() {
             wstring args =
                 L"--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
                 L"--use-angle=d3d11 --force_high_performance_gpu "
-                L"--disable-background-networking --disable-default-apps --disable-component-update "
+                L"--disable-background-networking --disable-default-apps "
                 L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion";
             // Avoid RGB fringes on small glyphs without changing page scale or layout.
-            if (!settingsState.subpixelText)
+            if (!runtimeSubpixel)
                 args += L" --disable-lcd-text";
             options->put_AdditionalBrowserArguments(args.c_str());
             ComPtr<ICoreWebView2EnvironmentOptions6> opt6;
@@ -1451,7 +1479,7 @@ static void targetView() {
                     initializing = false;
                     if (FAILED(hr) || !e)
                         report(L"WebView2 runtime unavailable");
-                    else if (owner) {
+                    else if (owner && !settingsTabActive()) {
                         env = e;
                         targetView();
                         targetSplitView();
@@ -1580,7 +1608,7 @@ extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
         beginRestore(id, address, y);
         targetView();
         syncSplit();
-    } else if (!creating) {
+    } else if (!creating && !taken) {
         closeAllKept();
         releaseSplitView();
         releasePeek();

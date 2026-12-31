@@ -1,7 +1,28 @@
 namespace gl
 
 pub fn save(path: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text(path, std.json.encode(s))?
+    if s.settings.restore_tabs && s.settings.save_settings {
+        std.sys.write_text(path, std.json.encode(s))?
+    } else {
+        // Only the disk snapshot is stripped. Open windows still share the full live model.
+        let saved = s.clone()
+        if !s.settings.save_settings {
+            saved.settings = Settings { save_settings: false, restore_tabs: s.settings.restore_tabs }
+            saved.sidebar = true
+            saved.blocking = true
+            saved.split_ratio = 50
+        }
+        if !s.settings.restore_tabs {
+            for w in 0..saved.spaces.len() {
+                saved.spaces[w].tabs.clear()
+                saved.spaces[w].selected = 0
+            }
+            saved.split_tab = 0
+            saved.sleeping = false
+            saved.closed.clear()
+        }
+        std.sys.write_text(path, std.json.encode(saved))?
+    }
 }
 
 const MAX_SERIAL: u64 = 9007199254740991
@@ -57,7 +78,7 @@ pub fn valid(s: Session) -> bool {
             }
         }
         for tab in w.tabs {
-            if tab.id == 0 || tab.id > s.serial || !ids.insert(tab.id) || !web(tab.page.url) { return false }
+            if tab.id == 0 || tab.id > s.serial || !ids.insert(tab.id) || (!web(tab.page.url) && tab.page.url != "gl://settings") { return false }
             if !tab.glance.is_empty() && !web(tab.glance) { return false }
             if !tab.favorite.is_empty() && !web(tab.favorite) { return false }
             if tab.folder_id != 0 && !fids.contains(tab.folder_id) { return false }
@@ -78,6 +99,17 @@ pub fn valid(s: Session) -> bool {
 priv fn read_session(path: str) -> Option<Session> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) ?? return .None
     let s = std.json.decode<Session>(text) ?? return .None
+    // Older builds let Ctrl+D bind the internal settings page to a favorite.
+    let f = s.favorites.len()
+    while f > 0 {
+        f -= 1
+        if s.favorites[f].url == "gl://settings" { let _ = s.favorites.try_remove(f) }
+    }
+    for w in 0..s.spaces.len() {
+        for t in 0..s.spaces[w].tabs.len() {
+            if s.spaces[w].tabs[t].favorite == "gl://settings" { s.spaces[w].tabs[t].favorite = "" }
+        }
+    }
     if valid(s) { .Some(s) } else { .None }
 }
 

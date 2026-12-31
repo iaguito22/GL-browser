@@ -56,6 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 $UnalignedApk = Join-Path $BuildDir 'gl-unaligned.apk'
 & $Aapt2 link -o $UnalignedApk `
+    -A (Join-Path $Root '..\shared') `
     -I $AndroidJar `
     --manifest (Join-Path $AndroidDir 'AndroidManifest.xml') `
     --java (Join-Path $BuildDir 'gen') `

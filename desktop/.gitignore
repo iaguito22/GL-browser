@@ -10,3 +10,4 @@
 qa/
 __pycache__/
 *.zip
+/youtube.generated.hpp

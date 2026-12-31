@@ -46,6 +46,8 @@ constexpr int ACT_SET_COSMETIC = 206;
 constexpr int ACT_SET_ALLOW_DEL = 208;
 constexpr int ACT_RELEASE_IDLE = 209;
 constexpr int ACT_GLANCE_LINKS = 261;
+constexpr int ACT_SAVE_SETTINGS = 264;
+constexpr int ACT_RESTORE_TABS = 263;
 constexpr int ACT_SUBPIXEL_TEXT = 262;
 constexpr int ACT_SET_ENGINE = 210;
 constexpr int ACT_SET_EXPORT = 211;
@@ -592,6 +594,12 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         label(ctx, wstring(L"GL-browser v") + GL_VERSION, {m.X + 22.f, m.GetBottom() - 32.f, railW - 36.f, 16.f}, 10.5f,
           kDim);
 
+    RectF close{m.X + railW - 42.f, m.Y + 18.f, 28.f, 28.f};
+    addControl(close, close, ACT_SET_CLOSE, 0, T(L"Close settings"));
+    if (close.Contains(mx / dpi, my / dpi))
+        box(ctx, close, 8.f, 0x18ffffff);
+    glyph(ctx, L"\uE711", close.X + 14.f, close.Y + 14.f, 11.f, kSub);
+
     // Right pane. Its header stays put while the rest scrolls.
     float px0 = m.X + railW + 28.f;
     float pw = m.Width - railW - 56.f;
@@ -836,7 +844,11 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         endGroup();
 
         beginGroup(T(L"Behavior"));
-        drawRowToggle(T(L"Open links in Glance"), T(L"When off, use Shift + click"),
+        drawRowToggle(T(L"Restore tabs on startup"), T(L"Your favorites are always saved"),
+                      settingsState.restoreTabs, ACT_RESTORE_TABS);
+        drawRowToggle(T(L"Remember settings"), T(L"When off, restart with default preferences"),
+                      settingsState.saveSettings, ACT_SAVE_SETTINGS);
+        drawRowToggle(T(L"Open external links in Glance"), T(L"Shift + click works on any site"),
                       settingsState.glanceLinks, ACT_GLANCE_LINKS);
         drawRowToggle(T(L"Per-Space palette"), T(L"Tint the window with each Space's color"),
                       settingsState.bgPerSpace, ACT_SET_BG_PER_SPACE);
@@ -988,6 +1000,7 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         };
         static const ShortcutRow sc[] = {
             {T(L"New tab"), L"Ctrl T"},
+            {T(L"New window"), L"Ctrl N"},
             {T(L"Close tab"), L"Ctrl W"},
             {T(L"Next tab"), L"Ctrl Tab"},
             {T(L"Edit address"), L"Ctrl L"},

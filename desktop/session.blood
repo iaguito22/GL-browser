@@ -66,6 +66,8 @@ pub struct Settings {
     bg_points: Vec<u64> = [] // pairs of x,y in thousandths
     keep_tabs: u64 = 1
     glance_links: bool = true
+    save_settings: bool = true
+    restore_tabs: bool = true
     subpixel_text: bool = false
     bg_blend: u64 = 65
     bg_grain: u64 = 12
@@ -162,6 +164,24 @@ pub fn folder_index_by_id(w: Space, id: u64) -> Option<u64> {
         if w.folders[i].id == id { return .Some(i) }
     }
     .None
+}
+
+// Session rows are shared. Each window keeps its space, selection and split.
+pub fn merge_window(mut s: Session, move next: Session) {
+    if s.current < next.spaces.len() {
+        next.current = s.current
+        let w = s.current
+        if tab_index_by_id(next.spaces[w], active(s)) is .Some(i) {
+            next.spaces[w].selected = i
+        }
+    }
+    next.sidebar = s.sidebar
+    next.sleeping = s.sleeping
+    next.split_ratio = s.split_ratio
+    next.split_tab = if s.split_tab != active(next) && tab_index_by_id(next.spaces[next.current], s.split_tab).is_some() {
+        s.split_tab
+    } else { 0 }
+    s = move next
 }
 
 pub fn add_space(mut s: Session) {
@@ -529,6 +549,12 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let b = parse_bool_val(v) ?? return false
             s.settings.glance_links = b
         },
+        "save_settings" => {
+            s.settings.save_settings = parse_bool_val(v) ?? return false
+        },
+        "restore_tabs" => {
+            s.settings.restore_tabs = parse_bool_val(v) ?? return false
+        },
         "subpixel_text" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.subpixel_text = b
@@ -658,6 +684,8 @@ priv struct SettingsPatch {
     bg_points: Option<Vec<u64>> = .None
     keep_tabs: Option<u64> = .None
     glance_links: Option<bool> = .None
+    save_settings: Option<bool> = .None
+    restore_tabs: Option<bool> = .None
     subpixel_text: Option<bool> = .None
     bg_blend: Option<u64> = .None
     bg_grain: Option<u64> = .None
@@ -734,6 +762,8 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.bg_points is .Some(points) { s.settings.bg_points = move points }
     if patch.keep_tabs is .Some(v) { s.settings.keep_tabs = v }
     if patch.glance_links is .Some(v) { s.settings.glance_links = v }
+    if patch.save_settings is .Some(v) { s.settings.save_settings = v }
+    if patch.restore_tabs is .Some(v) { s.settings.restore_tabs = v }
     if patch.subpixel_text is .Some(v) { s.settings.subpixel_text = v }
     if patch.bg_blend is .Some(v) { s.settings.bg_blend = v }
     if patch.bg_grain is .Some(v) { s.settings.bg_grain = v }

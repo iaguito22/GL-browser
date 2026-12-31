@@ -15,9 +15,14 @@ Build the executable first. With WiX Toolset 3 on PATH, run `.\package-msi.ps1` 
 
 ## Reading and navigation
 
-- Page text uses grayscale smoothing by default. To restore RGB smoothing, enable **Appearance → Subpixel text on web pages** and restart GL. Restored tabs use lossless PNG snapshots with a shared 12 MiB memory limit.
-- Content links open in Glance. Menus, navigation bars, home links and filters on the current page keep their normal behavior. Close the sheet with Escape or expand it into a tab. Each tab remembers its open link. The last sheet can resume in place, while older sheets reopen from their saved URLs.
-- Turn off **Appearance → Open links in Glance** for ordinary navigation. Shift + click and the link context menu still open Glance.
+- Page text uses grayscale smoothing by default. To restore RGB smoothing, enable **Appearance → Subpixel text on web pages**, close every GL window and restart. Restored tabs use lossless PNG snapshots with a shared 12 MiB memory limit.
+- External links open in Glance, except on Google and YouTube. Links within the same origin stay in the tab. Menus, navigation bars, home links and filters on the current page keep their normal behavior. Close the sheet with Escape or expand it into a tab. Each tab remembers its open link. The last sheet can resume in place, while older sheets reopen from their saved URLs.
+- Turn off **Appearance → Open external links in Glance** for ordinary navigation. Shift + click and the link context menu still open Glance.
+- Press Ctrl+N or use the Space menu to open another window. Windows in the same profile share spaces, tabs, favorites and settings. Select an occupied tab to bring it here. The other window releases the page and offers to take it back. The page reloads on transfer. GL attempts to restore the position and play state of a regular HTML video at the same address.
+- **Appearance → Restore tabs on startup** and **Remember settings** are independent and enabled by default. Both preserve your favorites. Turning off restoration clears open and recently closed tabs from disk, including pinned tabs, but leaves history and website data alone.
+- Use the star, Ctrl+D or the tab menu to add a favorite. With all eight tiles filled, choose which one to replace. Right-click a tab to pin it. **Clear tabs** closes ordinary tabs in the current Space and leaves pinned and favorite tabs alone.
+- The copy icon next to the shield copies the full URL. Compact mode clips the page under the temporary panel so its viewport stays the same size.
+- YouTube starts paused until an explicit play gesture. The system WebView2 runtime supplies encrypted media support. Check the actual key system on the target machine before assuming a service can play there.
 - A favorite tile is a tab in the current Space. Its underline indicates that the tab is open. Middle-click closes it and keeps the favorite. Right-click offers removal.
 - Drag a color point on the Appearance preview to move the gradient. Click it to edit the color.
 
@@ -36,6 +41,8 @@ Build the executable first. With WiX Toolset 3 on PATH, run `.\package-msi.ps1` 
 | `main.blood`, `actions.blood`, `session.blood`, `storage.blood` | event loop, commands, state, saving and importing |
 | `navigation.blood`, `adblock.blood` | address resolution and shortcuts, blocking rules |
 | `windows.cpp` | window, input, message loop, commands that need Windows |
+| `live.hpp` | profile-scoped, memory-only session updates and tab ownership |
+| `../shared/youtube.js` | YouTube playback policy shared with Android, embedded at build time |
 | `chrome.hpp`, `settings_ui.hpp` | sidebar, top bar, command bar, popovers, Settings |
 | `drawing.hpp`, `gpu_chrome.hpp` | drawing helpers, GPU device, blur and shadows |
 | `webview.hpp`, `downloads.hpp` | pages, find, split view, Glance, downloads |
@@ -49,6 +56,9 @@ used if the main file is damaged. `window.dat` keeps the window's size and posit
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1   # compile, check, test, lint, link
+python drm_test.py                                                # EME key systems on this WebView2 runtime
+node media_test.js                                                # local navigation and video policy fixtures
+python windows_test.py clip.webm                                  # requires comtypes, video argument optional
 python keep_test.py --video clip.webm                               # sleeping and reopened tabs (clip of a minute or so, with sound)
 python smoke.py                                                    # sessions, hibernation, memory
 python glass_test.py                                               # transparency

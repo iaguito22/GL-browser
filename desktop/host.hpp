@@ -233,6 +233,8 @@ struct SettingsState {
     vector<int> bgPoints;
     int keepTabs = 1;
     bool glanceLinks = true;
+    bool saveSettings = true;
+    bool restoreTabs = true;
     bool subpixelText = false;
     int bgBlend = 65; // 0..100 softness
     int bgGrain = 12; // 0..100 subtle frosted film grain
@@ -303,6 +305,8 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"reduced_motion", &SettingsState::reducedMotion},
     {"compact_float_url", &SettingsState::compactFloatUrl},
     {"glance_links", &SettingsState::glanceLinks},
+    {"save_settings", &SettingsState::saveSettings},
+    {"restore_tabs", &SettingsState::restoreTabs},
     {"subpixel_text", &SettingsState::subpixelText},
     {"tab_dock", &SettingsState::tabDock},
 };
@@ -366,6 +370,12 @@ static vector<ContextItem> contextItems;
 static vector<vector<ContextItem>> contextParents;
 static int menuFirst = 0, menuFocus = -1, menuRows = 0;
 static bool audioPlaying = false, audioMuted = false;
+static bool taken = false, runtimeSubpixel = false;
+struct Playback {
+    U tab, url, ms;
+    bool playing, muted;
+};
+static Playback pendingPlayback{};
 static int currentZoomPct = 100;
 static float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
 static float historyLimit = 0.f;
@@ -527,7 +537,8 @@ static float activeCardPadding() { return float(std::clamp(settingsState.cardPad
 static float activeRimAlpha() { return float(std::clamp(settingsState.rimOpacity, 0, 100)) / 100.f; }
 static float activeBlurSigma() { return float(std::clamp(settingsState.overlayBlur, 0, 32)); }
 static bool isTransparentEnabled() { return glass && settingsState.transparency; }
-static double hexCopiedUntilSec = 0.0;
+static double hexCopiedUntilSec = 0.0, urlCopiedUntilSec = 0.0;
+static U copiedTab = 0;
 
 static bool parseHexRGB(const std::string &raw, DWORD &outRgb) {
     size_t s = 0;
@@ -687,7 +698,7 @@ static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
 static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
 static bool settingsTabActive() { return current() && isSettingsUrl(tabs[selected].url); }
 // The Settings page is on screen and takes the input.
-static bool settingsOpen() { return !mode && settingsTabActive(); }
+static bool settingsOpen() { return !mode && !taken && settingsTabActive(); }
 static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
 // The native EDIT that owns the keyboard, or null when no text field is on screen.
 static HWND activeField() {
@@ -702,15 +713,23 @@ static bool compactFloatPillVisible() {
 static bool windowFloating() { return !IsZoomed(win) && !IsWindowArranged(win); }
 static float cardRadius() { return chromeShown() ? activeCornerRadius() : windowFloating() ? 7.f : 0.f; }
 // Page area in DIPs, shared by the native panels and everything painted around them.
-static RectF cardRect() {
+static RectF cardRect(bool viewport = false) {
     float pad = activeCardPadding(), top = pad;
+    // Transient chrome clips the live child HWND instead of resizing Chromium every frame.
+    if (viewport && !sidebar) {
+        if (findOpen && !mode)
+            top = pad + 40.f;
+        else if (!isHorizontal() && settingsState.compactFloatUrl)
+            top = pad + 32.f;
+        return {pad, top, std::max(1.f, width - 2*pad), std::max(1.f, height - top - pad)};
+    }
     if (isHorizontal())
         top = findOpen && !mode ? topBarSpring.pos + 40.f + pad * 0.5f : std::max(pad, topBarSpring.pos);
     else if (findOpen && !mode)
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
-    else if (chromeShown())
+    else
         top = pad + (std::max(pad, TOP_GRAB) - pad) * topEdgeSpring.pos;
     float left = isHorizontal() || isRightSidebar() ? pad : side;
     float right = isRightSidebar() ? width - side : width - pad;
@@ -974,7 +993,7 @@ static void closeFind();
 static void runFind(bool forward = true, bool reset = false);
 static void applyZoomForActive(int pct = -1);
 static void applyNightShade(ICoreWebView2 *v, const wstring &url);
-static void copyTextToClipboard(const wstring &text);
+static bool copyTextToClipboard(const wstring &text);
 static void blurPage();
 static void restoreFocus();
 static void nav(int k);

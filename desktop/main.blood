@@ -8,10 +8,15 @@ extern service Desktop {
     fn present() = "gl_present"
     fn render(id: u64, url: [u8], y: u64) = "gl_render"
     fn control(code: u64) = "gl_control"
+    fn replace(path: [u8]) -> bool = "gl_replace"
+    fn pending() -> u64 = "gl_pending"
+    fn read_shared(mut out: [u8]) = "gl_read_shared"
+    fn share(json: [u8]) -> bool = "gl_share"
+    fn claim(tab: u64, split: u64, take: bool, take_split: bool) -> u64 = "gl_claim"
     fn finish() = "gl_finish"
 }
 
-const URL_BUF_LEN: u64 = 8192
+const URL_BUF_LEN: u64 = 32768
 const TITLE_BUF_LEN: u64 = 1024
 
 const FLAG_SIDEBAR: u64 = 1
@@ -126,39 +131,96 @@ priv fn unpack(buf: [u8]) -> str {
 }
 
 priv fn persist(path: str, s: Session) needs { Desktop, std.sys.Fs } {
-    save(path, s) catch { std.sys.IoError { .. } => Desktop.control(99) }
+    save("${path}.tmp", s) catch {
+        std.sys.IoError { .. } => { Desktop.control(99); return }
+    }
+    if !Desktop.replace(path) { Desktop.control(99) }
+}
+
+priv fn share(s: Session) needs { Desktop } {
+    if !Desktop.share(std.json.encode(s)) { Desktop.control(99) }
+}
+
+priv fn receive() -> Option<Session> needs { Desktop } {
+    let n = Desktop.pending()
+    if n == 0 { return .None }
+    let bytes = Vec.filled<u8>(n, 0)
+    Desktop.read_shared(mut bytes)
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    let s = std.json.decode<Session>(text) ?? return .None
+    if !valid(s) { return .None }
+    .Some(s)
+}
+
+priv fn claim(mut s: Session, take: bool, split: bool) -> bool needs { Desktop } {
+    let result = Desktop.claim(active(s), s.split_tab, take, split)
+    if result >= 2 { s.split_tab = 0 }
+    result % 2 == 1
 }
 
 priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = std.path.join(dir, "session.json")
-    let s = load(path)
+    let incoming = receive()
+    let joining = incoming.is_some()
+    let s = match incoming {
+        .Some(shared) => shared,
+        .None => load(path),
+    }
     if s.setup_pending && (active(s) != 0 || (std.sys.Env.var("GL_SKIP_SETUP") ?? "") == "1") {
         s.setup_pending = false
     }
-    persist(backup_path(path), s)
+    if !joining {
+        persist(backup_path(path), s)
+        share(s)
+    } else {
+        s.split_tab = 0
+        s.sleeping = false
+    }
+    let taken = claim(mut s, false, false)
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
     let hidden = false
     let data = Vec.filled<u8>(URL_BUF_LEN, 0)
     let title = Vec.filled<u8>(TITLE_BUF_LEN, 0)
     publish(s, paused, 0)
-    if !paused { sync_view(s, mut lease, active(s), false) }
+    if !paused && !taken { sync_view(s, mut lease, active(s), false) }
     if !s.setup_pending && active(s) == 0 { Desktop.control(10) }
     loop {
         let index: u64 = 0
         let owner: u64 = 0
         let scroll = std.u64.MAX
         let code = Desktop.next(mut index, mut owner, mut scroll, mut data, mut title)
-        if scroll != std.u64.MAX { snapshot(mut s, owner, scroll) }
-        if code == 0 { persist(path, s); break }
+        if receive() is .Some(next) {
+            // A queued click still refers to the tab shown when the user clicked.
+            let by_tab = code == 1 || code == 2 || code == 5 || code == 28 || code == 35 ||
+                         code == 44 || code == 45 || code == 54 || code == 56
+            let old = s.spaces[s.current]
+            let id = if by_tab && index < old.tabs.len() { old.tabs[index].id } else { 0 }
+            let old_active = active(s)
+            merge_window(mut s, move next)
+            taken = claim(mut s, false, false)
+            if active(s) != old_active { paused = false }
+            publish(s, paused, 0)
+            if !hidden { sync_view(s, mut lease, if paused || taken { 0 } else { active(s) }, false) }
+            if by_tab { index = tab_index_by_id(s.spaces[s.current], id) ?? continue }
+        }
+        if code == 55 { continue }
+        if scroll != std.u64.MAX && !taken { snapshot(mut s, owner, scroll) }
+        if code == 0 {
+            if !taken { share(s) }
+            persist(path, s)
+            break
+        }
         if code == 31 { persist(path, s); continue }
         if code == 51 {
             // The overlay is already drawn. Saving it must not change the live page lease.
             apply(mut s, code, index, unpack(data))
+            share(s)
             Desktop.control(31)
             continue
         }
         if code == 30 {
+            if taken && owner == active(s) { continue }
             if owner == lease.owner && owner != 0 {
                 let w = s.current
                 let i = s.spaces[w].selected
@@ -166,9 +228,11 @@ priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } 
                 let name = unpack(title)
                 if s.spaces[w].tabs[i].page.title == name && s.spaces[w].tabs[i].page.url == url { continue }
                 page_changed(mut s, owner, Page { url: move url, title: move name })
+                share(s)
                 publish(s, paused, code)
                 Desktop.control(31)
             } else if page_changed_behind(mut s, owner, Page { url: unpack(data), title: unpack(title) }) {
+                share(s)
                 publish(s, paused, 0)
                 Desktop.control(31)
             }
@@ -182,6 +246,7 @@ priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } 
         }
         if code == 52 && s.setup_pending {
             apply(mut s, code, index, "")
+            share(s)
             persist(path, s)
             publish(s, paused, code)
             Desktop.control(10)
@@ -196,7 +261,8 @@ priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } 
         } else if code == 34 {
             let timeout = hibernate_timeout_ns(s)
             if !hidden || !expired_after(lease, timeout) { continue }
-        } else if code == 15 { paused = !paused && previous != 0 }
+        } else if code == 15 && taken { code = 16; paused = false }
+        else if code == 15 { paused = !paused && previous != 0 }
         else if code == 41 {
             let dest = unpack(data)
             if !dest.is_empty() {
@@ -215,10 +281,17 @@ priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } 
             apply(mut s, code, index, unpack(data))
             if previous != active(s) || code == 1 || code == 4 || code == 11 || code == 16 || code == 23 { paused = false }
         }
+        let take = code == 1 || code == 3 || code == 4 || code == 11 || code == 13 || code == 14 || code == 16
+        taken = claim(mut s, take, code == 35)
         s.sleeping = paused
+        share(s)
+        if code == 37 && (!s.settings.restore_tabs || !s.settings.save_settings) {
+            persist(path, s)
+            persist(backup_path(path), s)
+        }
         let pub_code = if prev_split != s.split_tab { 0u64 } else { code }
         publish(s, paused, pub_code)
-        let target = if paused || hidden { 0 } else { active(s) }
+        let target = if paused || hidden || taken { 0 } else { active(s) }
         sync_view(s, mut lease, target, code == 11)
         Desktop.control(31)
     }

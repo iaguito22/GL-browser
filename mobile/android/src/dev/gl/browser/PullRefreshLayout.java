@@ -1,6 +1,12 @@
 package dev.gl.browser;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.os.SystemClock;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -20,6 +26,9 @@ final class PullRefreshLayout extends FrameLayout {
     private float startX, startY;
     private boolean tracking, pulling, armed, checking;
     private int gesture;
+    private ObjectAnimator spin;
+    private long started;
+    private final Runnable dismiss = this::reset;
 
     PullRefreshLayout(Context ctx, Supplier<WebView> currentPage, Runnable refresh) {
         super(ctx);
@@ -34,7 +43,7 @@ final class PullRefreshLayout extends FrameLayout {
         arrow.setBackground(bg);
         arrow.setElevation(ThemePalette.dp(ctx, 5));
         arrow.setVisibility(INVISIBLE);
-        int size = ThemePalette.dp(ctx, 42);
+        int size = ThemePalette.dp(ctx, 38);
         addView(arrow, new LayoutParams(size, size, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
     }
 
@@ -57,6 +66,7 @@ final class PullRefreshLayout extends FrameLayout {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (spin != null) return super.dispatchTouchEvent(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             reset();
@@ -86,8 +96,13 @@ final class PullRefreshLayout extends FrameLayout {
                     arrow.animate().cancel();
                     arrow.setVisibility(VISIBLE);
                     arrow.setAlpha(Math.min(1, p * 1.6f));
-                    arrow.setTranslationY(-arrow.getHeight() + threshold * .68f * Math.min(1.35f, p));
-                    arrow.setRotation(270 * Math.min(1, p));
+                    float progress = Math.min(1f, p);
+                    float stretch = .32f * (1f - (float)Math.exp(-Math.max(0, p - 1f) * 1.8f));
+                    float scale = .68f + .32f * progress + .14f * stretch;
+                    arrow.setScaleX(scale);
+                    arrow.setScaleY(scale);
+                    arrow.setTranslationY(-arrow.getHeight() + threshold * .68f * (progress + stretch));
+                    arrow.setRotation(270f * progress + 110f * stretch);
                     arrow.setContentDescription(armed ? "Suelta para recargar" : "Desliza para recargar");
                 }
             } else if (action == MotionEvent.ACTION_UP) {
@@ -97,20 +112,56 @@ final class PullRefreshLayout extends FrameLayout {
                     cancel.setAction(MotionEvent.ACTION_CANCEL);
                     super.dispatchTouchEvent(cancel);
                     cancel.recycle();
+                    startRefresh();
                     refresh.run();
+                    return true;
                 }
                 reset();
-                if (reload) return true;
             }
         }
         return super.dispatchTouchEvent(event);
     }
 
+    private void startRefresh() {
+        gesture++;
+        tracking = pulling = checking = armed = false;
+        started = SystemClock.uptimeMillis();
+        arrow.setContentDescription("Recargando");
+        arrow.animate().translationY(threshold * .16f).scaleX(1f).scaleY(1f)
+                .setInterpolator(new OvershootInterpolator(.9f)).setDuration(240).start();
+        spin = ObjectAnimator.ofFloat(arrow, ROTATION, arrow.getRotation(), arrow.getRotation() + 360f);
+        spin.setInterpolator(new LinearInterpolator());
+        spin.setDuration(760);
+        spin.setRepeatCount(ValueAnimator.INFINITE);
+        if (ValueAnimator.areAnimatorsEnabled()) spin.start();
+        postDelayed(dismiss, 15000);
+    }
+
+    void finishRefresh() {
+        if (spin == null) return;
+        removeCallbacks(dismiss);
+        postDelayed(dismiss, Math.max(0, 360 - (SystemClock.uptimeMillis() - started)));
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        reset();
+        arrow.animate().cancel();
+        arrow.setVisibility(INVISIBLE);
+        super.onDetachedFromWindow();
+    }
+
     void reset() {
+        removeCallbacks(dismiss);
+        if (spin != null) {
+            spin.cancel();
+            spin = null;
+        }
         gesture++;
         tracking = pulling = checking = armed = false;
         if (arrow.getVisibility() == VISIBLE) {
-            arrow.animate().translationY(-arrow.getHeight()).alpha(0).setDuration(180)
+            arrow.animate().cancel();
+            arrow.animate().translationY(-arrow.getHeight()).alpha(0).scaleX(.72f).scaleY(.72f)
+                    .setInterpolator(new DecelerateInterpolator()).setDuration(210)
                     .withEndAction(() -> arrow.setVisibility(INVISIBLE)).start();
         }
     }

@@ -43,3 +43,56 @@ test "background timeout is cancelled on restore and respects hibernate_secs" (s
         assert !reconcile(mut l, 0)
     }
 }
+
+test "closing on Settings preserves tabs, favorites and text smoothing" {
+    provide { std.sys.MemFs } {
+        let s = fresh()
+        apply(mut s, 10, 0, "https://example.org/")
+        apply(mut s, 8, 0, "")
+        apply(mut s, 10, 0, "gl://settings")
+        apply(mut s, 37, 0, "subpixel_text=true")
+        apply(mut s, 8, 0, "")
+        assert valid(s)
+        save("session.json", s)?
+        let restored = load("session.json")
+        assert restored.settings.subpixel_text && active(restored) == active(s)
+        assert restored.spaces[0].tabs.len() == 2 && restored.favorites.len() == 7
+        apply(mut s, 37, 0, "restore_tabs=false")
+        save("session.json", s)?
+        assert s.spaces[0].tabs.len() == 2
+        let clean = load("session.json")
+        assert valid(clean) && !clean.setup_pending && !clean.settings.restore_tabs
+        assert clean.settings.subpixel_text && clean.spaces[0].tabs.is_empty()
+        assert std.json.encode(clean.favorites) == std.json.encode(restored.favorites)
+        apply(mut s, 37, 0, "save_settings=false")
+        save("session.json", s)?
+        let defaults = load("session.json")
+        assert !defaults.settings.subpixel_text && s.settings.subpixel_text
+        assert !defaults.settings.save_settings && !defaults.settings.restore_tabs
+        assert std.json.encode(defaults.favorites) == std.json.encode(s.favorites)
+    }
+}
+
+test "clear and favorite actions respect tab identities" {
+    let s = fresh()
+    for url in ["https://a.org/", "https://b.org/", "https://c.org/", "https://d.org/"] {
+        apply(mut s, 10, 0, url)
+    }
+    apply(mut s, 5, 0, "")
+    apply(mut s, 54, 1, "")
+    apply(mut s, 54, 2, "")
+    assert s.favorites.len() == MAX_FAVORITES
+    apply(mut s, 56, 3, "7")
+    assert s.spaces[0].tabs[2].favorite.is_empty()
+    assert s.favorites[7].url == "https://d.org/"
+    apply(mut s, 35, 2, "")
+    apply(mut s, 53, 0, "")
+    assert valid(s) && s.split_tab == 0 && s.closed.len() == 1
+    assert s.spaces[0].tabs.len() == 3 && s.spaces[0].tabs[0].pinned
+    assert s.favorites.len() == MAX_FAVORITES && active(s) == 4
+    let next = s.clone()
+    apply(mut next, 2, 0, "")
+    apply(mut next, 1, 0, "")
+    merge_window(mut s, move next)
+    assert active(s) == 4 && valid(s)
+}

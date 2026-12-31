@@ -1,6 +1,7 @@
 #include "webview.hpp"
 #include <commctrl.h>
 #include "chrome.hpp"
+#include "live.hpp"
 
 static HANDLE lockFile = INVALID_HANDLE_VALUE;
 static int lastTabRowAdded = -1;
@@ -56,23 +57,25 @@ static bool promptSyncFile(bool save, wstring &outPath) {
     return ok;
 }
 
-static void copyTextToClipboard(const wstring &text) {
-    if (text.empty() || !OpenClipboard(win))
-        return;
-    EmptyClipboard();
+static bool copyTextToClipboard(const wstring &text) {
+    if (text.empty())
+        return false;
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (mem) {
-        void *p = GlobalLock(mem);
-        if (p) {
-            memcpy(p, text.c_str(), bytes);
-            GlobalUnlock(mem);
-            SetClipboardData(CF_UNICODETEXT, mem);
-        } else {
-            GlobalFree(mem);
+    if (!mem)
+        return false;
+    bool copied = false;
+    if (void *p = GlobalLock(mem)) {
+        memcpy(p, text.c_str(), bytes);
+        GlobalUnlock(mem);
+        if (OpenClipboard(win)) {
+            copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem);
+            CloseClipboard();
         }
     }
-    CloseClipboard();
+    if (!copied)
+        GlobalFree(mem);
+    return copied;
 }
 
 // Puts the keyboard where the user expects it: the text field on screen, else the page, else the window.
@@ -302,16 +305,22 @@ static void layoutPanelOnly() {
     if (!panel || IsIconic(win))
         return;
     static PaneState splitState, peekState;
-    RectF a = cardRect(), b;
+    RectF a = cardRect(true), b;
     const bool windowRound = windowFloating();
     laidOutSplit = splitActive();
-    const bool flush = chromeShown() && !laidOutSplit && activeCardPadding() <= 0.5f;
-    const float radius = cardRadius();
+    const bool flush = sidebar && !laidOutSplit && activeCardPadding() <= 0.5f;
+    const float radius = sidebar ? cardRadius() : (windowRound ? 7.f : 0.f);
     if (laidOutSplit) {
-        splitPanes(cardRect(), a, b);
+        splitPanes(cardRect(true), a, b);
         splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
     }
     auto holes = chromeHoles();
+    if (!sidebar) {
+        if (!isHorizontal() && side > activeCardPadding())
+            holes.push_back({{sidebarOriginX(), 0, side, height}, 0});
+        if (cardRect().Y > a.Y)
+            holes.push_back({{0, 0, width, cardRect().Y}, 0});
+    }
     placePane(panel, controller.Get(), a, radius, flush, holes, panelState, windowRound);
     if (laidOutSplit)
         placePane(splitPanel, splitController.Get(), b, radius, false, holes, splitState, windowRound);
@@ -329,7 +338,7 @@ static void watchEdges() {
     // Watch for the pointer only in the active window, while there is hidden chrome it can bring back.
     static bool watching = false;
     // A maximised page can reach the top of the screen, so the drag strip there needs watching too.
-    const bool watch = windowActive && (sidebar ? !isHorizontal() && IsZoomed(win) : settingsState.sidebarAutoReveal);
+    const bool watch = windowActive && ((!isHorizontal() && (IsZoomed(win) || !sidebar)) || (!sidebar && settingsState.sidebarAutoReveal));
     if (watch != watching) {
         watching = watch;
         if (watch)
@@ -752,6 +761,9 @@ static void openTabContextMenu(int tabIdx, float x, float y) {
     auto &t = tabs[tabIdx];
     vector<ContextItem> items;
     items.push_back({5, tabIdx, t.pinned ? L"Unpin tab" : L"Pin tab", L"", L"\uE718", false});
+    if (allowed(t.url))
+        items.push_back({ACT_TAB_FAVORITE, tabIdx, savedFavorite(t) ? T(L"Remove favorite") : T(L"Add favorite"),
+                         tabIdx == selected ? L"Ctrl D" : L"", L"\uE734"});
     items.push_back({ACT_TAB_DUP, tabIdx, L"Duplicate tab", L"", L"\uE8C8", false});
     items.push_back({ACT_TAB_COPY_URL, tabIdx, L"Copy URL", L"", L"\uE71B", false});
     if (const TabAudio audio = tabAudio(tabIdx))
@@ -764,16 +776,20 @@ static void openTabContextMenu(int tabIdx, float x, float y) {
         items.push_back({35, tabIdx, splitActive() && t.id == splitTabId ? L"Close split view" : L"Open in split view",
                          L"", L"\uE740", false});
     items.push_back({ACT_TAB_PEEK, tabIdx, L"Open in Glance", L"", L"\uE8A7", false});
+    ContextItem move{ACT_SUBMENU, 0, T(L"Move to"), L"", L"\uE8B7"};
+    move.children.push_back({ACT_MENU_BACK, 0, T(L"Back"), L"", L"\uE72B"});
     for (int si = 0; si < int(spaces.size()); si++) {
         if (si != space)
-            items.push_back({ACT_TAB_MOVE_SPACE, tabIdx, L"Move to " + spaces[si].name, std::to_wstring(si),
+            move.children.push_back({ACT_TAB_MOVE_SPACE, tabIdx, spaces[si].name, std::to_wstring(si),
                              L"\uE81E", false});
     }
     for (auto &f : folders) {
         if (t.folderId != f.id)
-            items.push_back({ACT_TAB_MOVE_FOLDER, tabIdx, L"Folder → " + f.name, std::to_wstring(f.id),
+            move.children.push_back({ACT_TAB_MOVE_FOLDER, tabIdx, T(L"Folder") + wstring(L" · ") + f.name, std::to_wstring(f.id),
                              L"\uE8B7", false});
     }
+    if (move.children.size() > 1)
+        items.push_back(std::move(move));
     items.push_back({2, tabIdx, L"Close tab", L"", L"\uE711", true});
     openContextMenu(x, y, std::move(items));
 }
@@ -862,6 +878,7 @@ static void click(int a, int i) {
             showPopover(shieldOpen);
         break;
     case ACT_DL_TOGGLE:
+        dlFirst = 0;
         downloadsOpen = !downloadsOpen;
         if (downloadsOpen)
             showPopover(downloadsOpen);
@@ -919,9 +936,39 @@ static void click(int a, int i) {
         if (i >= 0 && i < int(tabs.size()))
             enqueue(Event(45, U(i)));
         break;
+    case ACT_NEW_WINDOW: {
+        wchar_t exe[32768]{};
+        if (GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)))) {
+            STARTUPINFOW info{};
+            info.cb = sizeof(info);
+            PROCESS_INFORMATION process{};
+            if (CreateProcessW(exe, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &info, &process)) {
+                CloseHandle(process.hThread);
+                CloseHandle(process.hProcess);
+            }
+        }
+        break;
+    }
+    case ACT_CLEAR_TABS:
+        enqueue(Event(53));
+        break;
+    case ACT_TAB_FAVORITE:
+        if (i >= 0 && i < int(tabs.size())) {
+            if (favs.size() >= 8 && !savedFavorite(tabs[i])) {
+                vector<ContextItem> items{{ACT_NONE, 0, T(L"Replace a favorite"), L"", L"\uE734"}};
+                for (int f = 0; f < int(favs.size()); ++f)
+                    items.push_back({ACT_REPLACE_FAVORITE, i, favs[f].name, std::to_wstring(f), L"\uE735"});
+                openContextMenu(mx/dpi, my/dpi, std::move(items));
+            } else
+                enqueue(Event(54, U(i)));
+        }
+        break;
     case ACT_TAB_COPY_URL:
-        if (i >= 0 && i < int(tabs.size()))
-            copyTextToClipboard(tabs[i].url);
+        if (i >= 0 && i < int(tabs.size()) && copyTextToClipboard(tabs[i].url)) {
+            copiedTab = tabs[i].id;
+            urlCopiedUntilSec = nowSec() + 1.1;
+            SetTimer(win, TIMER_REPAINT, 1150, nullptr);
+        }
         break;
     case ACT_ZOOM_RESET:
         stepZoom(0);
@@ -1017,7 +1064,9 @@ static void click(int a, int i) {
                 openPeek(item.extra);
                 break;
             }
-            if (item.action == ACT_TAB_MOVE_FOLDER) {
+            if (item.action == ACT_REPLACE_FAVORITE) {
+                enqueue(Event(56, U(item.index), item.extra));
+            } else if (item.action == ACT_TAB_MOVE_FOLDER) {
                 wstring payload = std::to_wstring(item.index) + L",1," + item.extra;
                 enqueue(Event(28, U(item.index), payload));
             } else if (item.action == ACT_TAB_MOVE_SPACE) {
@@ -1070,6 +1119,12 @@ static void click(int a, int i) {
         if (i >= 0 && i < int(settingsState.allowlist.size()))
             enqueue(Event(38, 0, settingsState.allowlist[i]));
         redraw();
+        break;
+    case ACT_SAVE_SETTINGS:
+        toggleSetting(&SettingsState::saveSettings);
+        break;
+    case ACT_RESTORE_TABS:
+        toggleSetting(&SettingsState::restoreTabs);
         break;
     case ACT_SUBPIXEL_TEXT:
         toggleSetting(&SettingsState::subpixelText);
@@ -1513,6 +1568,7 @@ static bool finishDrag(bool drop) {
         if (isHorizontal())
             hTabWidthSprings.clear();
         if (drop && from >= 0 && from < int(tabs.size()) && tabs[from].id == dragTabId &&
+            tabs[from].pinned == dragDropPinned &&
             (!isHorizontal() || from != to))
             enqueue(Event(28, U(from),
                           std::to_wstring(to) + (dragDropPinned ? L",1," : L",0,") + std::to_wstring(dragDropFolder)));
@@ -1573,7 +1629,7 @@ static void armAutoHide(HWND h) {
 // so this runs for non-client moves too.
 static void edgeHover(HWND h, int x, int y) {
     // The strip under the top edge grows into a comfortable drag handle while the pointer is on it.
-    setTopEdgeHover(!mode && chromeShown() && !isHorizontal() &&
+    setTopEdgeHover(!mode && !isHorizontal() &&
                     y <= px(topEdgeHover ? TOP_GRAB + 2.f : 10.f));
     if (mode || sidebar || !settingsState.sidebarAutoReveal)
         return;
@@ -1612,6 +1668,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_NCACTIVATE:
         windowActive = w != 0;
+        if (!windowActive) {
+            closeContextMenu();
+            setTopEdgeHover(false);
+        }
         watchEdges();
         // Update activation state without letting DefWindowProc paint the classic dark caption bar over acrylic.
         return DefWindowProcW(h, m, w, -1);
@@ -1781,7 +1841,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         if (w == TIMER_KEEP) {
-            keepTick();
+            if (!live::locked)
+                keepTick();
             return 0;
         }
         if (w == TIMER_RESTORE) {
@@ -1809,6 +1870,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == TIMER_FIND_DEBOUNCE && findOpen) {
             runFind(true, true);
         }
+        return 0;
+    case live::changed:
+        if (queue.empty() || queue.back().code != 55)
+            enqueue(Event(55));
         return 0;
     case WM_GL_LAN_IMPORT: {
         auto path = lan::getImportPath();
@@ -1972,6 +2037,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             redraw();
             return 0;
         }
+        if (downloadsOpen && over(dlPopRect)) {
+            dlFirst = std::clamp(dlFirst + (wheelDelta < 0 ? 1 : -1), 0, std::max(0, int(downloads::items.size()) - dlRows));
+            redraw();
+            return 0;
+        }
         if (contextOpen) {
             menuFocus = -1;
             menuFirst = std::clamp(menuFirst + (wheelDelta < 0 ? 2 : -2), 0, int(contextItems.size()) - menuRows);
@@ -2029,9 +2099,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_LBUTTONUP:
         finishDrag(true);
         return 0;
+    case WM_CANCELMODE:
+        closeContextMenu();
+        break;
     case WM_CAPTURECHANGED:
         if (HWND(l) != h) {
-            if (menuRequest)
+            if (contextOpen)
                 closeContextMenu();
             finishDrag(false);
         }
@@ -2045,7 +2118,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         kbFocus = {};
         welcome::focus = -1;
         int i = atPoint(x, y);
-        if (menuRequest && !contextRect.Contains(x / dpi, y / dpi)) {
+        if (contextOpen && !contextRect.Contains(x / dpi, y / dpi)) {
             closeContextMenu();
             return 0;
         }
@@ -2080,6 +2153,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         auto item = hits[i];
+        if (contextOpen && item.action != ACT_CTX_ITEM)
+            return 0;
         if (item.action == ACT_SET_CORNER_NODE && item.index >= 0 && item.index < int(settingsState.bgColors.size())) {
             selectedCornerIdx = item.index;
             syncPickerFromCorner(item.index);
@@ -2214,13 +2289,19 @@ static bool adoptOldFolder() {
     return false;
 }
 
+// Replace only after Blood has closed a complete snapshot on the same volume.
+extern "C" bool gl_replace(Bytes path, size_t n) {
+    auto dest = wide(path, n);
+    return MoveFileExW((dest + L".tmp").c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
 extern "C" bool gl_start(Bytes path, size_t n) {
     QueryPerformanceFrequency(&qpcFreq);
     updateAnimPref();
     folder = wide(path, n);
     if (!adoptOldFolder())
         return false;
-    lockFile = CreateFileW((folder + L"\\session.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+    lockFile = CreateFileW((folder + L"\\session.lock").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lockFile == INVALID_HANDLE_VALUE) {
         auto old = FindWindowW(L"GLBrowser", nullptr);
@@ -2271,7 +2352,7 @@ extern "C" bool gl_start(Bytes path, size_t n) {
     fonts();
     restorePlacement();
     layout();
-    return true;
+    return live::open(lockFile);
 }
 
 extern "C" void gl_begin(U w, U i, U flags) {
@@ -2365,7 +2446,10 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
         return;
     case 45: { // Settings JSON
         bool before = settingsState.transparency;
+        bool oldLinks = settingsState.glanceLinks;
         parseSettingsJson(urlUtf8);
+        if (web && oldLinks != settingsState.glanceLinks)
+            setLinkMode(web.Get());
         if (win && before != settingsState.transparency)
             applyGlass(win);
         return;
@@ -2391,6 +2475,12 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
 }
 
 extern "C" void gl_present() {
+    // All controllers using the same WebView2 profile must start with identical flags.
+    if (!live::model->configured) {
+        live::model->subpixel = settingsState.subpixelText;
+        live::model->configured = true;
+    }
+    runtimeSubpixel = live::model->subpixel;
     if (welcome::active) {
         if (!IsWindowVisible(win)) {
             welcome::started = nowSec();
@@ -2520,6 +2610,14 @@ static bool runAccelerator(UINT k) {
         return true;
     }
     switch (k) {
+    case 'D':
+        if (!shift && current() && !settingsTabActive()) {
+            if (mode)
+                palette(0);
+            click(ACT_TAB_FAVORITE, selected);
+            return true;
+        }
+        break;
     case VK_OEM_PLUS:
     case VK_ADD:
         stepZoom(10);
@@ -2531,6 +2629,9 @@ static bool runAccelerator(UINT k) {
     case '0':
     case VK_NUMPAD0:
         stepZoom(0);
+        return true;
+    case 'N':
+        click(ACT_NEW_WINDOW, 0);
         return true;
     case VK_OEM_COMMA:
         click(ACT_OPEN_SETTINGS, -1);
@@ -2595,6 +2696,37 @@ static void pump() {
     DispatchMessageW(&msg);
 }
 
+// Ask the outgoing view for its last frame before closing it. Bound the wait
+// even when Chromium is suspended or the renderer is unresponsive.
+static void live::sendPosition(Window &to, ICoreWebView2 *view, U tab, bool muted) {
+    if (!view || tab != to.primary)
+        return;
+    struct Result { bool ready = false; U position = 0; };
+    auto result = std::make_shared<Result>();
+    const U url = fnv1a64(utf8(sourceOf(view)));
+    auto hr = view->ExecuteScript(LR"JS((()=>{
+const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+if(!v||!v.readyState)return 0;
+const t=2+2*Math.round(v.currentTime*1000)+Number(!v.paused);v.pause();return t})())JS",
+        Callback<ICoreWebView2ExecuteScriptCompletedHandler>([result](HRESULT hr, LPCWSTR json) -> HRESULT {
+            if (SUCCEEDED(hr) && json)
+                result->position = _wcstoui64(json, nullptr, 10);
+            result->ready = true;
+            return S_OK;
+        }).Get());
+    if (FAILED(hr))
+        return;
+    auto deadline = GetTickCount64() + 150;
+    SetTimer(win, TIMER_SCROLL_GUARD, 150, nullptr);
+    while (!result->ready && GetTickCount64() < deadline)
+        pump();
+    KillTimer(win, TIMER_SCROLL_GUARD);
+    if (result->position >= 2) {
+        to.incoming = {tab, url, result->position / 2 - 1, bool(result->position % 2), muted};
+        PostMessageW(to.hwnd, changed, 0, 0);
+    }
+}
+
 // Reads the live page: returns its scroll, and leaves the rest in leftState and leftHold.
 static U captureState(U patience = 180) {
     leftState.clear();
@@ -2648,6 +2780,7 @@ static void shootLive() {
 
 extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsigned char *title,
                      size_t m) {
+    live::unlock();
     while (queue.empty())
         pump();
     auto e = std::move(queue.front());
@@ -2665,6 +2798,10 @@ extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsig
         if (sleeping && web && !leftState.empty())
             shootLive();
     }
+    live::lock();
+    // Discard metadata queued before another window took this particular view.
+    if (e.code == 30 && live::other(e.owner))
+        e.code = 55;
     *index = e.index;
     *id = e.owner;
     *y = e.y;
@@ -2682,6 +2819,7 @@ extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsig
 
 extern "C" void gl_finish() {
     savePlacement();
+    live::close();
     KillTimer(win, TIMER_ANIM);
     KillTimer(win, TIMER_AUTOREVEAL_HIDE);
     KillTimer(win, TIMER_FIND_DEBOUNCE);

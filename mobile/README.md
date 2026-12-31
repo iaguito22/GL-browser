@@ -19,6 +19,8 @@ The first regular launch draws the GL mark over the loading start page. Returnin
   - Borderless grouped dark Menu Sheet with `onInterceptTouchEvent` + `VelocityTracker` drag-to-dismiss
   - Minimal History-only New Tab page customizable in Site Settings (`Show History on New Tab` / `Show Favorites on New Tab`)
 
+Pulling down on a page animates the reload control until loading finishes. The app requires a user gesture for media and loads the shared YouTube policy on YouTube pages. A secure foreground page can request a protected media identifier through Android WebView. GL asks before granting that resource to the current origin.
+
 ## Build
 
 ```powershell

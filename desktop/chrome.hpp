@@ -15,6 +15,7 @@ constexpr int ACT_PEEK_CLOSE = 158;
 constexpr int ACT_SPLIT_CLOSE = 159;
 constexpr int ACT_OPEN_FIND = 160;
 constexpr int ACT_FOLDER_MENU = 161;
+constexpr int ACT_NEW_WINDOW = 162;
 constexpr int ACT_CTX_ITEM = 170;
 constexpr int ACT_OPEN_SETTINGS = 171;
 constexpr int ACT_OPEN_NEW_FOLDER = 172;
@@ -33,6 +34,12 @@ constexpr int ACT_TAB_DUP = 184;
 constexpr int ACT_TAB_COPY_URL = 185;
 constexpr int ACT_TAB_MOVE_SPACE = 186;
 constexpr int ACT_ZOOM_RESET = 187;
+constexpr int ACT_CLEAR_TABS = 188;
+constexpr int ACT_TAB_FAVORITE = 189;
+constexpr int ACT_REPLACE_FAVORITE = 190;
+static bool savedFavorite(const Page &p) {
+    return !p.favorite.empty() || std::any_of(favs.begin(), favs.end(), [&](auto &f) { return f.url == p.url; });
+}
 
 constexpr int ACT_HIST_OPEN_ROW = 191;
 constexpr int ACT_HIST_DEL_ROW = 192;
@@ -49,6 +56,7 @@ static int renameSpaceIdx = 0;
 static bool hadBlurOverlayLastFrame = false;
 static RectF historyRect{};
 static RectF dlPopRect{};
+static int dlFirst = 0, dlRows = 1;
 static RectF shieldPopRect{};
 static vector<int> filteredHistoryIndices;
 
@@ -115,9 +123,9 @@ static void closeContextMenu() {
     contextOpen = false;
     contextItems.clear();
     contextParents.clear();
+    if (GetCapture() == win)
+        ReleaseCapture();
     if (menuDeferral) {
-        if (GetCapture() == win)
-            ReleaseCapture();
         auto done = std::move(menuDeferral);
         menuRequest.Reset();
         done->Complete();
@@ -127,16 +135,13 @@ static void closeContextMenu() {
 static void openContextMenu(float x, float y, vector<ContextItem> items) {
     if (items.empty())
         return;
-    float menuW = isHorizontal() ? 214.f : std::min(214.f, std::max(172.f, side - 16.f));
+    float menuW = std::min(258.f, std::max(160.f, width - 16.f));
     menuFirst = 0;
     menuFocus = -1;
     const float top = isHorizontal() && !menuRequest ? HORIZ_BAR_H + 6.f : 8.f;
-    menuRows = std::clamp(int((height - top - 24.f) / 29.f), 1, int(items.size()));
-    float menuH = 12.f + menuRows * 29.f;
-    float minX = isHorizontal() ? 8.f : (sidebarOriginX() + 8.f);
-    float maxX = isHorizontal() ? std::max(8.f, width - menuW - 8.f)
-                                : std::max(minX, sidebarOriginX() + side - menuW - 8.f);
-    float mx0 = std::clamp(x, minX, maxX);
+    menuRows = std::clamp(int((height - top - 24.f) / 33.f), 1, int(items.size()));
+    float menuH = 12.f + menuRows * 33.f;
+    float mx0 = std::clamp(x, 8.f, std::max(8.f, width - menuW - 8.f));
     float my0 = std::clamp(y, top, std::max(top, height - menuH - 12.f));
     if (menuRequest) {
         menuW = std::min(288.f, width - 16.f);
@@ -147,6 +152,7 @@ static void openContextMenu(float x, float y, vector<ContextItem> items) {
     contextItems = std::move(items);
     shieldOpen = downloadsOpen = false;
     showPopover(contextOpen);
+    SetCapture(win);
 }
 static void openSpaceContextMenu(int spaceIdx, float x, float y) {
     if (spaceIdx < 0 || spaceIdx >= int(spaces.size()))
@@ -158,6 +164,7 @@ static void openSpaceContextMenu(int spaceIdx, float x, float y) {
             items.push_back({3, i, lbl, L"", spaceIconGlyph(spaceIconIndex(i)), false});
         }
     }
+    items.push_back({ACT_NEW_WINDOW, 0, T(L"New window"), L"Ctrl N", L"\uE78B"});
     if (spaces.size() < 9)
         items.push_back({7, 0, T(L"New Space"), L"", L"\uE710", false});
     items.push_back({ACT_SPACE_RENAME, spaceIdx, T(L"Rename Space"), L"", L"\uE70F", false});
@@ -238,9 +245,8 @@ static void suggestions() {
         }
         if (current()) {
             add(paused ? 16 : 15, 0, paused ? L"Wake tab" : L"Hibernate tab", L"Ctrl + H", L"\uE708");
-            add(5, selected, tabs[selected].pinned ? L"Unpin tab" : L"Pin tab", L"Pinned folder", L"\uE718");
-            bool saved = !tabs[selected].favorite.empty() || std::any_of(favs.begin(), favs.end(), [](auto &p) { return p.url == tabs[selected].url; });
-            if (saved || favs.size() < 8)
+            bool saved = savedFavorite(tabs[selected]);
+            if (allowed(tabs[selected].url) && (saved || favs.size() < 8))
                 add(8, 0, saved ? L"Remove favorite" : L"Add favorite", L"Ctrl + D", L"\uE734");
             if (actions || !q.empty()) {
                 for (int i = 0; i < int(tabs.size()); i++) {
@@ -573,77 +579,80 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     label(ctx, L"Privacy settings", fullBtn, 10.5f, accCol, true, true);
 }
 
+static void menuSurface(ID2D1DeviceContext *ctx, const RectF &r, int slot) {
+    drawFrostedSurface(ctx, r, 14.f, slot, surface(), surface(.25f, .94f), surface(.8f, .97f),
+                       0x20ffffff, 0x10ffffff);
+}
 static void computeDownloadsPopRect() {
-    float h = downloads::items.empty() ? 108.f : std::min(300.f, 82.f + float(downloads::items.size()) * 54.f);
-    if (isHorizontal() || side < 160.f) {
-        dlPopRect = {std::max(10.f, width - 276.f), isHorizontal() ? HORIZ_BAR_H + 6.f : 12.f, 264.f, h};
-    } else {
-        dlPopRect = {sidebarOriginX() + 10.f, std::max(16.f, height - 52.f - h), std::max(180.f, side - 20.f), h};
-    }
+    int count = int(downloads::items.size());
+    dlRows = std::clamp(int((height - 124.f) / 58.f), 1, 5);
+    dlFirst = std::clamp(dlFirst, 0, std::max(0, count - dlRows));
+    float h = count ? 54.f + std::min(count, dlRows)*58.f : 132.f;
+    float w = std::min(324.f, width - 20.f);
+    float x = isHorizontal() || isRightSidebar() ? width - w - 10.f : 10.f;
+    dlPopRect = {x, isHorizontal() ? HORIZ_BAR_H + 6.f : std::max(10.f, height - 52.f - h), w, h};
 }
 
 static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
-    DWORD accCol = activeAccentColor();
+    const auto &list = downloads::items;
+    DWORD accent = activeAccentColor();
     RectF pop = dlPopRect;
-    Fade fade(ctx, pop, popSpring.pos, isHorizontal() ? -8.f : 8.f);
+    Fade fade(ctx, pop, popSpring.pos, isHorizontal() ? -6.f : 6.f);
     hit(pop, ACT_NONE);
-    drawFrostedSurface(ctx, pop, 12.f, 1, surface(), surface(.1f, .92f), surface(.95f, .94f));
-
-    glyph(ctx, L"\uE896", pop.X + 20.f, pop.Y + 20.f, 14.f, accCol);
-    label(ctx, L"Downloads", {pop.X + 35.f, pop.Y + 8.f, 110.f, 24.f}, 13.f, white, true);
-    if (!downloads::items.empty()) {
-        RectF clr{pop.GetRight() - 88.f, pop.Y + 9.f, 78.f, 22.f};
-        hit(clr, ACT_DL_CLEAR);
-        box(ctx, clr, 6.f, clr.Contains(mx / dpi, my / dpi) ? 0x22ffffff : 0x10ffffff);
-        label(ctx, L"Clear done", clr, 10.f, muted, true, true);
+    menuSurface(ctx, pop, 1);
+    label(ctx, T(L"Downloads"), {pop.X + 16.f, pop.Y, pop.Width - 116.f, 44.f}, 14.f, white, true);
+    if (std::any_of(list.begin(), list.end(), [](const auto &d) { return d.state != 0; })) {
+        RectF clear{pop.GetRight() - 94.f, pop.Y + 9.f, 84.f, 26.f};
+        hit(clear, ACT_DL_CLEAR);
+        if (over(clear))
+            box(ctx, clear, 8.f, scaleAlpha(accent, .14f));
+        label(ctx, T(L"Clear done"), clear, 11.5f, accent, true, true);
     }
-    line(ctx, pop.X + 10.f, pop.Y + 38.f, pop.GetRight() - 10.f, pop.Y + 38.f, 0x1cffffff);
-
-    if (downloads::items.empty()) {
-        label(ctx, L"No downloads yet", {pop.X, pop.Y + 46.f, pop.Width, 48.f}, 12.f, dim, false, true);
+    line(ctx, pop.X + 15.f, pop.Y + 43.f, pop.GetRight() - 15.f, pop.Y + 43.f, 0x16ffffff);
+    if (list.empty()) {
+        float cx = pop.X + pop.Width*.5f;
+        dot(ctx, cx, pop.Y + 73.f, 17.f, scaleAlpha(accent, .12f));
+        glyph(ctx, L"\uE896", cx, pop.Y + 73.f, 16.f, accent);
+        label(ctx, T(L"No downloads yet"), {pop.X, pop.Y + 94.f, pop.Width, 24.f}, 12.f, muted, false, true);
         return;
     }
-
-    float y = pop.Y + 44.f;
-    for (int i = 0; i < int(downloads::items.size()) && y + 50.f <= pop.GetBottom() - 6.f; i++) {
-        const auto &it = downloads::items[i];
-        RectF row{pop.X + 8.f, y, pop.Width - 16.f, 48.f};
-        box(ctx, row, 8.f, 0x10ffffff, 0x14ffffff);
-        label(ctx, it.filename, {row.X + 10.f, row.Y + 4.f, row.Width - 74.f, 20.f}, 11.5f, white, true);
-        wstring meta;
-        if (it.state == 0) {
-            meta = downloads::formatBytes(it.received);
-            if (it.total > 0)
-                meta += L" / " + downloads::formatBytes(it.total);
-        } else if (it.state == 2) {
-            meta = L"Complete · " + downloads::formatBytes(it.received);
-        } else {
-            meta = L"Interrupted";
+    for (int i = dlFirst; i < std::min(int(list.size()), dlFirst + dlRows); ++i) {
+        const auto &it = list[i];
+        RectF row{pop.X + 7.f, pop.Y + 48.f + 58.f*(i-dlFirst), pop.Width - 14.f, 54.f};
+        if (over(row))
+            box(ctx, row, 10.f, 0x0effffff);
+        const bool done = it.state == 2, downloading = it.state == 0;
+        DWORD tint = downloading ? accent : done ? 0xff81d9b8 : 0xffff9891;
+        dot(ctx, row.X + 22.f, row.Y + 26.f, 15.f, scaleAlpha(tint, .12f));
+        glyph(ctx, downloading ? L"\uE896" : done ? L"\uE73E" : L"\uE7BA",
+              row.X + 22.f, row.Y + 26.f, 13.f, tint);
+        const float tx = row.X + 46.f, tw = row.Width - (done ? 113.f : 84.f);
+        label(ctx, it.filename, {tx, row.Y + 5.f, tw, 21.f}, 12.5f, white, true);
+        wstring meta = downloading ? downloads::formatBytes(it.received)
+                       : done ? wstring(T(L"Complete")) + L" · " + downloads::formatBytes(it.received)
+                              : T(L"Interrupted");
+        if (downloading && it.total > 0)
+            meta += L" / " + downloads::formatBytes(it.total);
+        label(ctx, meta, {tx, row.Y + 25.f, tw, 17.f}, 11.f, muted);
+        auto action = [&](float offset, int id, const wchar_t *icon) {
+            RectF btn{row.GetRight() - offset, row.Y + 13.f, 28.f, 28.f};
+            hit(btn, id, i);
+            if (over(btn))
+                box(ctx, btn, 8.f, 0x1affffff);
+            glyph(ctx, icon, btn.X + 14.f, btn.Y + 14.f, 12.f, over(btn) ? white : muted);
+        };
+        if (downloading) {
+            float prog = it.total > 0 ? std::clamp(float(double(it.received)/it.total), .01f, 1.f) : .35f;
+            box(ctx, {tx, row.Y + 45.f, tw, 2.5f}, 1.25f, 0x20ffffff);
+            box(ctx, {tx, row.Y + 45.f, tw*prog, 2.5f}, 1.25f, accent);
+            action(32, ACT_DL_CANCEL, L"\uE711");
+        } else if (done) {
+            action(62, ACT_DL_OPEN, L"\uE8A7");
+            action(32, ACT_DL_FOLDER, L"\uE8B7");
         }
-        label(ctx, meta, {row.X + 10.f, row.Y + 23.f, row.Width - 74.f, 16.f}, 10.f,
-              it.state != 0 && it.state != 2 ? 0xffff8f8a : muted);
-
-        if (it.state == 0) {
-            float prog = it.total > 0 ? std::clamp(float(double(it.received) / double(it.total)), 0.04f, 1.f)
-                                      : 0.35f;
-            box(ctx, {row.X + 10.f, row.GetBottom() - 6.f, row.Width - 20.f, 3.f}, 1.5f, 0x22ffffff);
-            box(ctx, {row.X + 10.f, row.GetBottom() - 6.f, (row.Width - 20.f) * prog, 3.f}, 1.5f, accCol);
-            RectF cb{row.GetRight() - 28.f, row.Y + 11.f, 22.f, 22.f};
-            hit(cb, ACT_DL_CANCEL, i);
-            box(ctx, cb, 6.f, cb.Contains(mx / dpi, my / dpi) ? 0x36ff5f57 : 0x16ffffff);
-            glyph(ctx, L"\uE711", cb.X + 11.f, cb.Y + 11.f, 9.5f, white);
-        } else if (it.state == 2) {
-            RectF ob{row.GetRight() - 56.f, row.Y + 11.f, 24.f, 24.f};
-            RectF fb{row.GetRight() - 28.f, row.Y + 11.f, 24.f, 24.f};
-            hit(ob, ACT_DL_OPEN, i);
-            hit(fb, ACT_DL_FOLDER, i);
-            box(ctx, ob, 6.f, ob.Contains(mx / dpi, my / dpi) ? 0x26ffffff : 0x14ffffff);
-            box(ctx, fb, 6.f, fb.Contains(mx / dpi, my / dpi) ? 0x26ffffff : 0x14ffffff);
-            glyph(ctx, L"\uE8A7", ob.X + 12.f, ob.Y + 12.f, 10.5f, white);
-            glyph(ctx, L"\uE8B7", fb.X + 12.f, fb.Y + 12.f, 10.5f, muted);
-        }
-        y += 54.f;
     }
+    drawOverlayScrollbar(ctx, pop.GetRight(), pop.Y + 48.f, pop.GetBottom() - 8.f,
+                         float(dlFirst), float(int(list.size()) - dlRows), .75f);
 }
 
 static void drawHistoryModal(ID2D1DeviceContext *ctx) {
@@ -713,6 +722,14 @@ static void drawHistoryModal(ID2D1DeviceContext *ctx) {
                          historyScrollBarAlpha, 3.f, false);
 }
 
+static void copyUrlButton(ID2D1DeviceContext *ctx, const RectF &r, float size) {
+    hit(r, ACT_TAB_COPY_URL, selected);
+    bool copied = copiedTab == tabs[selected].id && nowSec() < urlCopiedUntilSec;
+    if (over(r))
+        box(ctx, r, 7.f, 0x16ffffff);
+    glyph(ctx, copied ? L"\uE73E" : L"\uE8C8", r.X + r.Width*.5f, r.Y + r.Height*.5f, size,
+          copied ? activeAccentColor() : over(r) ? white : muted);
+}
 static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     float leftEdge = isRightSidebar() ? 8.f : side;
@@ -726,8 +743,12 @@ static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           pill.X + 16.f, pill.Y + 13.f, 11.f, current() ? muted : dim);
     label(ctx, current() ? tabs[selected].host : welcome::addressHint(),
-          {pill.X + 28.f, pill.Y, pill.Width - 64.f, 25.f}, 11.5f, current() ? white : muted, false, true);
+          {pill.X + 28.f, pill.Y, pill.Width - 86.f, 25.f}, 11.5f, current() ? white : muted, false, true);
     RectF sh{pill.GetRight() - 28.f, pill.Y + 2.f, 24.f, 22.f};
+    if (current() && allowed(tabs[selected].url)) {
+        RectF copy{sh.X - 24.f, sh.Y, 24.f, 22.f};
+        copyUrlButton(ctx, copy, 11.f);
+    }
     hit(sh, ACT_SHIELD_TOGGLE);
     DWORD shCol = (!blocking || settingsState.adblockLevel == 0 || currentPageAllowlisted()) ? dim : accCol;
     glyph(ctx, L"\uEA18", sh.X + 12.f, sh.Y + 11.f, 11.f, shCol);
@@ -795,22 +816,32 @@ static void drawPeekHeader(ID2D1DeviceContext *ctx) {
 static void drawContextMenu(ID2D1DeviceContext *ctx) {
     Fade fade(ctx, contextRect, popSpring.pos, -8.f);
     hit(contextRect, ACT_NONE);
-    drawFrostedSurface(ctx, contextRect, 11.f, 2, surface(), surface(.1f, .92f), surface(.95f, .94f), 0x36ffffff,
-                       0x22ffffff);
+    menuSurface(ctx, contextRect, 2);
     if (menuRows < int(contextItems.size()))
         drawOverlayScrollbar(ctx, contextRect.GetRight(), contextRect.Y, contextRect.GetBottom(),
                              float(menuFirst), float(int(contextItems.size()) - menuRows), 1.f);
     for (int i = menuFirst; i < std::min(int(contextItems.size()), menuFirst + menuRows); i++) {
-        auto &it = contextItems[i];
-        RectF r{contextRect.X + 6.f, contextRect.Y + 6.f + float(i-menuFirst) * 29.f, contextRect.Width - 12.f, 27.f};
+        const auto &it = contextItems[i];
+        RectF r{contextRect.X + 6.f, contextRect.Y + 7.f + float(i-menuFirst)*33.f, contextRect.Width - 12.f, 31.f};
         hit(r, ACT_CTX_ITEM, i);
-        bool hot = menuFocus >= 0 ? i == menuFocus : r.Contains(mx / dpi, my / dpi);
+        const bool hot = menuFocus >= 0 ? i == menuFocus : r.Contains(mx/dpi, my/dpi);
+        const DWORD accent = it.danger ? 0xffff908d : activeAccentColor();
+        if (it.danger && i > menuFirst)
+            line(ctx, r.X + 9.f, r.Y - 1.f, r.GetRight() - 9.f, r.Y - 1.f, 0x1affffff);
         if (hot)
-            box(ctx, r, 7.f, it.danger ? 0x36ff5f57 : scaleAlpha(activeAccentColor(), .18f));
+            box(ctx, r, 8.f, scaleAlpha(accent, .15f));
         if (it.icon)
-            glyph(ctx, it.icon, r.X + 14.f, r.Y + 13.5f, 12.f, it.danger ? 0xffff8f8a : muted);
-        label(ctx, it.label, {r.X + (it.icon ? 28.f : 10.f), r.Y, r.Width - 32.f, 27.f}, 11.5f,
-              it.danger ? 0xffff9b97 : white);
+            glyph(ctx, it.action == ACT_SUBMENU && menuRequest ? L"\uE8FD" : it.icon,
+                  r.X + 17.f, r.Y + 15.5f, 13.f, it.danger || hot ? accent : muted);
+        const bool shortcut = (it.action == ACT_TAB_FAVORITE || it.action == ACT_NEW_WINDOW) && !it.extra.empty();
+        if (shortcut)
+            label(ctx, it.extra, {r.GetRight()-56.f, r.Y, 52.f, 31.f}, 10.5f, muted, false, true);
+        if (it.action == ACT_SUBMENU)
+            glyph(ctx, L"\uE76C", r.GetRight()-16.f, r.Y+15.5f, 10.f, muted);
+        float reserve = shortcut ? 92.f : it.action == ACT_SUBMENU ? 64.f : 42.f;
+        const auto &name = it.action == ACT_WEB_COMMAND || it.action == ACT_TAB_MOVE_SPACE ||
+                           it.action == ACT_REPLACE_FAVORITE ? it.label : wstring(T(it.label.c_str()));
+        label(ctx, name, {r.X + 34.f, r.Y, r.Width - reserve, 31.f}, 12.5f, it.danger ? accent : white);
     }
 }
 
@@ -955,11 +986,25 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     glyph(ctx, current() ? (tabs[selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           ox + 27.f, 68.f, 13.5f, muted);
     bool showZoom = current() && currentZoomPct != 100;
-    float rightPad = showZoom ? 124.f : 86.f;
+    const bool page = current() && allowed(tabs[selected].url);
+    if (page) {
+        RectF copy{shieldBtn.X - 28.f, 54.f, 28.f, 28.f};
+        copyUrlButton(ctx, copy, 12.5f);
+    }
+    const bool star = page && (!showZoom || curSideW >= 248.f);
+    if (star) {
+        RectF r{shieldBtn.X - 54.f, 54.f, 26.f, 28.f};
+        hit(r, ACT_TAB_FAVORITE, selected);
+        if (over(r))
+            box(ctx, r, 7.f, 0x16ffffff);
+        bool saved = savedFavorite(tabs[selected]);
+        glyph(ctx, saved ? L"\uE735" : L"\uE734", r.X + 13.f, 68.f, 13.f, saved ? accCol : over(r) ? white : muted);
+    }
+    float rightPad = (showZoom ? 124.f : 86.f) + (page ? 28.f : 0.f) + (star ? 26.f : 0.f);
     label(ctx, current() ? tabs[selected].host : welcome::addressHint(),
           {ox + 41.f, 49.f, std::max(10.f, curSideW - rightPad), 37.f}, 13.f, current() ? white : muted);
     if (showZoom) {
-        RectF zb{ox + curSideW - 84.f, 57.f, 38.f, 22.f};
+        RectF zb{ox + curSideW - 112.f - (star ? 26.f : 0.f), 57.f, 38.f, 22.f};
         hit(zb, ACT_ZOOM_RESET);
         box(ctx, zb, 6.f, over(zb) ? 0x24ffffff : 0x12ffffff);
         label(ctx, std::to_wstring(currentZoomPct) + L"%", zb, 9.8f, accCol, true, true);
@@ -1137,6 +1182,14 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
 
     float todayHeaderY = y;
     label(ctx, T(L"Today"), {ox + 14.f, todayHeaderY, curSideW - 28.f, 20.f}, 11.f, muted, true);
+    if (std::any_of(tabs.begin(), tabs.end(), [](const Page &p) { return !p.pinned && p.favorite.empty(); })) {
+        RectF clear{ox + curSideW - 76.f, todayHeaderY - 1.f, 65.f, 22.f};
+        if (clear.Y >= top && clear.GetBottom() <= bottom)
+            hit(clear, ACT_CLEAR_TABS);
+        if (over(clear))
+            box(ctx, clear, 7.f, 0x16ffffff);
+        label(ctx, T(L"Clear tabs"), clear, 11.f, over(clear) ? white : muted, false, true);
+    }
     float unpinnedY = todayHeaderY + 23.f;
     for (int i = 0; i < int(tabs.size()); i++) {
         if (tabs[i].pinned || inFavorites(i, shownFavs))
@@ -1202,22 +1255,20 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         const bool showAudio = bool(audio);
         drawFaviconOrBrand(ctx, p.host, ox + 28.f + indent, r.Y + slot.h * 0.5f, compact ? 15.f : 17.f);
         glanceBadge(ctx, i, ox + 35.f + indent, r.Y + slot.h*.5f + 6.f);
-        float textRightPad = hot ? 130.f : (showAudio ? 88.f : 68.f);
+        float textRightPad = hot ? 106.f : (showAudio ? 88.f : 68.f);
         label(ctx, p.name,
               {ox + 45.f + indent, r.Y, std::max(10.f, curSideW - indent - textRightPad), slot.h - 1.f},
               compact ? 12.f : 13.5f, scaleAlpha(i == selected ? white : soft, alphaMul));
         if (hot) {
             if (i != selected && !showAudio) {
-                glyph(ctx, L"\uE740", ox + curSideW - 76.f, r.Y + slot.h * 0.5f, 11.5f,
+                glyph(ctx, L"\uE740", ox + curSideW - 52.f, r.Y + slot.h * 0.5f, 11.5f,
                       isSplitPartner ? accCol : muted);
-                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
+                hit({ox + curSideW - 64.f, r.Y + 3.f, 22.f, slot.h - 6.f}, 35, i);
             } else if (showAudio) {
-                glyph(ctx, audio.muted ? L"\uE74F" : L"\uE767", ox + curSideW - 76.f, r.Y + slot.h * 0.5f,
+                glyph(ctx, audio.muted ? L"\uE74F" : L"\uE767", ox + curSideW - 52.f, r.Y + slot.h * 0.5f,
                       12.f, audio.muted ? 0xffff8f8a : accCol);
-                hit({ox + curSideW - 88.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE, i);
+                hit({ox + curSideW - 64.f, r.Y + 3.f, 22.f, slot.h - 6.f}, ACT_TAB_MUTE, i);
             }
-            glyph(ctx, L"\uE718", ox + curSideW - 52.f, r.Y + slot.h * 0.5f, 12.f, muted);
-            hit({ox + curSideW - 64.f, r.Y + 3.f, 24.f, slot.h - 6.f}, 5, i);
             glyph(ctx, L"\uE711", ox + curSideW - 27.f, r.Y + slot.h * 0.5f, 11.f);
             hit({ox + curSideW - 39.f, r.Y + 3.f, 25.f, slot.h - 6.f}, 2, i);
         } else if (showAudio) {
@@ -1455,7 +1506,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             RectF tr{sl.x, cy - 14.f, sl.w, 28.f};
             bool hot = !draggingTab && over(tr);
             bool isAct = (i == selected);
-            hit(tr, isAct ? 11 : 1, i);
+            hit(tr, isAct && !taken ? 11 : 1, i);
             if (!isAct)
                 box(ctx, tr, 9.f, hot ? 0x1affffff : 0x0bffffff);
 
@@ -1592,10 +1643,10 @@ static vector<Hole> chromeHoles() {
     }
     if (downloadsShown()) {
         computeDownloadsPopRect();
-        holes.push_back({dlPopRect, 12.f});
+        holes.push_back({dlPopRect, 14.f});
     }
     if (contextShown())
-        holes.push_back({contextRect, 11.f});
+        holes.push_back({contextRect, 14.f});
     if (splitCloseShown()) {
         auto c = splitCloseCentre();
         holes.push_back({{c.x - 12.f, c.y - 12.f, 24.f, 24.f}, 12.f});
@@ -1635,17 +1686,19 @@ static void renderChromeOnce() {
             backdrop(ctx, card);
         if (!welcome::active && !mode && !peekOpen && modalSpring.pos < 0.05f && (paused || failed || !owner)) {
             const float cx = card.X + card.Width * 0.5f, cy = card.Y + card.Height * 0.5f;
-            const wchar_t *text = failed ? T(L"Retry") : paused ? T(L"Wake tab") : T(L"New tab");
-            const wchar_t *keys = failed ? L"Ctrl R" : paused ? L"Ctrl H" : L"Ctrl T";
+            const wchar_t *text = taken ? T(L"Use tab here") : failed ? T(L"Retry") : paused ? T(L"Wake tab") : T(L"New tab");
+            const wchar_t *keys = taken ? L"Ctrl H" : failed ? L"Ctrl R" : paused ? L"Ctrl H" : L"Ctrl T";
             RectF action{cx - 108.f, cy - 21.f, 216.f, 42.f}, badge{cx + 48.f, cy - 11.f, 48.f, 22.f};
             box(ctx, action, 21.f, action.Contains(mx / dpi, my / dpi) ? surface(.0f, .78f) : surface(.55f, .52f), scaleAlpha(activeAccentColor(), .32f));
-            hit(action, failed ? 61 : paused ? 16 : 10);
+            hit(action, taken ? 16 : failed ? 61 : paused ? 16 : 10);
             float pulse = paused ? 0.65f + 0.35f * (0.5f + 0.5f * sinf(breathPhase)) : 1.f;
             glyph(ctx, failed ? L"\uE72C" : paused ? L"\uE708" : L"\uE710", cx - 84.f, cy, 14.f,
                   scaleAlpha(activeAccentColor(), pulse));
             label(ctx, text, {cx - 65.f, cy - 21.f, 110.f, 41.f}, 13.5f, white, true);
             box(ctx, badge, 11.f, 0x14ffffff);
             label(ctx, keys, badge, 10.5f, muted, false, true);
+            if (taken)
+                label(ctx, T(L"Open in another window"), {cx - 180.f, cy - 64.f, 360.f, 30.f}, 13.f, muted, false, true);
             if (failed)
                 label(ctx, errorText, {cx - 200.f, cy - 70.f, 400.f, 40.f}, 16.5f, white, true, true);
         }

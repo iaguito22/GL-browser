@@ -7,9 +7,13 @@ import issues_test as t
 from issues_test import App, CTRL, ESC, RET, SHIFT, TAB, u
 
 
+DETAIL = t.BASE.replace("127.0.0.1", "localhost") + "detail"
+
+
 def page(self):
     name = self.path.strip('/')
-    link = '<a href="/detail">Read detail</a>'
+    target = "/detail" if name == "internal" else DETAIL
+    link = f'<a href="{target}">Read detail</a>'
     if name == 'menu':
         link = f'<nav>{link}</nav>'
     data = (f'<!doctype html><meta charset=utf-8><title>{name}</title>'
@@ -46,7 +50,7 @@ def check(exe):
         a.key(TAB)
         a.key(RET, wait=.85)
         a.shot('glance')
-        assert tabs(a)[0]['glance'] == t.BASE + 'detail'
+        assert tabs(a)[0]['glance'] == DETAIL
         assert a.title().startswith('origin')
         a.key(TAB, CTRL)
         assert a.title().startswith('second')
@@ -91,21 +95,26 @@ def check(exe):
         a.shot('link-menu')
         a.key(40)
         a.key(RET, wait=.7)
-        assert tabs(a)[0]['glance'] == t.BASE + 'detail'
+        assert tabs(a)[0]['glance'] == DETAIL
         a.key(TAB, CTRL, wait=.6)
         a.key(TAB)
         a.key(RET, wait=.7)
-        assert all(p['glance'] == t.BASE + 'detail' for p in tabs(a)[:2])
+        assert all(p['glance'] == DETAIL for p in tabs(a)[:2])
         a.key(ESC)
         a.key(TAB, CTRL, SHIFT, wait=.7)
         a.shot('restored-glance')
-        assert [p['glance'] for p in tabs(a)] == [t.BASE + 'detail', '', '']
+        assert [p['glance'] for p in tabs(a)] == [DETAIL, '', '']
         a.key(ESC)
         drag(a, 520, 20, 765, 20, 'dock-drag')
         assert [p['id'] for p in tabs(a)] == [2, 3, 1]
         a.click(738, 20)
         assert [p['id'] for p in tabs(a)] == [2, 3]
         print('ok  link menu, independent overlays and dock reorder', flush=True)
+    with App(exe, tabs=('internal',)) as a:
+        a.key(TAB)
+        a.key(RET, wait=.85)
+        assert a.title().startswith('detail') and not tabs(a)[0]['glance']
+        print('ok  internal link stays in the tab', flush=True)
     with App(exe, tabs=('menu',)) as a:
         a.key(TAB)
         a.key(RET, wait=.85)
