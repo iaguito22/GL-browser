@@ -35,6 +35,7 @@ priv fn valid_settings(st: Settings) -> bool {
        st.bg_blend > 100 ||
        st.bg_grain > 100 ||
        st.glass_contrast > 100 ||
+       st.overlay_transparency > 100 ||
        st.rim_opacity > 100 ||
        st.card_padding > 16 ||
        st.overlay_blur > 32 ||

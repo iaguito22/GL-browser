@@ -257,10 +257,22 @@ priv fn dispatch(mut state: WindowSession, path: str, mut data: [u8], mut title:
     }
     if code == 52 && state.s.setup_pending {
         apply(mut state.s, code, index, "")
+        let dest = unpack(data)
+        if !dest.is_empty() {
+            apply(mut state.s, 10, 0, dest)
+            state.paused = false
+            state.taken = claim(mut state.s, true, false)
+            state.s.sleeping = false
+        }
         share(state.s)
         persist(path, state.s)
         publish(state.s, state.paused, code)
-        Desktop.control(10)
+        if dest.is_empty() {
+            Desktop.control(10)
+        } else {
+            sync_view(state.s, mut state.lease, active(state.s), false)
+            Desktop.control(31)
+        }
         return true
     }
     let previous = active(state.s)

@@ -307,12 +307,17 @@ test "space icons, move tab to space, duplicate, zoom, night shade, history" {
     assert s.settings.tab_density == 0 && !s.settings.compact_tabs
     assert s.settings.fav_layout == 1
     assert s.settings.glass_contrast == 72
+    apply(mut s, 37, 0, "overlay_transparency=91")
+    assert s.settings.overlay_transparency == 91
+    apply(mut s, 37, 0, "overlay_transparency=120")
+    assert s.settings.overlay_transparency == 100
     assert !s.settings.bg_per_space
     assert valid(s)
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { bg_colors: ["notacolor"] } })
     assert !valid(Session { spaces: s.spaces.clone(), settings: Settings { card_padding: 20 } })
     apply(mut s, 37, 0, "reset_appearance=1")
     assert s.settings.transparency && s.settings.bg_mode == 0 && s.settings.bg_colors.is_empty()
+    assert s.settings.overlay_transparency == 88
     assert s.settings.card_padding == 6 && s.settings.overlay_blur == 18 && s.settings.tab_density == 1
     assert valid(s)
 

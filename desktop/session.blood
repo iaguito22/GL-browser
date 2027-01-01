@@ -75,6 +75,7 @@ pub struct Settings {
     bg_grain: u64 = 12
     bg_per_space: bool = true
     glass_contrast: u64 = 50
+    overlay_transparency: u64 = 88
     rim_opacity: u64 = 0
     card_padding: u64 = 6
     overlay_blur: u64 = 18
@@ -464,6 +465,7 @@ pub fn reset_appearance(mut st: Settings) {
     st.bg_grain = 12
     st.bg_per_space = true
     st.glass_contrast = 50
+    st.overlay_transparency = 88
     st.rim_opacity = 0
     st.card_padding = 6
     st.overlay_blur = 18
@@ -488,6 +490,7 @@ pub fn clamp_settings(mut st: Settings) {
     st.bg_blend = std.num.clamp(st.bg_blend, 0u64, 100u64)
     st.bg_grain = std.num.clamp(st.bg_grain, 0u64, 100u64)
     st.glass_contrast = std.num.clamp(st.glass_contrast, 0u64, 100u64)
+    st.overlay_transparency = std.num.clamp(st.overlay_transparency, 0u64, 100u64)
     st.rim_opacity = std.num.clamp(st.rim_opacity, 0u64, 100u64)
     st.card_padding = std.num.clamp(st.card_padding, 0u64, 16u64)
     st.overlay_blur = std.num.clamp(st.overlay_blur, 0u64, 32u64)
@@ -585,6 +588,10 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "glass_contrast" => {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.glass_contrast = std.num.clamp(n, 0u64, 100u64)
+        },
+        "overlay_transparency" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.overlay_transparency = std.num.clamp(n, 0u64, 100u64)
         },
         "rim_opacity" => {
             let n = std.num.parse_u64(v) ?? return false
@@ -703,6 +710,7 @@ priv struct SettingsPatch {
     bg_grain: Option<u64> = .None
     bg_per_space: Option<bool> = .None
     glass_contrast: Option<u64> = .None
+    overlay_transparency: Option<u64> = .None
     rim_opacity: Option<u64> = .None
     card_padding: Option<u64> = .None
     overlay_blur: Option<u64> = .None
@@ -783,6 +791,7 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.bg_grain is .Some(v) { s.settings.bg_grain = v }
     if patch.bg_per_space is .Some(v) { s.settings.bg_per_space = v }
     if patch.glass_contrast is .Some(v) { s.settings.glass_contrast = v }
+    if patch.overlay_transparency is .Some(v) { s.settings.overlay_transparency = v }
     if patch.rim_opacity is .Some(v) { s.settings.rim_opacity = v }
     if patch.card_padding is .Some(v) { s.settings.card_padding = v }
     if patch.overlay_blur is .Some(v) { s.settings.overlay_blur = v }

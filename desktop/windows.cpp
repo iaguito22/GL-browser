@@ -308,7 +308,7 @@ static void layoutPanelOnly() {
     const bool windowRound = windowFloating();
     ui->laidOutSplit = splitActive();
     const bool flush = ui->sidebar && !ui->laidOutSplit && activeCardPadding() <= 0.5f;
-    const float radius = ui->sidebar ? cardRadius() : (windowRound ? 7.f : 0.f);
+    const float radius = cardRadius();
     if (ui->laidOutSplit) {
         splitPanes(cardRect(true), a, b);
         ui->splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
@@ -821,6 +821,7 @@ static void click(int a, int i) {
     case welcome::Finish:
     case welcome::Back:
     case welcome::Favorite:
+    case welcome::GoogleSignIn:
         welcome::navigate(a, i);
         break;
     case 50:
@@ -1626,15 +1627,30 @@ static bool overField(int x, int y) {
     HWND f = activeField();
     return f && ui->field.hwnd == f && ui->field.rect.Contains(float(x) / ui->dpi, float(y) / ui->dpi);
 }
-// Pointer inside the strip that a revealed sidebar or top bar occupies.
+// Pointer inside the strip that a revealed sidebar or top bar occupies, plus a small outer margin
+// so slightly overshooting onto an adjacent monitor does not collapse or block auto-reveal.
+static constexpr float AUTO_REVEAL_OUTER_MARGIN = 28.f;
+static bool overOuterRevealMargin(int x, int y) {
+    const int pad = px(AUTO_REVEAL_OUTER_MARGIN);
+    if (isHorizontal())
+        return x >= 0 && x <= px(ui->width) && y >= -pad && y <= 0;
+    if (y < 0 || y > px(ui->height))
+        return false;
+    return isRightSidebar() ? (x >= px(ui->width) && x <= px(ui->width) + pad)
+                            : (x >= -pad && x <= 0);
+}
 static bool overChromeStrip() {
     POINT p;
     RECT r;
-    if (!GetCursorPos(&p) || !ScreenToClient(ui->win, &p) || !GetClientRect(ui->win, &r) || !PtInRect(&r, p))
+    if (!GetCursorPos(&p) || !ScreenToClient(ui->win, &p) || !GetClientRect(ui->win, &r))
         return false;
-    return isHorizontal()     ? p.y <= px(HORIZ_BAR_H)
-           : isRightSidebar() ? p.x >= px(ui->width - activeSidebarWidth())
-                              : p.x <= px(activeSidebarWidth());
+    const int pad = px(AUTO_REVEAL_OUTER_MARGIN);
+    if (isHorizontal())
+        return p.x >= 0 && p.x <= r.right && p.y >= -pad && p.y <= px(HORIZ_BAR_H);
+    if (p.y < 0 || p.y > r.bottom)
+        return false;
+    return isRightSidebar() ? (p.x >= px(ui->width - activeSidebarWidth()) && p.x <= r.right + pad)
+                            : (p.x >= -pad && p.x <= px(activeSidebarWidth()));
 }
 static void setTopEdgeHover(bool on) {
     if (on == ui->topEdgeHover)
@@ -1865,10 +1881,27 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 return 0;
             last = p;
             // A page that reaches the window edge takes the pointer's messages, so look for it here.
+            // Also watch a narrow strip just outside the window edge for adjacent-monitor overshoot.
             if (GetForegroundWindow() == h && GetAsyncKeyState(VK_LBUTTON) >= 0) {
                 HWND under = WindowFromPoint(p);
-                if (GetAncestor(under, GA_ROOT) == h && ScreenToClient(h, &p))
-                    edgeHover(h, p.x, p.y);
+                POINT cp = p;
+                if (ScreenToClient(h, &cp)) {
+                    if (GetAncestor(under, GA_ROOT) == h) {
+                        edgeHover(h, cp.x, cp.y);
+                    } else if (!ui->sidebar && !ui->mode && ui->settingsState.sidebarAutoReveal) {
+                        const bool inMargin = overOuterRevealMargin(cp.x, cp.y);
+                        if (!ui->autoRevealing && inMargin) {
+                            ui->autoRevealing = true;
+                            cancelAutoHide(h);
+                            layout();
+                        } else if (ui->autoRevealing) {
+                            if (inMargin || popoverOpen())
+                                cancelAutoHide(h);
+                            else
+                                armAutoHide(h);
+                        }
+                    }
+                }
             }
             return 0;
         }

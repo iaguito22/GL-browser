@@ -167,7 +167,7 @@ struct WindowState {
     int settingsCat = 0;
     int activeSlider = -1;
     RectF settingsRect{};
-    RectF settingsSliderRects[12] = {};
+    RectF settingsSliderRects[13] = {};
     float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
     float settingsScrollBarAlpha = 0.f;
     double settingsScrollLastSec = 0.0;

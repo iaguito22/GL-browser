@@ -62,7 +62,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.1.2";
+constexpr const wchar_t *GL_VERSION = L"0.1.3";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -240,6 +240,7 @@ struct SettingsState {
     int bgBlend = 65; // 0..100 softness
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
+    int overlayTransparency = 88;
     int glassContrast = 50; // 0..100 text/card scrim boost
     int rimOpacity = 0; // 0..100, edge line
     int cardPadding = 6; // 0..16 px of glass around the page
@@ -282,6 +283,7 @@ static constexpr IntSetting kIntSettings[] = {
     {"bg_mode", &SettingsState::bgMode, 0, 1},
     {"bg_blend", &SettingsState::bgBlend, 0, 100},
     {"bg_grain", &SettingsState::bgGrain, 0, 100},
+    {"overlay_transparency", &SettingsState::overlayTransparency, 0, 100},
     {"glass_contrast", &SettingsState::glassContrast, 0, 100},
     {"rim_opacity", &SettingsState::rimOpacity, 0, 100},
     {"card_padding", &SettingsState::cardPadding, 0, 16},
@@ -560,7 +562,7 @@ static bool compactFloatPillVisible() {
 }
 // Neither maximised nor snapped, so Windows rounds the corners.
 static bool windowFloating() { return !IsZoomed(ui->win) && !IsWindowArranged(ui->win); }
-static float cardRadius() { return chromeShown() ? activeCornerRadius() : windowFloating() ? 7.f : 0.f; }
+static float cardRadius() { return chromeShown() || activeCardPadding() > 0.5f ? activeCornerRadius() : windowFloating() ? 7.f : 0.f; }
 // Page area in DIPs, shared by the native panels and everything painted around them.
 static RectF cardRect(bool viewport = false) {
     float pad = activeCardPadding(), top = pad;

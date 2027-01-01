@@ -4,9 +4,10 @@
 // The assistant is part of the native chrome. Only the six suggested sites are
 // staged locally, so going back and changing the selection is lossless.
 namespace welcome {
-constexpr int Next = 310, Back = 311, Finish = 312, Favorite = 313;
-constexpr DWORD lilac = 0xffd0c3ff, ink = 0xff1a152d, secondary = 0xffbfbccf;
+constexpr int Next = 310, Back = 311, Finish = 312, Favorite = 313, GoogleSignIn = 314;
+constexpr DWORD ink = 0xff19191d, secondary = 0xffd2d2db;
 static bool active = false;
+static bool openGoogleSignIn = false;
 static int page = 0, focus = -1;
 static U excluded = 0;
 static double started = 0, leaving = 0;
@@ -35,10 +36,12 @@ static bool tick(double now) {
     if (!active)
         return false;
     if (leaving && (!effectiveAnim() || now - leaving >= .22)) {
+        const bool signIn = openGoogleSignIn;
+        openGoogleSignIn = false;
         leaving = 0;
         active = false;
         ui->selectedCornerIdx = -1;
-        enqueue(Event(52, excluded));
+        enqueue(Event(52, excluded, signIn ? wstring(L"https://accounts.google.com/") : wstring()));
         return true;
     }
     return leaving || age() < 1.65f;
@@ -50,11 +53,16 @@ static void navigate(int action, int index) {
     if (action == Favorite) {
         excluded ^= U(1) << index;
         previewFavorites();
-    } else if (action == Finish || (action == Next && page == 3)) {
+    } else if (action == GoogleSignIn) {
+        openGoogleSignIn = true;
+        leaving = nowSec();
+        tick(leaving);
+    } else if (action == Finish || (action == Next && page == 4)) {
+        openGoogleSignIn = false;
         leaving = nowSec();
         tick(leaving);
     } else {
-        page = std::clamp(page + (action == Back ? -1 : 1), 0, 3);
+        page = std::clamp(page + (action == Back ? -1 : 1), 0, 4);
         scroll = limit = 0.f;
         focus = ui->selectedCornerIdx = -1;
     }
@@ -117,7 +125,7 @@ static float hoverAmount(RectF r, int a, int i = 0) {
     return glide(Ease::RowHover, 0x700000 + U(a) * 16 + U(i), r.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 1.f : 0.f);
 }
 static void check(ID2D1DeviceContext *ctx, float x, float y, bool on) {
-    dot(ctx, x, y, 9.f, on ? lilac : 0x18ffffff);
+    dot(ctx, x, y, 9.f, on ? activeAccentColor() : 0x18ffffff);
     if (!on) {
         ring(ctx, x, y, 8.5f, 0x45ffffff, 1.f);
         return;
@@ -128,9 +136,9 @@ static void check(ID2D1DeviceContext *ctx, float x, float y, bool on) {
 static void tile(ID2D1DeviceContext *ctx, RectF r, int action, int i, bool on) {
     float hot = hoverAmount(r, action, i);
     float selected = glide(Ease::Group, 0x600000 + U(action) * 16 + U(i), on ? 1.f : 0.f);
-    box(ctx, r, 16.f, lerpColor(0x0affffff, 0x24b09aff, selected),
-        lerpColor(0x20ffffff, 0xffc7b5ff, selected));
-    box(ctx, r, 16.f, scaleAlpha(0x0fffffff, hot), scaleAlpha(0x55ffffff, hot));
+    box(ctx, r, 16.f, lerpColor(0x0affffff, scaleAlpha(activeAccentColor(), .14f), selected),
+        lerpColor(0x18ffffff, scaleAlpha(activeAccentColor(), .55f), selected));
+    box(ctx, r, 16.f, scaleAlpha(0x0fffffff, hot), scaleAlpha(0x28ffffff, hot));
 }
 static void layouts(ID2D1DeviceContext *ctx, RectF area) {
     const wchar_t *names[] = {T(L"Left"), T(L"Right"), T(L"Top")};
@@ -140,14 +148,14 @@ static void layouts(ID2D1DeviceContext *ctx, RectF area) {
         RectF r{area.X + (w + 12.f) * i, area.Y, w, 156.f};
         tile(ctx, r, ACT_SET_TAB_LAYOUT, i, on);
         float x = r.X + 14, y = r.Y + 16, sw = w - 28;
-        box(ctx, {x, y, sw, 85}, 9, 0xff171622, 0x36ffffff);
+        box(ctx, {x, y, sw, 85}, 9, surface(.9f), overlayEdge());
         float bar = i == 2 ? 0.f : sw * .26f;
         RectF web{x + 5 + (i == 0 ? bar : 0), y + (i == 2 ? 24.f : 5.f), sw - bar - 10, i == 2 ? 56.f : 75.f};
         drawCornerGradientPreview(ctx, web, 6, {0x302a5c, 0x685699, 0x373660, 0x9b85cd}, 76, on ? 1.f : .53f);
         for (int j = 0; j < 3; ++j) {
             RectF tab = i == 2 ? RectF{x + 6 + j * (sw - 12) / 3, y + 7, (sw - 22) / 3, 10}
                                : RectF{x + 6 + (i == 1 ? sw - bar - 5 : 0), y + 9 + 15.f * j, bar - 7, 10};
-            box(ctx, tab, 3, j ? 0x2affffff : lilac);
+            box(ctx, tab, 3, j ? 0x2affffff : activeAccentColor());
         }
         check(ctx, r.X + 23, r.Y + 126, on);
         label(ctx, names[i], {r.X + 41, r.Y + 107, w - 44, 38}, 13.5f, white, true);
@@ -179,6 +187,21 @@ static void favorites(ID2D1DeviceContext *ctx, RectF area) {
     }
 }
 
+static void googleSignIn(ID2D1DeviceContext *ctx, RectF area) {
+    RectF card{area.X, area.Y + 8, area.Width, 136};
+    float hot = hoverAmount(card, GoogleSignIn);
+    box(ctx, card, 18.f, lerpColor(0x0dffffff, 0x20b09aff, hot),
+        lerpColor(0x28ffffff, 0xffc7b5ff, hot));
+    glow(ctx, card.X + 54, card.Y + 68, 42, scaleAlpha(0x3a4285f4, .75f + .25f * hot));
+    dot(ctx, card.X + 54, card.Y + 68, 26, 0x1effffff);
+    searchEngineIcon(ctx, 0, card.X + 54, card.Y + 68, 28);
+    label(ctx, T(L"Sign in with Google"), {card.X + 96, card.Y + 36, card.Width - 156, 30}, 16.5f, white,
+          true);
+    label(ctx, T(L"Your session stays saved in this browser profile."),
+          {card.X + 96, card.Y + 68, card.Width - 156, 36}, 13.f, secondary);
+    glyph(ctx, L"\uE72A", card.GetRight() - 34 + hot * 3, card.Y + 68, 15, lerpColor(secondary, white, hot));
+}
+
 static float appearance(ID2D1DeviceContext *ctx, RectF area, RectF clip) {
     bool wide = area.Width >= 540;
     float w = wide ? area.Width * .46f : area.Width;
@@ -195,23 +218,25 @@ static float appearance(ID2D1DeviceContext *ctx, RectF area, RectF clip) {
         RectF r{x + 3 + i * w * .5f, y + 3, w * .5f - 6, 32};
         bool on = ui->settingsState.bgMode == i;
         float hot = hoverAmount(r, ACT_SET_BG_MODE, i);
-        box(ctx, r, 9, on ? 0x32d4caff : scaleAlpha(0x10ffffff, hot));
+        box(ctx, r, 9, on ? 0x21ffffff : scaleAlpha(0x10ffffff, hot));
         label(ctx, i ? T(L"Colors") : T(L"Transparent"), r, 13, on ? white : secondary, on, true);
     }
     y += 57;
-    for (int i : {4, 0, 5, 6}) {
+    for (int i : {4, 0, SLIDER_OVERLAY, 5, 6}) {
+        if (i == SLIDER_OVERLAY && !ui->settingsState.transparency)
+            continue;
         if (i == 4 && !ui->settingsState.bgMode)
             continue;
         auto &def = kSliders[i];
         int value = sliderValue(i);
         label(ctx, T(def.name), {x, y, w - 60, 18}, 12.5f, secondary);
-        label(ctx, std::to_wstring(value) + L"%", {x + w - 60, y, 60, 18}, 12.5f, lilac, true, false, 0,
+        label(ctx, std::to_wstring(value) + L"%", {x + w - 60, y, 60, 18}, 12.5f, activeAccentColor(), true, false, 0,
               false, true);
         RectF slider{x + 5, y + 20, w - 10, 23};
         ui->settingsSliderRects[i] = slider;
         drawSlider(ctx, slider, float(value - def.lo) / (def.hi - def.lo), i);
         ui->hits.push_back({{x, y + 18, w, 29}, ACT_SET_SLIDER, i});
-        y += 56;
+        y += 51;
     }
     return std::max(y - area.Y, designerH);
 }
@@ -227,18 +252,18 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
     float opacity = leaving ? 1.f - smooth(float(nowSec() - leaving) / .22f) : reveal;
     RectF window{0, 0, ui->width, ui->height};
     if (reveal < 1.f) {
-        box(ctx, window, 0, scaleAlpha(0xff100f19, 1.f - reveal));
+        box(ctx, window, 0, scaleAlpha(0xff202022, 1.f - reveal));
         glow(ctx, ui->width * .5f, ui->height * .5f, 370, scaleAlpha(0x535e49b1, 1.f - reveal));
     }
     // Soft light behind the first panel recedes when the live color editor opens.
     float light = glide(Ease::Page, 505, page == 0 ? 1.f : 0.f) * opacity;
     if (light > .002f) {
-        glow(ctx, ui->width * .38f, ui->height * .18f, ui->height * .72f, scaleAlpha(0x66493796, light));
-        glow(ctx, ui->width * .89f, ui->height * .82f, ui->height * .67f, scaleAlpha(0x5848378e, light));
-        glow(ctx, ui->width * .84f, ui->height * .14f, ui->height * .48f, scaleAlpha(0x2933a6c9, light));
+        glow(ctx, ui->width * .38f, ui->height * .18f, ui->height * .72f, scaleAlpha(0x24493796, light));
+        glow(ctx, ui->width * .89f, ui->height * .82f, ui->height * .67f, scaleAlpha(0x2048378e, light));
+        glow(ctx, ui->width * .84f, ui->height * .14f, ui->height * .48f, scaleAlpha(0x1433a6c9, light));
     }
     float desiredW = page == 1 ? 740.f : 644.f;
-    float desiredH = page == 1 ? 664.f : 408.f;
+    float desiredH = page == 1 ? (ui->settingsState.bgMode ? 626.f : 554.f) : 408.f;
     float w = std::min(ui->width - 32, glide(Ease::Page, 501, desiredW));
     float h = std::min(ui->height - 48, glide(Ease::Page, 502, desiredH));
     float cx =
@@ -252,30 +277,32 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
         Fade cardFade(ctx, panel, opacity, 18);
         for (int j = 1; j <= 12; j++) {
             float d = 1.6f * j;
-            box(ctx, {panel.X - d, panel.Y + 7 - d, panel.Width + 2 * d, panel.Height + 2 * d}, 26 + d,
-                0x06000000);
+            box(ctx, {panel.X - d, panel.Y + 7 - d, panel.Width + 2 * d, panel.Height + 2 * d}, 20 + d,
+                0x04000000);
         }
-        boxGradV(ctx, panel, 26, 0xfa272537, 0xfd17161f);
-        box(ctx, panel, 26, 0, 0x44e7ddff);
+        const float tint = overlayOpacity();
+        boxGradV(ctx, panel, 20, surface(.35f, tint), surface(.8f, tint));
+        box(ctx, panel, 20, 0, overlayEdge());
         label(ctx, L"GL-browser", {x + 34, y + 19, 145, 30}, 14,
               scaleAlpha(white, smooth((t - 1.25f) / .23f)), true);
-        if (page < 3) {
+        if (page < 4) {
             RectF skip{right - 80, y + 16, 80, 36};
             float hot = hoverAmount(skip, Finish);
             label(ctx, T(L"Skip"), skip, 13, lerpColor(secondary, white, hot), false, false, 0, false, true);
         }
-        float step = glide(Ease::Page, 504, float(page));
-        for (int i = 0; i < 4; i++) {
-            float f = std::max(0.f, 1.f - std::abs(i - step));
-            box(ctx, {cx - 57 + i * 30, y + 32, 24, 4}, 2,
-                lerpColor(i < step ? 0x72d0c3ff : 0x26ffffff, lilac, f));
-        }
+        const float step = std::clamp(glide(Ease::Page, 504, float(page)), 0.f, 4.f);
+        const float progressW = std::min(144.f, inner * .26f);
+        const RectF track{cx - progressW * .5f, y + 32, progressW, 4.f};
+        box(ctx, track, 2.f, 0x24ffffff);
+        box(ctx, {track.X, track.Y, progressW * (step + 1.f) / 5.f, 4.f}, 2.f, activeAccentColor());
         const wchar_t *title[] = {T(L"Where do you like your tabs?"), T(L"Make it yours"),
-                                  T(L"Choose a search engine"), T(L"Your favorites")};
+                                  T(L"Choose a search engine"), T(L"Your favorites"),
+                                  T(L"Sign in to Google")};
         const wchar_t *hint[] = {T(L"Pick a position and watch the window change."),
                                  T(L"Try a palette or drag the points to blend your own colors."),
                                  T(L"GL will use it when you search from the address bar."),
-                                 T(L"Uncheck the shortcuts you don't need.")};
+                                 T(L"Uncheck the shortcuts you don't need."),
+                                 T(L"Keep your Google account signed in directly in GL-browser.")};
         float content = glide(Ease::Page, 510 + page, 1.f, 0.f) * smooth((t - 1.20f) / .32f);
         bool shortPanel = h < 384;
         float top = y + (shortPanel ? 106 : 148), bottom = panel.GetBottom() - (shortPanel ? 66 : 82);
@@ -299,6 +326,8 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
                 engines(ctx, area);
             if (page == 3)
                 favorites(ctx, area);
+            if (page == 4)
+                googleSignIn(ctx, area);
             for (size_t j = first; j < ui->hits.size(); j++)
                 ui->hits[j].rect.Intersect(clip);
             ctx->PopAxisAlignedClip();
@@ -319,8 +348,8 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
         }
         RectF next{right - 152, fy, 152, 42};
         float hot = hoverAmount(next, Next);
-        boxGradV(ctx, next, 14, lerpColor(0xffded5ff, white, hot), lerpColor(0xffbda9fc, 0xffd0c1ff, hot));
-        label(ctx, page == 3 ? T(L"Start browsing") : T(L"Continue"), {next.X + 4, fy, 119, 42}, 14, ink,
+        box(ctx, next, 12.f, lerpColor(activeAccentColor(), white, .15f * hot));
+        label(ctx, page == 4 ? T(L"Start browsing") : T(L"Continue"), {next.X + 4, fy, 119, 42}, 14, ink,
               true, true);
         glyph(ctx, L"\uE72A", right - 24 + hot * 3, fy + 21, 13, ink);
         if (focus >= int(start) && focus < int(ui->hits.size())) {

@@ -122,24 +122,44 @@ struct Fade {
     }
     Fade(const Fade &) = delete;
 };
-static DWORD surface(float, float);
-// Modal background: blurred window with a dark tint, or a solid panel when blur is off.
-static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad, DWORD top, DWORD bottom) {
-    drawCachedModalShadow(ctx, m);
-    if (!ui->gpu.fillBlurredRounded(ctx, 0, m.toD2D(), rad, 1.f, true))
-        box(ctx, m, rad, surface(.65f, .96f));
-    boxGradV(ctx, m, rad, top, bottom);
-    box(ctx, m, rad, 0, 0x2cffffff);
-    topSheen(ctx, {m.X + 2.f, m.Y + 0.5f, m.Width - 4.f, 1.f}, rad - 2.f, 0x26ffffff);
+// Keep controls neutral. Workspace colors belong to the backdrop and active states.
+static DWORD surface(float depth = .5f, float opacity = 1.f) {
+    return scaleAlpha(lerpColor(0xff343436, 0xff262628, depth), opacity);
+}
+static float paletteBrightness() {
+    float brightest = 0.f;
+    for (DWORD rgb : ui->settingsState.bgColors) {
+        const float luma = .2126f * ((rgb >> 16) & 255) + .7152f * ((rgb >> 8) & 255) + .0722f * (rgb & 255);
+        brightest = std::max(brightest, luma);
+    }
+    return brightest / 255.f;
+}
+static float overlayOpacity() {
+    if (!isTransparentEnabled())
+        return 1.f;
+    // The workspace already has a contrast scrim. Only add a thin neutral layer.
+    const float amount = .01f * ui->settingsState.overlayTransparency;
+    const float bright = ui->settingsState.bgMode ? paletteBrightness() : 0.f;
+    return 1.f - amount * (.96f - .16f * bright * bright);
+}
+static DWORD overlayEdge() {
+    return scaleAlpha(0xffffffff, .07f + .03f * activeRimAlpha());
 }
 static void drawFrostedSurface(ID2D1DeviceContext *ctx, RectF r, float rad, int blurSlot,
                                DWORD fallbackBg, DWORD cTop, DWORD cBot,
                                DWORD edgeCol = 0x38ffffff, DWORD sheenCol = 0x24ffffff) {
     if (!ui->gpu.fillBlurredRounded(ctx, blurSlot, r.toD2D(), rad, 1.f, true))
-        box(ctx, r, rad, fallbackBg);
+        box(ctx, r, rad, scaleAlpha(fallbackBg, isTransparentEnabled() ? .25f : 1.f));
     boxGradV(ctx, r, rad, cTop, cBot);
     box(ctx, r, rad, 0, edgeCol);
     topSheen(ctx, r, rad, sheenCol);
+}
+static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad) {
+    drawCachedModalShadow(ctx, m);
+    // Web content can be pure white behind the blurred dialog.
+    const float tint = 1.f - (1.f - overlayOpacity()) * (IsWindowVisible(ui->panel) ? .58f : 1.f);
+    drawFrostedSurface(ctx, m, rad, 0, surface(), surface(0.f, tint), surface(.45f, tint),
+                       overlayEdge(), 0x08ffffff);
 }
 static void drawOverlayScrollbar(ID2D1DeviceContext *ctx, float xRight, float top, float bottom,
                                  float off, float lim, float alpha, float thumbW = 2.5f,
@@ -756,15 +776,6 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
 }
 
 // Sample the same mesh as the window, with a neutral dark base for text contrast.
-static DWORD surface(float depth = .5f, float opacity = 1.f) {
-    DWORD tint = activeAccentColor();
-    bool custom = ui->settingsState.bgMode && !ui->settingsState.bgColors.empty();
-    if (custom)
-        tint = 0xff000000u | blendedCornerRGB(.32f, depth, ui->settingsState.bgColors, ui->settingsState.bgBlend);
-    DWORD base = lerpColor(0xff242526, 0xff101112, depth);
-    return scaleAlpha(lerpColor(base, tint, custom ? .34f : .095f), opacity);
-}
-
 static void buildCornerMesh(vector<uint32_t> &out, int W, int H, const vector<DWORD> &colors, int blendPct,
                             float alpha) {
     out.resize(size_t(W * H));
@@ -899,6 +910,13 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
 
+    // Bound the brightness behind light toolbar labels for pale custom palettes.
+    if (useCustomColors) {
+        const float brightest = paletteBrightness() * 255.f;
+        const float estimated = brightest * baseAlpha + 65.f * (1.f - baseAlpha);
+        if (estimated > 82.f)
+            scrimAlpha = std::max(scrimAlpha, (estimated - 82.f) / (estimated - 10.f));
+    }
     if (scrimAlpha > 0.004f) {
         box(ctx, {0.f, 0.f, w, h}, 0.f, premultiplyARGB(0x0a090e, scrimAlpha));
     }
@@ -921,9 +939,34 @@ static void fillBitmap(ID2D1DeviceContext *ctx, const RectF &r, float rad, ID2D1
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
 }
 
-// The picture of a page that is opening again, as wide as the page itself.
-static bool drawCover(ID2D1DeviceContext *ctx, const RectF &bounds, float rad) {
+static void fillBitmapCover(ID2D1DeviceContext *ctx, const RectF &clip, const RectF &anchor, float rad,
+                            ID2D1Bitmap1 *bmp, float opacity) {
+    if (clip.Width <= 0.f || clip.Height <= 0.f)
+        return;
+    auto *br = ui->gpu.getBitmapBrush(ui->gpu.cardBrush, bmp, opacity);
+    if (!br)
+        return;
+    D2D1_SIZE_U sz = bmp->GetPixelSize();
+    const float scale = std::max(anchor.Width / float(std::max<UINT32>(1, sz.width)),
+                                 anchor.Height / float(std::max<UINT32>(1, sz.height)));
+    br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+                     D2D1::Matrix3x2F::Translation(anchor.X, anchor.Y));
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(clip.toD2D(), rad, rad), br);
+}
+
+static RectF intersectRect(const RectF &a, const RectF &b) {
+    float l = std::max(a.X, b.X), t = std::max(a.Y, b.Y);
+    float r = std::min(a.GetRight(), b.GetRight()), bt = std::min(a.GetBottom(), b.GetBottom());
+    return {l, t, std::max(0.f, r - l), std::max(0.f, bt - t)};
+}
+
+// The picture of a page that is opening again, anchored to the full viewport so
+// compact-mode hover clips it behind the sidebar instead of narrowing it.
+static bool drawCover(ID2D1DeviceContext *ctx, const RectF &bounds, const RectF &anchor, float rad) {
     const auto r = pixelAligned(bounds);
+    const auto vp = pixelAligned(anchor);
+    if (r.Width <= 0.f || r.Height <= 0.f)
+        return false;
     if (!ui->coverData.empty()) {
         ui->gpu.uploadBitmap(ui->gpu.coverBmp.Get(), ui->coverData.w, ui->coverData.h, ui->coverData.pixels.data(), ui->gpu.coverBmp);
         ui->coverData.reset();
@@ -935,14 +978,14 @@ static bool drawCover(ID2D1DeviceContext *ctx, const RectF &bounds, float rad) {
     // At fractional DPI the WebView capture can include an extra column.
     // Clip that rounding difference instead of resampling every glyph.
     const int pixels = int(ui->gpu.coverBmp->GetPixelSize().width);
-    const bool native = std::abs(px(r.Width) - pixels) <= std::ceil(ui->dpi);
-    const float scale = native ? 1.f / ui->dpi : r.Width / float(std::max(1, pixels));
-    br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
+    const bool native = std::abs(px(vp.Width) - pixels) <= std::ceil(ui->dpi);
+    const float scale = native ? 1.f / ui->dpi : vp.Width / float(std::max(1, pixels));
+    br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(vp.X, vp.Y));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
     return true;
 }
 
-static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
+static void backdrop(ID2D1DeviceContext *ctx, RectF r, RectF viewport) {
     bool modalActive = ui->mode != 0 || ui->modalSpring.pos > 0.01f;
     float rad = activeCornerRadius();
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), rad, rad);
@@ -953,15 +996,15 @@ static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
     bool useTrans = isTransparentEnabled();
 
     if (usePreview) {
-        RectF panes[2] = {r, r};
+        RectF vpPanes[2] = {viewport, viewport};
         bool both = splitActive() && !ui->previewData[1].empty();
         if (both)
-            splitPanes(r, panes[0], panes[1]);
+            splitPanes(viewport, vpPanes[0], vpPanes[1]);
         for (int i = 0; i < (both ? 2 : 1); i++) {
             auto &d = ui->previewData[i];
             if (!ui->gpu.previewBmp[i] || ui->previewDirty)
                 ui->gpu.uploadBitmap(ui->gpu.previewBmp[i].Get(), d.w, d.h, d.pixels.data(), ui->gpu.previewBmp[i]);
-            fillBitmap(ctx, panes[i], rad, ui->gpu.previewBmp[i].Get(), 1.f);
+            fillBitmapCover(ctx, intersectRect(vpPanes[i], r), vpPanes[i], rad, ui->gpu.previewBmp[i].Get(), 1.f);
         }
         ui->previewDirty = false;
     } else if (ui->settingsState.bgMode == 0 && useTrans) {

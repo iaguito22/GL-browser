@@ -171,7 +171,8 @@ struct SliderDef {
 };
 static constexpr int SLIDER_HIBERNATE = 3;
 static constexpr int SLIDER_RAM_TARGET = 11;
-static const SliderDef kSliders[12] = {
+static constexpr int SLIDER_OVERLAY = 12;
+static const SliderDef kSliders[] = {
     {L"Opacity", &SettingsState::glassOpacity, 25, 95},
     {L"Sidebar width", &SettingsState::sidebarWidth, 200, 320},
     {L"Card radius", &SettingsState::cornerRadius, 0, 20},
@@ -184,6 +185,7 @@ static const SliderDef kSliders[12] = {
     {L"Overlay blur", &SettingsState::overlayBlur, 0, 32},
     {L"Recent tabs", &SettingsState::keepTabs, 0, 3},
     {L"RAM target for hibernating", &SettingsState::ramTargetMb, 0, 6},
+    {L"Menu and panel transparency", &SettingsState::overlayTransparency, 0, 100},
 };
 static int sliderValue(int i) {
     int v = ui->settingsState.*kSliders[i].field;
@@ -220,11 +222,12 @@ static void syncPickerFromCorner(int idx) {
 
 static void drawToggleSwitch(ID2D1DeviceContext *ctx, RectF r, bool on, int id, float alpha = 1.f) {
     const float t = glide(Ease::Toggle, U(id), on ? 1.f : 0.f);
-    DWORD track = scaleAlpha(lerpColor(0x26ffffff, activeAccentColor(), t), alpha);
-    box(ctx, r, r.Height * 0.5f, track);
-    float thumbD = r.Height - 4.f;
-    float tx = r.X + 2.f + t * (r.Width - thumbD - 4.f);
+    DWORD track = scaleAlpha(lerpColor(0x34ffffff, activeAccentColor(), t), alpha);
+    box(ctx, r, r.Height * 0.5f, track, scaleAlpha(0x20ffffff, alpha));
+    float thumbD = r.Height - 6.f;
+    float tx = r.X + 3.f + t * (r.Width - thumbD - 6.f);
     DWORD thumbCol = scaleAlpha(lerpColor(0xe6f5f5f7, 0xff17161b, t), alpha);
+    dot(ctx, tx + thumbD * .5f, r.Y + r.Height * .5f + 1.f, thumbD * .5f + .5f, scaleAlpha(0x35000000, alpha));
     dot(ctx, tx + thumbD * 0.5f, r.Y + r.Height * 0.5f, thumbD * 0.5f, thumbCol);
 }
 
@@ -233,11 +236,12 @@ static void drawSlider(ID2D1DeviceContext *ctx, RectF r, float norm, int id) {
     const bool held = ui->activeSlider == id || (ui->activeSlider < 0 && r.Contains(ui->mx / ui->dpi, ui->my / ui->dpi));
     const float grow = glide(Ease::Thumb, U(id), held ? 1.4f : 0.f);
     float cy = r.Y + r.Height * 0.5f;
-    box(ctx, {r.X, cy - 3.f, r.Width, 6.f}, 3.f, 0x18ffffff);
+    box(ctx, {r.X, cy - 2.f, r.Width, 4.f}, 2.f, 0x29ffffff);
     float fillW = std::max(6.f, r.Width * norm);
-    box(ctx, {r.X, cy - 3.f, fillW, 6.f}, 3.f, activeAccentColor());
+    box(ctx, {r.X, cy - 2.f, fillW, 4.f}, 2.f, activeAccentColor());
     float kx = r.X + r.Width * norm;
-    dot(ctx, kx, cy + 0.5f, 6.8f + grow, 0x38000000);
+    dot(ctx, kx, cy, 9.f + grow, scaleAlpha(activeAccentColor(), held ? .30f : .12f));
+    dot(ctx, kx, cy + 1.f, 6.4f + grow, 0x45000000);
     dot(ctx, kx, cy, 5.8f + grow, 0xffffffff);
 }
 
@@ -408,7 +412,7 @@ static void drawMiniPreview(ID2D1DeviceContext *ctx, RectF miniWin) {
     }
 
     // Page.
-    box(ctx, miniCard, miniRad, surface(.78f, .52f), 0x20ffffff);
+    box(ctx, miniCard, miniRad, surface(.78f, overlayOpacity()), overlayEdge());
     box(ctx, {miniCard.X + 14.f, miniCard.Y + 16.f, miniCard.Width * 0.44f, 6.f}, 3.f,
         0x36ffffff);
     box(ctx, {miniCard.X + 14.f, miniCard.Y + 28.f, miniCard.Width - 28.f, 3.f}, 1.5f,
@@ -480,7 +484,7 @@ static float colorDesigner(ID2D1DeviceContext *ctx, float colX, float top, float
         const wchar_t *hint = nullptr;
         const float bw = std::min(44.f, (colW - 10.f) / 4.f);
         float bx = colX + (colW - 4.f * bw) * .5f;
-        box(ctx, {bx - 4.f, y - 2.f, 4.f*bw + 8.f, 40.f}, 13.f, surface(.55f, .62f), 0x28ffffff);
+        box(ctx, {bx - 4.f, y - 2.f, 4.f*bw + 8.f, 40.f}, 13.f, surface(.55f, overlayOpacity()), overlayEdge());
         for (const Act &act : acts) {
             RectF r{bx + 1.f, y + 2.f, bw - 2.f, 32.f};
             if (act.en)
@@ -582,62 +586,57 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
             ui->hits.push_back({visible, action, idx});
     };
 
-    boxGradV(ctx, m, cardRadius(), surface(.1f, .54f), surface(.9f, .72f));
-    box(ctx, m, cardRadius(), 0x20000000, 0x24ffffff);
+    const float tint = overlayOpacity();
+    boxGradV(ctx, m, cardRadius(), surface(.55f, tint), surface(.85f, tint));
+    box(ctx, m, cardRadius(), 0, overlayEdge());
 
-    const bool slim = m.Width < 700.f; // icons only
-    // A wide window gets a centred page, not controls stretched from edge to edge.
-    constexpr float PAGE_W = 1020.f;
+    // Keep the header independent of the browser's tab position.
     const RectF full = m;
-    if (m.Width > PAGE_W + 222.f) {
-        m.X += std::floor((m.Width - PAGE_W - 222.f) * 0.5f);
-        m.Width = PAGE_W + 222.f;
+    constexpr float pageWidth = 1020.f;
+    m.Width = std::min(full.Width, pageWidth);
+    m.X += std::floor((full.Width - m.Width) * .5f);
+    const bool compact = m.Width < 848.f;
+    const bool showTitle = m.Width >= 432.f;
+    const float cy = m.Y + 36.f;
+    if (showTitle) {
+        label(ctx, T(L"Settings"), {m.X + 20.f, cy - 22.f, 98.f, 26.f}, 19.f, kText, true);
+        label(ctx, wstring(L"v") + GL_VERSION, {m.X + 21.f, cy + 4.f, 95.f, 17.f}, 10.5f, kDim);
     }
-    const float railW = slim ? 56.f : 166.f;
-    line(ctx, m.X + railW, m.Y + 18.f, m.X + railW, m.GetBottom() - 18.f, kLine);
-    if (!slim)
-        label(ctx, T(L"Settings"), {m.X + 22.f, m.Y + 20.f, railW - 36.f, 26.f}, 16.5f, kText, true);
 
-    static const wchar_t *catIcons[5] = {L"\uE790", L"\uEA18", L"\uE9D9", L"\uE895", L"\uE765"};
-    {
-        float indY = m.Y + 62.f + ui->settingsCatSpring.pos * 36.f;
-        box(ctx, {m.X + 12.f, indY, railW - 24.f, 32.f}, 8.f, scaleAlpha(activeAccentColor(), .16f), scaleAlpha(activeAccentColor(), .24f));
-    }
-    for (int i = 0; i < 5; i++) {
-        RectF cr{m.X + 12.f, m.Y + 62.f + float(i) * 36.f, railW - 24.f, 32.f};
+    static const wchar_t *catIcons[] = {L"\uE790", L"\uEA18", L"\uE9D9", L"\uE895", L"\uE765"};
+    constexpr float stops[] = {0.f, 126.f, 246.f, 388.f, 552.f, 646.f};
+    const float slot = std::min(54.f, (m.Width - (showTitle ? 166.f : 80.f)) / 5.f);
+    auto edge = [&](int i) { return compact ? slot * i : stops[i]; };
+    const float navW = edge(5);
+    const float navX = m.X + std::max(showTitle ? 114.f : 12.f, (m.Width - navW) * .5f - (showTitle ? 0.f : 24.f));
+    box(ctx, {navX - 4.f, cy - 21.f, navW + 8.f, 42.f}, 14.f, 0x23000000, 0x14ffffff);
+    // Interpolate both edges so the highlight follows the width of the selected label.
+    const float pos = std::clamp(ui->settingsCatSpring.pos, 0.f, 4.f);
+    const int from = std::min(3, int(pos));
+    auto slide = [&](int i) { return edge(i) + (edge(i + 1) - edge(i)) * (pos - from); };
+    box(ctx, {navX + slide(from), cy - 17.f, slide(from + 1) - slide(from), 34.f},
+        10.f, 0x21ffffff, 0x18ffffff);
+    for (int i = 0; i < 5; ++i) {
+        RectF cr{navX + edge(i), cy - 17.f, edge(i + 1) - edge(i), 34.f};
         addControl(cr, cr, ACT_SET_CAT, i, kCategories[i]);
-        bool active = (ui->settingsCat == i);
-        bool hot = cr.Contains(ui->mx / ui->dpi, ui->my / ui->dpi);
-        if (!active && hot)
-            box(ctx, cr, 8.f, 0x0bffffff);
-        glyph(ctx, catIcons[i], cr.X + 16.f, cr.Y + 16.f, 12.5f,
+        const bool active = ui->settingsCat == i;
+        if (!active && cr.Contains(ui->mx / ui->dpi, ui->my / ui->dpi))
+            box(ctx, cr, 10.f, 0x0dffffff);
+        glyph(ctx, catIcons[i], cr.X + (compact ? cr.Width * .5f : 20.f), cy, 14.f,
               active ? activeAccentColor() : kSub);
-        if (!slim)
-            label(ctx, kCategories[i], {cr.X + 32.f, cr.Y, cr.Width - 38.f, cr.Height}, 12.2f,
-              active ? kText : kSub, active);
+        if (!compact)
+            label(ctx, kCategories[i], {cr.X + 34.f, cr.Y, cr.Width - 38.f, cr.Height},
+                  13.f, active ? kText : kSub, active);
     }
-    if (!slim)
-        label(ctx, wstring(L"GL-browser v") + GL_VERSION, {m.X + 22.f, m.GetBottom() - 32.f, railW - 36.f, 16.f}, 10.5f,
-          kDim);
-
-    RectF close{m.X + railW - 42.f, m.Y + 18.f, 28.f, 28.f};
+    RectF close{m.GetRight() - 46.f, cy - 14.f, 28.f, 28.f};
     addControl(close, close, ACT_SET_CLOSE, 0, T(L"Close settings"));
     if (close.Contains(ui->mx / ui->dpi, ui->my / ui->dpi))
         box(ctx, close, 8.f, 0x18ffffff);
     glyph(ctx, L"\uE711", close.X + 14.f, close.Y + 14.f, 11.f, kSub);
 
-    // Right pane. Its header stays put while the rest scrolls.
-    float px0 = m.X + railW + 28.f;
-    float pw = m.Width - railW - 56.f;
-    label(ctx, kCategories[ui->settingsCat], {px0, m.Y + 18.f, pw, 26.f}, 17.f, kText, true);
-    if (ui->settingsCat == 1) {
-        wchar_t blkBadge[64] = {};
-        swprintf_s(blkBadge, T(L"%llu blocked"), static_cast<unsigned long long>(ui->blockedCount));
-        label(ctx, blkBadge, {px0 + pw - 124.f, m.Y + 20.f, 124.f, 20.f}, 11.5f, kDim, false, false, 0, false,
-              true);
-    }
-
-    float paneTop = m.Y + 56.f;
+    float px0 = m.X + 28.f;
+    float pw = m.Width - 56.f;
+    float paneTop = m.Y + 72.f;
     float paneBot = m.GetBottom() - 16.f;
     ui->settingsPaneTop = paneTop;
     ui->settingsPaneBottom = paneBot;
@@ -645,8 +644,8 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
     const RectF paneHits{px0 - 16.f, paneTop, pw + 32.f, paneH};
     const float fullW = pw;
     // Appearance keeps the simulator and the colours in a column of their own when there is room.
-    const bool wide = ui->settingsCat == 0 && pw >= 440.f;
-    const float colW = wide ? std::clamp(std::floor(pw * 0.43f), 200.f, 420.f) : pw;
+    const bool wide = ui->settingsCat == 0 && pw >= 610.f;
+    const float colW = wide ? std::clamp(std::floor(pw * 0.39f), 200.f, 420.f) : pw;
     const float colX = wide ? px0 + pw - colW : px0;
     if (wide)
         pw -= colW + (pw < 560.f ? 20.f : 36.f);
@@ -669,27 +668,34 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         addControl(r, visible, action, idx, name);
     };
 
-    auto beginGroup = [&](const wchar_t *title) {
-        if (title) {
-            label(ctx, title, {px0, y, pw, 22.f}, 14.f, kText, true);
-            y += 32.f;
-        }
+    float groupTop = y;
+    auto beginGroup = [&](const wchar_t *title, const wchar_t *icon) {
+        groupTop = y;
+        y += 14.f;
+        glyph(ctx, icon, px0 + 9.f, y + 12.f, 15.f, activeAccentColor());
+        label(ctx, title, {px0 + 26.f, y, pw - 26.f, 24.f}, 16.f, kText, true);
+        y += 35.f;
     };
-    auto endGroup = [&] { y += 24.f; };
+    auto endGroup = [&] {
+        y += 10.f;
+        // A faint glass highlight follows the measured height, including dynamic rows.
+        box(ctx, {px0 - 13.f, groupTop, pw + 26.f, y - groupTop}, 14.f, 0x08ffffff, 0x13ffffff);
+        y += 18.f;
+    };
 
     auto drawRowToggle = [&](const wchar_t *title, const wchar_t *desc, bool on, int actionId,
                              bool sep = true) {
-        RectF row{px0, y, pw, desc && *desc ? 42.f : 32.f};
+        RectF row{px0, y, pw, desc && *desc ? 51.f : 38.f};
         addPaneHit(row, actionId, 0, title);
         if (row.Contains(ui->mx / ui->dpi, ui->my / ui->dpi))
             box(ctx, {row.X - 8.f, row.Y, row.Width + 16.f, row.Height}, 8.f, 0x08ffffff);
         if (desc && *desc) {
-            label(ctx, title, {row.X, row.Y + 4.f, pw - 56.f, 18.f}, 12.5f, kText, true);
-            label(ctx, desc, {row.X, row.Y + 21.f, pw - 56.f, 16.f}, 10.8f, kDim);
+            label(ctx, title, {row.X, row.Y + 5.f, pw - 56.f, 20.f}, 13.5f, kText, true);
+            label(ctx, desc, {row.X, row.Y + 25.f, pw - 56.f, 19.f}, 12.f, kSub);
         } else {
             label(ctx, title, {row.X, row.Y, pw - 56.f, row.Height}, 12.5f, kText, true);
         }
-        drawToggleSwitch(ctx, {row.GetRight() - 36.f, row.Y + (row.Height - 20.f) * 0.5f, 36.f, 20.f}, on, actionId);
+        drawToggleSwitch(ctx, {row.GetRight() - 41.f, row.Y + (row.Height - 23.f) * 0.5f, 41.f, 23.f}, on, actionId);
         y += row.Height;
         if (sep)
             line(ctx, px0, y + 3.f, px0 + pw, y + 3.f, kLine);
@@ -723,14 +729,14 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
 
     auto drawSliderRow = [&](int i, const wchar_t *title, const wstring &value) {
         const auto &def = kSliders[i];
-        const bool stacked = i == SLIDER_HIBERNATE || i == 10 || i == SLIDER_RAM_TARGET || pw < 380.f;
+        const bool stacked = i == SLIDER_HIBERNATE || i == 10 || i == SLIDER_RAM_TARGET || i == SLIDER_OVERLAY || pw < 380.f;
         RectF track = stacked ? RectF{px0, y + 22.f, pw, 14.f} : RectF{px0 + 124.f, y + 7.f, pw - 186.f, 14.f};
-        label(ctx, title, {px0, y, stacked ? pw - 80.f : 118.f, stacked ? 18.f : 28.f}, 12.2f, kText);
-        label(ctx, value, {px0 + pw - 76.f, y, 76.f, stacked ? 18.f : 28.f}, 11.5f, kSub, false, false, 0, false, true);
+        label(ctx, title, {px0, y, stacked ? pw - 80.f : 118.f, stacked ? 18.f : 28.f}, 13.f, kText);
+        label(ctx, value, {px0 + pw - 76.f, y, 76.f, stacked ? 18.f : 28.f}, 12.f, kText, true, false, 0, false, true);
         ui->settingsSliderRects[i] = track;
         addPaneHit(track, ACT_SET_SLIDER, i, title);
         drawSlider(ctx, track, float(sliderValue(i) - def.lo) / float(def.hi - def.lo), i);
-        y += stacked ? 42.f : 32.f;
+        y += stacked ? 46.f : 35.f;
     };
 
     // A choice shown as what it does: one tile per option with a small drawing.
@@ -802,25 +808,57 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
             y += drawColorColumn(y) + 20.f;
         }
 
-        beginGroup(T(L"Backdrop"));
+        beginGroup(T(L"Backdrop"), L"\uE790");
         drawRowToggle(T(L"Window transparency"), T(L"Frosted glass behind the interface"),
                       ui->settingsState.transparency, ACT_SET_TRANSPARENCY, false);
         y += 6.f;
         static const wchar_t *modeNames[2] = {T(L"Transparent"), T(L"Colors")};
         drawTiles(nullptr, 2, modeNames, ui->settingsState.bgMode, ACT_SET_BG_MODE, 4);
 
-        if (ui->settingsState.bgMode == 1) {
-            drawSliderRow(4, T(L"Corner blend"), std::to_wstring(ui->settingsState.bgBlend) + L"%");
-        }
+        auto drawCompactSlider = [&](float sx, float sw, float sy, int idx, const wchar_t *title,
+                                     const wstring &value) {
+            const auto &def = kSliders[idx];
+            RectF track{sx, sy + 20.f, sw, 14.f};
+            label(ctx, title, {sx, sy, sw - 58.f, 18.f}, 12.2f, kText);
+            label(ctx, value, {sx + sw - 54.f, sy, 54.f, 18.f}, 11.5f, kSub, true, false, 0, false, true);
+            ui->settingsSliderRects[idx] = track;
+            addPaneHit(track, ACT_SET_SLIDER, idx, title);
+            drawSlider(ctx, track, float(sliderValue(idx) - def.lo) / float(def.hi - def.lo), idx);
+        };
+        auto drawSliderGrid = [&](const std::vector<std::tuple<int, const wchar_t *, wstring>> &items) {
+            if (pw >= 472.f) {
+                constexpr float colGap = 24.f;
+                float colW = (pw - colGap) * 0.5f;
+                for (size_t i = 0; i < items.size(); i += 2) {
+                    const auto &[idx0, t0, v0] = items[i];
+                    drawCompactSlider(px0, i + 1 == items.size() ? pw : colW, y, idx0, t0, v0);
+                    if (i + 1 < items.size()) {
+                        const auto &[idx1, t1, v1] = items[i + 1];
+                        drawCompactSlider(px0 + colW + colGap, colW, y, idx1, t1, v1);
+                    }
+                    y += 46.f;
+                }
+            } else {
+                for (const auto &[idx, t, v] : items)
+                    drawSliderRow(idx, t, v);
+            }
+        };
 
-        drawSliderRow(0, ui->settingsState.bgMode == 0 ? T(L"Glass density") : T(L"Opacity"),
-                      std::to_wstring(ui->settingsState.glassOpacity) + L"%");
-        drawSliderRow(5, T(L"Grain"), std::to_wstring(ui->settingsState.bgGrain) + L"%");
-        drawSliderRow(6, T(L"Contrast"), std::to_wstring(ui->settingsState.glassContrast) + L"%");
+        std::vector<std::tuple<int, const wchar_t *, wstring>> backdropSliders;
+        if (ui->settingsState.bgMode == 1)
+            backdropSliders.push_back({4, T(L"Corner blend"), std::to_wstring(ui->settingsState.bgBlend) + L"%"});
+        backdropSliders.push_back({0, ui->settingsState.bgMode == 0 ? T(L"Glass density") : T(L"Opacity"),
+                                   std::to_wstring(ui->settingsState.glassOpacity) + L"%"});
+        backdropSliders.push_back({5, T(L"Grain"), std::to_wstring(ui->settingsState.bgGrain) + L"%"});
+        backdropSliders.push_back({6, T(L"Contrast"), std::to_wstring(ui->settingsState.glassContrast) + L"%"});
+        if (ui->settingsState.transparency)
+            backdropSliders.push_back({SLIDER_OVERLAY, T(L"Menu and panel transparency"),
+                                       std::to_wstring(ui->settingsState.overlayTransparency) + L"%"});
+        drawSliderGrid(backdropSliders);
 
         endGroup();
 
-        beginGroup(T(L"Layout"));
+        beginGroup(T(L"Layout"), L"\uE8A1");
         static const wchar_t *layLabels[3] = {T(L"Left"), T(L"Right"), T(L"Top")};
         drawTiles(T(L"Tabs position"), 3, layLabels, ui->settingsState.tabLayout, ACT_SET_TAB_LAYOUT, 0);
         static const wchar_t *denLabels[3] = {T(L"Airy"), T(L"Regular"), T(L"Compact")};
@@ -831,63 +869,124 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         drawTiles(T(L"Favorites"), 4, favLabels, ui->settingsState.favLayout, ACT_SET_FAV_LAYOUT, 3);
         y += 6.f;
 
-        drawSliderRow(1, T(L"Sidebar width"), std::to_wstring(ui->settingsState.sidebarWidth) + L" px");
-        drawSliderRow(8, T(L"Frame padding"),
-                      ui->settingsState.cardPadding == 0 ? T(L"Flush")
-                                                     : (std::to_wstring(ui->settingsState.cardPadding) + L" px"));
-        drawSliderRow(2, T(L"Card radius"), std::to_wstring(ui->settingsState.cornerRadius) + L" px");
-        drawSliderRow(7, T(L"Edge sheen"),
-                      ui->settingsState.rimOpacity == 0 ? T(L"Off") : (std::to_wstring(ui->settingsState.rimOpacity) + L"%"));
+        drawSliderGrid({
+            {1, T(L"Sidebar width"), std::to_wstring(ui->settingsState.sidebarWidth) + L" px"},
+            {8, T(L"Frame padding"),
+             ui->settingsState.cardPadding == 0 ? T(L"Flush")
+                                                : (std::to_wstring(ui->settingsState.cardPadding) + L" px")},
+            {2, T(L"Card radius"), std::to_wstring(ui->settingsState.cornerRadius) + L" px"},
+            {7, T(L"Edge sheen"),
+             ui->settingsState.rimOpacity == 0 ? T(L"Off") : (std::to_wstring(ui->settingsState.rimOpacity) + L"%")},
+        });
 
         endGroup();
 
-        beginGroup(T(L"This Space"));
-        label(ctx, T(L"Accent"), {px0, y + 1.f, 100.f, 22.f}, 12.2f, kText);
+        beginGroup(T(L"This Space"), L"\uE80F");
         int curAcc = spaceAccentIndex(ui->space);
-        for (int i = 0; i < 9; i++) {
-            float sx = px0 + 64.f + float(i) * std::min(29.f, (pw - 76.f) / 8.f);
-            float sy = y + 12.f;
-            addPaneHit({sx - 11.f, sy - 11.f, 22.f, 22.f}, 29, i);
-            if (i == curAcc)
-                ring(ctx, sx, sy, 9.2f, kText, 1.4f);
-            dot(ctx, sx, sy, 6.4f, spaceAccentColor(i));
-        }
-        y += 32.f;
-
-        label(ctx, T(L"Icon"), {px0, y + 1.f, 100.f, 24.f}, 12.2f, kText);
         int curIco = spaceIconIndex(ui->space);
-        for (int i = 0; i < 9; i++) {
-            RectF ir{px0 + 52.f + float(i) * std::min(29.f, (pw - 76.f) / 8.f), y, 24.f, 24.f};
-            addPaneHit(ir, ACT_SET_SPACE_ICON, i);
-            bool on = (i == curIco);
-            if (on)
-                box(ctx, ir, 6.f, 0x1cffffff);
-            glyph(ctx, spaceIconGlyph(i), ir.X + 12.f, ir.Y + 12.f, 11.5f,
-                  on ? kText : kDim);
-        }
-        y += 36.f;
+        if (pw >= 620.f) {
+            constexpr float colGap = 24.f;
+            float colW = (pw - colGap) * 0.5f;
+            label(ctx, T(L"Accent"), {px0, y, colW, 18.f}, 12.f, kSub);
+            label(ctx, T(L"Icon"), {px0 + colW + colGap, y, colW, 18.f}, 12.f, kSub);
+            y += 24.f;
+            float accStep = std::min(30.f, (colW - 22.f) / 8.f);
+            for (int i = 0; i < 9; i++) {
+                float sx = px0 + 11.f + float(i) * accStep;
+                float sy = y + 12.f;
+                addPaneHit({sx - 11.f, sy - 11.f, 22.f, 22.f}, 29, i);
+                if (i == curAcc)
+                    ring(ctx, sx, sy, 9.2f, kText, 1.4f);
+                dot(ctx, sx, sy, 6.4f, spaceAccentColor(i));
+            }
+            float icoStep = std::min(30.f, (colW - 24.f) / 8.f);
+            for (int i = 0; i < 9; i++) {
+                RectF ir{px0 + colW + colGap + float(i) * icoStep, y, 24.f, 24.f};
+                addPaneHit(ir, ACT_SET_SPACE_ICON, i);
+                bool on = (i == curIco);
+                if (on)
+                    box(ctx, ir, 6.f, 0x1cffffff);
+                glyph(ctx, spaceIconGlyph(i), ir.X + 12.f, ir.Y + 12.f, 11.5f, on ? kText : kDim);
+            }
+            y += 34.f;
+        } else {
+            label(ctx, T(L"Accent"), {px0, y + 1.f, 100.f, 22.f}, 12.2f, kText);
+            for (int i = 0; i < 9; i++) {
+                float sx = px0 + 64.f + float(i) * std::min(29.f, (pw - 76.f) / 8.f);
+                float sy = y + 12.f;
+                addPaneHit({sx - 11.f, sy - 11.f, 22.f, 22.f}, 29, i);
+                if (i == curAcc)
+                    ring(ctx, sx, sy, 9.2f, kText, 1.4f);
+                dot(ctx, sx, sy, 6.4f, spaceAccentColor(i));
+            }
+            y += 32.f;
 
+            label(ctx, T(L"Icon"), {px0, y + 1.f, 100.f, 24.f}, 12.2f, kText);
+            for (int i = 0; i < 9; i++) {
+                RectF ir{px0 + 52.f + float(i) * std::min(29.f, (pw - 76.f) / 8.f), y, 24.f, 24.f};
+                addPaneHit(ir, ACT_SET_SPACE_ICON, i);
+                bool on = (i == curIco);
+                if (on)
+                    box(ctx, ir, 6.f, 0x1cffffff);
+                glyph(ctx, spaceIconGlyph(i), ir.X + 12.f, ir.Y + 12.f, 11.5f, on ? kText : kDim);
+            }
+            y += 36.f;
+        }
         endGroup();
 
-        beginGroup(T(L"Behavior"));
-        drawRowToggle(T(L"Restore tabs on startup"), T(L"Your favorites are always saved"),
-                      ui->settingsState.restoreTabs, ACT_RESTORE_TABS);
-        drawRowToggle(T(L"Remember settings"), T(L"When off, restart with default preferences"),
-                      ui->settingsState.saveSettings, ACT_SAVE_SETTINGS);
-        drawRowToggle(T(L"Open external links in Glance"), T(L"Shift + click works on any site"),
-                      ui->settingsState.glanceLinks, ACT_GLANCE_LINKS);
-        drawRowToggle(T(L"Per-Space palette"), T(L"Tint the window with each Space's color"),
-                      ui->settingsState.bgPerSpace, ACT_SET_BG_PER_SPACE);
-        drawRowToggle(T(L"Auto-reveal sidebar"), T(L"Show it when the pointer touches the edge"),
-                      ui->settingsState.sidebarAutoReveal, ACT_SET_AUTOREVEAL);
-        drawRowToggle(T(L"Floating URL pill"), T(L"Show the address while the sidebar is hidden"),
-                      ui->settingsState.compactFloatUrl, ACT_SET_COMPACT_FLOAT);
-        drawRowToggle(T(L"Dock-style top tabs"), T(L"Centred, and they open under the pointer"),
-                      ui->settingsState.tabDock, ACT_SET_TAB_DOCK);
-        drawRowToggle(T(L"Subpixel text on web pages"), T(L"Use RGB smoothing after restarting GL"),
-                      ui->settingsState.subpixelText, ACT_SUBPIXEL_TEXT);
-        drawRowToggle(T(L"Reduced motion"), T(L"Turn off animations"),
-                      ui->settingsState.reducedMotion, ACT_SET_REDUCED, false);
+        beginGroup(T(L"Behavior"), L"\uE713");
+        struct ToggleDef {
+            const wchar_t *title;
+            const wchar_t *desc;
+            bool on;
+            int action;
+        };
+        ToggleDef toggles[] = {
+            {T(L"Restore tabs on startup"), T(L"Your favorites are always saved"),
+             ui->settingsState.restoreTabs, ACT_RESTORE_TABS},
+            {T(L"Remember settings"), T(L"When off, restart with default preferences"),
+             ui->settingsState.saveSettings, ACT_SAVE_SETTINGS},
+            {T(L"Open external links in Glance"), T(L"Shift + click works on any site"),
+             ui->settingsState.glanceLinks, ACT_GLANCE_LINKS},
+            {T(L"Per-Space palette"), T(L"Tint the window with each Space's color"),
+             ui->settingsState.bgPerSpace, ACT_SET_BG_PER_SPACE},
+            {T(L"Auto-reveal sidebar"), T(L"Show it when the pointer touches the edge"),
+             ui->settingsState.sidebarAutoReveal, ACT_SET_AUTOREVEAL},
+            {T(L"Floating URL pill"), T(L"Show the address while the sidebar is hidden"),
+             ui->settingsState.compactFloatUrl, ACT_SET_COMPACT_FLOAT},
+            {T(L"Dock-style top tabs"), T(L"Centred, and they open under the pointer"),
+             ui->settingsState.tabDock, ACT_SET_TAB_DOCK},
+            {T(L"Subpixel text on web pages"), T(L"Use RGB smoothing after restarting GL"),
+             ui->settingsState.subpixelText, ACT_SUBPIXEL_TEXT},
+            {T(L"Reduced motion"), T(L"Turn off animations"),
+             ui->settingsState.reducedMotion, ACT_SET_REDUCED},
+        };
+        constexpr int nTog = int(ARRAYSIZE(toggles));
+        if (pw >= 680.f) {
+            constexpr float colGap = 24.f;
+            float colW = (pw - colGap) * 0.5f;
+            for (int i = 0; i < nTog; i += 2) {
+                float rowH = 50.f;
+                for (int c = 0; c < 2 && i + c < nTog; ++c) {
+                    const auto &tg = toggles[i + c];
+                    float tx = px0 + float(c) * (colW + colGap);
+                    RectF row{tx, y, colW, rowH};
+                    addPaneHit(row, tg.action, 0, tg.title);
+                    if (row.Contains(ui->mx / ui->dpi, ui->my / ui->dpi))
+                        box(ctx, {row.X - 6.f, row.Y, row.Width + 12.f, row.Height}, 8.f, 0x08ffffff);
+                    label(ctx, tg.title, {row.X, row.Y + 6.f, colW - 50.f, 18.f}, 12.6f, kText, true);
+                    label(ctx, tg.desc, {row.X, row.Y + 25.f, colW - 50.f, 18.f}, 11.f, kSub);
+                    drawToggleSwitch(ctx, {row.GetRight() - 41.f, row.Y + (row.Height - 23.f) * 0.5f, 41.f, 23.f},
+                                     tg.on, tg.action);
+                    if (i + 2 < nTog)
+                        line(ctx, tx, y + rowH + 3.f, tx + colW, y + rowH + 3.f, kLine);
+                }
+                y += rowH + 6.f;
+            }
+        } else {
+            for (int i = 0; i < nTog; ++i)
+                drawRowToggle(toggles[i].title, toggles[i].desc, toggles[i].on, toggles[i].action, i + 1 < nTog);
+        }
         endGroup();
 
         RectF resetHit{px0, y, 160.f, 26.f};
@@ -898,7 +997,15 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
     } else if (ui->settingsCat == 1) {
         static const wchar_t *tierNames[3] = {T(L"Off"), T(L"Standard"), T(L"Strict")};
         static const wchar_t *tierSubs[3] = {T(L"Block nothing"), T(L"Common ads"), T(L"Ads and trackers")};
-        beginGroup(nullptr);
+        beginGroup(T(L"Content blocking"), L"\uEA18");
+        if (pw >= 340.f) {
+            wchar_t badge[64] = {};
+            swprintf_s(badge, T(L"%llu blocked"), static_cast<unsigned long long>(ui->blockedCount));
+            const float bw = std::clamp(float(wcslen(badge)) * 6.8f + 22.f, 84.f, 150.f);
+            RectF br{px0 + pw - bw, y - 34.f, bw, 22.f};
+            box(ctx, br, 11.f, scaleAlpha(activeAccentColor(), 0.18f), scaleAlpha(activeAccentColor(), 0.34f));
+            label(ctx, badge, br, 10.8f, kText, true, true);
+        }
         drawSegButtons(3, tierNames, tierSubs, ui->settingsState.adblockLevel, ACT_SET_ADBLOCK, 46.f);
         y += 8.f;
 
@@ -910,7 +1017,7 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
                       ui->settingsState.clickToPlay, ACT_SET_CLICK_TO_PLAY, false);
         endGroup();
 
-        beginGroup(T(L"Sites where ads are allowed"));
+        beginGroup(T(L"Sites where ads are allowed"), L"\uE774");
         if (ui->settingsState.allowlist.empty()) {
             label(ctx, T(L"None. Blocking is on everywhere."), {px0, y, pw, 28.f}, 12.f,
                   kDim);
@@ -936,51 +1043,17 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         }
         endGroup();
     } else if (ui->settingsCat == 2) {
-        beginGroup(nullptr);
-        drawSliderRow(SLIDER_HIBERNATE, T(L"Hibernate after minimizing"),
-                      ui->settingsState.hibernateSecs == 0 ? T(L"Manual only")
-                                                       : hibernateLabel(ui->settingsState.hibernateSecs));
-        const wchar_t *steps[7] = {T(L"Off"), L"10s", L"15s", L"30s", L"1m", L"2m", L"5m"};
-        int at = secsToHibernateStep(ui->settingsState.hibernateSecs);
-        for (int i = 0; i < 7; i++) { // each label sits under its stop
-            float cx = px0 + 6.f + float(i) / 6.f * (pw - 12.f);
-            label(ctx, steps[i], {std::clamp(cx - 20.f, px0 - 8.f, px0 + pw - 32.f), y - 4.f, 40.f, 16.f}, 10.5f,
-                  i == at ? kText : kDim, i == at, true);
-        }
-        y += 20.f;
-
-        drawSliderRow(SLIDER_RAM_TARGET, T(L"RAM target for hibernating"),
-                      ui->settingsState.ramTargetMb == 0 ? T(L"Always hibernate")
-                                                         : ramTargetLabel(ui->settingsState.ramTargetMb));
-        const wchar_t *ramSteps[7] = {T(L"Off"), L"400", L"600", L"900", L"1.2G", L"1.6G", L"2G"};
-        int ramAt = mbToRamTargetStep(ui->settingsState.ramTargetMb);
-        for (int i = 0; i < 7; i++) {
-            float cx = px0 + 6.f + float(i) / 6.f * (pw - 12.f);
-            label(ctx, ramSteps[i], {std::clamp(cx - 20.f, px0 - 8.f, px0 + pw - 32.f), y - 4.f, 40.f, 16.f}, 10.5f,
-                  i == ramAt ? kText : kDim, i == ramAt, true);
-        }
-        y += 20.f;
-
-        endGroup();
-
-        beginGroup(T(L"Quick resume"));
-        drawSliderRow(10, T(L"Recent tabs kept for up to 5 minutes"), std::to_wstring(ui->settingsState.keepTabs));
-        endGroup();
-
-        drawRowToggle(T(L"YouTube light mode"), T(L"Hide comments and recommendations until you ask to see them"),
-                      ui->settingsState.youtubeLight, ACT_YOUTUBE_LIGHT, false);
-        endGroup();
-
-        beginGroup(T(L"Right now"));
+        beginGroup(T(L"Right now"), L"\uE9D9");
         SetTimer(ui->win, TIMER_STATS, 1200, nullptr);
         int sleeping = 0, protectedTabs = 0;
         for (const auto &k : ui->kept) {
             sleeping += k.suspended;
             protectedTabs += k.audible() || k.hold != HOLD_NONE;
         }
+        const uint64_t privMb = privateBytes() >> 20;
         struct Stat { const wchar_t *name; wstring value; };
         Stat stats[] = {
-            {T(L"Private memory"), std::to_wstring(privateBytes() >> 20) + L" MiB"},
+            {T(L"Private memory"), std::to_wstring(privMb) + L" MiB"},
             {T(L"Background tabs"), std::to_wstring(ui->kept.size())},
             {T(L"Suspended tabs"), std::to_wstring(sleeping)},
             {T(L"Protected"), std::to_wstring(protectedTabs)},
@@ -988,75 +1061,152 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         const int cols = pw >= 600.f ? 4 : 2;
         const float cell = (pw + 8.f) / cols;
         for (int i = 0; i < 4; ++i) {
-            RectF r{px0 + (i % cols)*cell, y + (i / cols)*80.f, cell - 8.f, 72.f};
+            RectF r{px0 + (i % cols) * cell, y + (i / cols) * 80.f, cell - 8.f, 72.f};
             box(ctx, r, 12.f, 0x10ffffff, 0x18ffffff);
             label(ctx, stats[i].name, {r.X + 12.f, r.Y + 10.f, r.Width - 20.f, 16.f}, 11.f, kSub);
-            label(ctx, stats[i].value, {r.X + 12.f, r.Y + 29.f, r.Width - 20.f, 30.f}, 19.f,
+            label(ctx, stats[i].value, {r.X + 12.f, r.Y + 29.f, r.Width - 20.f, 28.f}, 19.f,
                   i ? kText : activeAccentColor(), true);
+            if (i == 0 && ui->settingsState.ramTargetMb > 0) {
+                float frac = std::clamp(float(privMb) / float(ui->settingsState.ramTargetMb), 0.f, 1.f);
+                RectF bar{r.X + 12.f, r.Y + 59.f, r.Width - 24.f, 4.f};
+                box(ctx, bar, 2.f, 0x1effffff);
+                if (frac > 0.f)
+                    box(ctx, {bar.X, bar.Y, bar.Width * frac, bar.Height}, 2.f, activeAccentColor());
+            }
         }
-        y += 80.f * (4 / cols) + 6.f;
-        RectF hBtn{px0, y, pw, 38.f};
-        addPaneHit(hBtn, ACT_RELEASE_IDLE, 0);
-        box(ctx, hBtn, 9.f, scaleAlpha(activeAccentColor(), hBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? .26f : .14f),
-            scaleAlpha(activeAccentColor(), .32f));
-        label(ctx, T(L"Release idle tabs"), hBtn, 12.2f, kText, true, true);
-        y += 48.f;
-        label(ctx, T(L"Audio, drafts and file selections are kept."), {px0, y, pw, 18.f}, 11.f, kSub);
-        y += 26.f;
+        y += 80.f * (4 / cols) + 8.f;
+        if (pw >= 480.f) {
+            constexpr float btnW = 160.f;
+            RectF hBtn{px0 + pw - btnW, y, btnW, 34.f};
+            addPaneHit(hBtn, ACT_RELEASE_IDLE, 0);
+            box(ctx, hBtn, 9.f,
+                scaleAlpha(activeAccentColor(), hBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? .26f : .16f),
+                scaleAlpha(activeAccentColor(), .36f));
+            label(ctx, T(L"Release idle tabs"), hBtn, 12.f, kText, true, true);
+            label(ctx, T(L"Audio, drafts and file selections are kept."), {px0, y + 8.f, pw - btnW - 14.f, 18.f},
+                  11.2f, kSub);
+            y += 42.f;
+        } else {
+            RectF hBtn{px0, y, pw, 36.f};
+            addPaneHit(hBtn, ACT_RELEASE_IDLE, 0);
+            box(ctx, hBtn, 9.f,
+                scaleAlpha(activeAccentColor(), hBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? .26f : .16f),
+                scaleAlpha(activeAccentColor(), .36f));
+            label(ctx, T(L"Release idle tabs"), hBtn, 12.f, kText, true, true);
+            y += 44.f;
+            label(ctx, T(L"Audio, drafts and file selections are kept."), {px0, y, pw, 18.f}, 11.f, kSub);
+            y += 24.f;
+        }
+        endGroup();
+
+        beginGroup(T(L"Hibernation"), L"\uE708");
+        auto drawPerfSlider = [&](float sx, float sw, float sy, int idx, const wchar_t *title,
+                                  const wstring &value, const wchar_t *const labels[7], int activeStep) {
+            const auto &def = kSliders[idx];
+            RectF track{sx, sy + 22.f, sw, 14.f};
+            label(ctx, title, {sx, sy, sw - 84.f, 18.f}, 12.2f, kText);
+            label(ctx, value, {sx + sw - 80.f, sy, 80.f, 18.f}, 11.5f, activeAccentColor(), true, false, 0, false, true);
+            ui->settingsSliderRects[idx] = track;
+            addPaneHit(track, ACT_SET_SLIDER, idx, title);
+            drawSlider(ctx, track, float(sliderValue(idx) - def.lo) / float(def.hi - def.lo), idx);
+            for (int i = 0; i < 7; i++) {
+                float cx = sx + 6.f + float(i) / 6.f * (sw - 12.f);
+                label(ctx, labels[i], {std::clamp(cx - 20.f, sx - 8.f, sx + sw - 32.f), sy + 38.f, 40.f, 16.f}, 10.5f,
+                      i == activeStep ? kText : kDim, i == activeStep, true);
+            }
+        };
+        const wchar_t *steps[7] = {T(L"Off"), L"10s", L"15s", L"30s", L"1m", L"2m", L"5m"};
+        const wchar_t *ramSteps[7] = {T(L"Off"), L"400", L"600", L"900", L"1.2G", L"1.6G", L"2G"};
+        int at = secsToHibernateStep(ui->settingsState.hibernateSecs);
+        int ramAt = mbToRamTargetStep(ui->settingsState.ramTargetMb);
+        wstring hibVal = ui->settingsState.hibernateSecs == 0 ? T(L"Manual only")
+                                                              : hibernateLabel(ui->settingsState.hibernateSecs);
+        wstring ramVal = ui->settingsState.ramTargetMb == 0 ? T(L"Always hibernate")
+                                                            : ramTargetLabel(ui->settingsState.ramTargetMb);
+        if (pw >= 720.f) {
+            constexpr float colGap = 24.f;
+            float colW = (pw - colGap) * 0.5f;
+            drawPerfSlider(px0, colW, y, SLIDER_HIBERNATE, T(L"Hibernate after minimizing"), hibVal, steps, at);
+            drawPerfSlider(px0 + colW + colGap, colW, y, SLIDER_RAM_TARGET, T(L"RAM target for hibernating"), ramVal,
+                           ramSteps, ramAt);
+            y += 62.f;
+        } else {
+            drawPerfSlider(px0, pw, y, SLIDER_HIBERNATE, T(L"Hibernate after minimizing"), hibVal, steps, at);
+            y += 66.f;
+            drawPerfSlider(px0, pw, y, SLIDER_RAM_TARGET, T(L"RAM target for hibernating"), ramVal, ramSteps, ramAt);
+            y += 62.f;
+        }
+        endGroup();
+
+        beginGroup(T(L"Quick resume"), L"\uE945");
+        drawSliderRow(10, T(L"Recent tabs kept for up to 5 minutes"), std::to_wstring(ui->settingsState.keepTabs));
+        drawRowToggle(T(L"YouTube light mode"), T(L"Hide comments and recommendations until you ask to see them"),
+                      ui->settingsState.youtubeLight, ACT_YOUTUBE_LIGHT, false);
         endGroup();
     } else if (ui->settingsCat == 3) {
-        beginGroup(T(L"Search engine"));
+        beginGroup(T(L"Search engine"), L"\uE721");
         drawSegButtons(4, engNames, nullptr, ui->settingsState.searchEngine, ACT_SET_ENGINE, 32.f);
 
         y -= 8.f;
         endGroup();
 
-        beginGroup(T(L"Move your tabs"));
-        float bgap = 10.f, bw = (pw - bgap) * 0.5f;
-        RectF expBtn{px0, y, bw, 36.f}, impBtn{px0 + bw + bgap, y, bw, 36.f};
+        beginGroup(T(L"Move your tabs"), L"\uE895");
+        const bool stackBackup = pw < 460.f;
+        const float bgap = 10.f, bw = stackBackup ? pw : (pw - bgap) * .5f;
+        RectF expBtn{px0, y, bw, 56.f}, impBtn{stackBackup ? px0 : px0 + bw + bgap, stackBackup ? y + 66.f : y, bw, 56.f};
         addPaneHit(expBtn, ACT_SET_EXPORT, 0);
         addPaneHit(impBtn, ACT_SET_IMPORT, 0);
-        box(ctx, expBtn, 9.f, expBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 0x18ffffff : 0x0effffff);
-        box(ctx, impBtn, 9.f, impBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 0x18ffffff : 0x0effffff);
-        label(ctx, T(L"Export…"), expBtn, 12.f, kText, true, true);
-        label(ctx, T(L"Import…"), impBtn, 12.f, kText, true, true);
-        y += 46.f;
+        box(ctx, expBtn, 10.f, expBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 0x18ffffff : 0x0effffff, 0x14ffffff);
+        box(ctx, impBtn, 10.f, impBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 0x18ffffff : 0x0effffff);
+        label(ctx, T(L"Export…"), {expBtn.X + 14.f, expBtn.Y + 9.f, bw - 28.f, 18.f}, 12.2f, kText, true);
+        label(ctx, T(L"Save spaces and tabs to JSON"), {expBtn.X + 14.f, expBtn.Y + 29.f, bw - 28.f, 16.f}, 10.8f, kSub);
+        label(ctx, T(L"Import…"), {impBtn.X + 14.f, impBtn.Y + 9.f, bw - 28.f, 18.f}, 12.2f, kText, true);
+        label(ctx, T(L"Restore from a local backup"), {impBtn.X + 14.f, impBtn.Y + 29.f, bw - 28.f, 16.f}, 10.8f, kSub);
+        y += stackBackup ? 132.f : 66.f;
         bool lanOn = lan::isRunning();
         drawRowToggle(T(L"Wi-Fi sync"), T(L"Share tabs with GL-browser on your phone over this network"), lanOn,
                       ACT_SET_LAN_TOGGLE, false);
         if (lanOn) {
             y += 6.f;
-            label(ctx, lan::url(), {px0, y, pw - 74.f, 26.f}, 11.f, kSub, false, false, 3);
-            RectF copyBtn{px0 + pw - 66.f, y, 66.f, 26.f};
+            RectF urlBox{px0, y, pw, 34.f};
+            box(ctx, urlBox, 8.f, 0x38000000, 0x18ffffff);
+            label(ctx, lan::url(), {px0 + 12.f, y, pw - 90.f, 34.f}, 11.2f, kSub, false, false, 3);
+            RectF copyBtn{px0 + pw - 74.f, y + 5.f, 68.f, 24.f};
             addPaneHit(copyBtn, ACT_SET_LAN_COPY, 0);
-            box(ctx, copyBtn, 7.f, 0x16ffffff);
+            box(ctx, copyBtn, 6.f,
+                scaleAlpha(activeAccentColor(), copyBtn.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? .28f : .18f),
+                scaleAlpha(activeAccentColor(), .36f));
             label(ctx, T(L"Copy"), copyBtn, 11.f, kText, true, true);
-            y += 32.f;
+            y += 40.f;
         }
         endGroup();
     } else if (ui->settingsCat == 4) {
-        beginGroup(nullptr);
+        beginGroup(T(L"Keyboard and mouse"), L"\uE765");
         struct ShortcutRow {
             const wchar_t *desc;
             const wchar_t *keys;
         };
-        static const ShortcutRow sc[] = {
+        static const ShortcutRow scTabs[] = {
             {T(L"New tab"), L"Ctrl T"},
             {T(L"New window"), L"Ctrl N"},
             {T(L"Close tab"), L"Ctrl W"},
             {T(L"Next tab"), L"Ctrl Tab"},
-            {T(L"Edit address"), L"Ctrl L"},
-            {T(L"Find on page"), L"Ctrl F"},
-            {T(L"History"), L"Ctrl Y"},
-            {T(L"Hide the sidebar"), L"Ctrl S"},
-            {T(L"Page zoom"), L"Ctrl + − 0"},
             {T(L"Reopen closed tab"), L"Ctrl Shift T"},
             {T(L"Sleep or wake tab"), L"Ctrl H"},
             {T(L"Add favorite"), L"Ctrl D"},
+        };
+        static const ShortcutRow scNav[] = {
+            {T(L"Edit address"), L"Ctrl L"},
+            {T(L"Find on page"), L"Ctrl F"},
+            {T(L"History"), L"Ctrl Y"},
+            {T(L"Page zoom"), L"Ctrl + − 0"},
             {T(L"Switch Space"), L"Ctrl 1–9"},
             {T(L"Back / forward"), L"Alt ← →"},
             {T(L"Reload"), L"F5"},
             {T(L"Print page"), L"Ctrl P"},
+        };
+        static const ShortcutRow scMouse[] = {
+            {T(L"Hide the sidebar"), L"Ctrl S"},
             {T(L"Settings"), L"Ctrl ,"},
             {T(L"Search actions"), L"Ctrl Shift P"},
             {T(L"Open link in Glance"), T(L"Shift Click")},
@@ -1064,36 +1214,63 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
             {T(L"Space menu"), T(L"Right-click")},
             {T(L"Tab menu"), T(L"Right-click")},
         };
-        // One column when two would clip the descriptions.
-        constexpr int n = int(ARRAYSIZE(sc));
-        int cols = pw >= 520.f ? 2 : 1, perCol = (n + cols - 1) / cols;
-        float cg = 28.f, cw = (pw - cg * float(cols - 1)) / float(cols);
-        for (int i = 0; i < n; i++) {
-            int row = i % perCol;
-            float rx = px0 + float(i / perCol) * (cw + cg), ry = y + float(row) * 38.f;
-            label(ctx, sc[i].desc, {rx, ry, cw - 104.f, 32.f}, 12.f, kText);
-            float right = rx + cw; // one cap per key, laid out from the right
-            for (std::wstring_view rest = sc[i].keys; !rest.empty();) {
+        auto drawShortcutRow = [&](float rx, float ry, float rw, const ShortcutRow &row, bool withLine) {
+            label(ctx, row.desc, {rx, ry, rw - 98.f, 32.f}, 12.2f, kText);
+            float right = rx + rw;
+            for (std::wstring_view rest = row.keys; !rest.empty();) {
                 size_t cut = rest.rfind(L' ');
                 wstring key(cut == std::wstring_view::npos ? rest : rest.substr(cut + 1));
                 rest = cut == std::wstring_view::npos ? std::wstring_view{} : rest.substr(0, cut);
                 float kw = std::max(22.f, float(key.size()) * 6.f + 12.f);
                 RectF cap{right - kw, ry + 6.f, kw, 20.f};
-                box(ctx, cap, 5.f, 0x14ffffff, 0x12ffffff);
-                label(ctx, key, cap, 10.5f, kSub, false, true);
+                box(ctx, cap, 5.f, 0x18ffffff, 0x1cffffff);
+                label(ctx, key, cap, 10.6f, kText, false, true);
                 right -= kw + 4.f;
             }
-            if (row < perCol - 1)
-                line(ctx, rx, ry + 35.f, rx + cw, ry + 35.f, kLine);
+            if (withLine)
+                line(ctx, rx, ry + 34.f, rx + rw, ry + 34.f, kLine);
+        };
+        struct ScGroup {
+            const wchar_t *name;
+            const ShortcutRow *rows;
+            int count;
+        };
+        const ScGroup groups[3] = {
+            {T(L"Tabs"), scTabs, int(ARRAYSIZE(scTabs))},
+            {T(L"Navigation"), scNav, int(ARRAYSIZE(scNav))},
+            {T(L"Mouse & UI"), scMouse, int(ARRAYSIZE(scMouse))},
+        };
+        if (pw >= 720.f) {
+            constexpr float cg = 22.f;
+            float cw = (pw - cg * 2.f) / 3.f;
+            int maxRows = 0;
+            for (int g = 0; g < 3; ++g) {
+                float rx = px0 + float(g) * (cw + cg);
+                label(ctx, groups[g].name, {rx, y, cw, 18.f}, 11.f, activeAccentColor(), true);
+                for (int r = 0; r < groups[g].count; ++r)
+                    drawShortcutRow(rx, y + 22.f + float(r) * 36.f, cw, groups[g].rows[r], r + 1 < groups[g].count);
+                maxRows = std::max(maxRows, groups[g].count);
+            }
+            y += 22.f + float(maxRows) * 36.f - 4.f;
+        } else {
+            for (int g = 0; g < 3; ++g) {
+                label(ctx, groups[g].name, {px0, y, pw, 18.f}, 11.f, activeAccentColor(), true);
+                y += 22.f;
+                for (int r = 0; r < groups[g].count; ++r) {
+                    drawShortcutRow(px0, y, pw, groups[g].rows[r], r + 1 < groups[g].count);
+                    y += 36.f;
+                }
+                if (g < 2)
+                    y += 8.f;
+            }
         }
-        y += float(perCol) * 38.f - 6.f;
         endGroup();
     }
     ctx->SetTransform(still);
     if (hidden > 0.f)
         box(ctx, {px0 - 16.f, paneTop, fullW + 32.f, paneH}, 0.f, scaleAlpha(surface(), hidden));
 
-    const float needed = std::max({330.f, y - yStart + 66.f, columnH + 66.f});
+    const float needed = std::max({330.f, y - yStart + 92.f, columnH + 92.f});
     const float limit = std::max(0.f, needed - m.Height);
     if (std::abs(limit - ui->settingsLimit) > 0.5f) {
         ui->animDirty = true;

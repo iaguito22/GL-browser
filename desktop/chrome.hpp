@@ -461,7 +461,7 @@ static void drawField(ID2D1DeviceContext *ctx, HWND h, const RectF &r, float siz
 
 static void drawCommandBar(ID2D1DeviceContext *ctx) {
     const RectF m = ui->modal;
-    drawModalSurface(ctx, m, 14.f, surface(.18f, .80f), surface(.9f, .83f));
+    drawModalSurface(ctx, m, 14.f);
 
     float x = m.X, y = m.Y;
     const int kind = ui->modalVisualMode;
@@ -509,12 +509,24 @@ static void computeShieldPopRect() {
         ui->shieldPopRect = {sidebarOriginX() + 10.f, 92.f, std::max(176.f, ui->side - 20.f), 232.f};
 }
 
+static void menuSurface(ID2D1DeviceContext *ctx, const RectF &r, int slot, float radius = 14.f) {
+    // Layer low-opacity silhouettes for a soft contact shadow at any menu height.
+    for (int i = 8; i > 0; --i) {
+        const float spread = i * 1.5f;
+        box(ctx, {r.X - spread, r.Y - spread + 4.f, r.Width + 2.f * spread, r.Height + 2.f * spread},
+            radius + spread, scaleAlpha(0xff000000, .008f * (9 - i)));
+    }
+    const float tint = overlayOpacity();
+    drawFrostedSurface(ctx, r, radius, slot, 0xff303032,
+                       scaleAlpha(0xff343436, tint), scaleAlpha(0xff303032, tint),
+                       overlayEdge(), 0x08ffffff);
+}
 static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     RectF pop = ui->shieldPopRect;
     Fade fade(ctx, pop, ui->popSpring.pos, -8.f);
     hit(pop, ACT_NONE);
-    drawFrostedSurface(ctx, pop, 12.f, 1, surface(), surface(.1f, .92f), surface(.95f, .94f));
+    menuSurface(ctx, pop, 1, 12.f);
 
     glyph(ctx, L"\uEA18", pop.X + 20.f, pop.Y + 21.f, 15.f,
           ui->settingsState.adblockLevel > 0 ? accCol : dim);
@@ -566,16 +578,6 @@ static void drawShieldPopover(ID2D1DeviceContext *ctx) {
     label(ctx, L"Privacy settings", fullBtn, 10.5f, accCol, true, true);
 }
 
-static void menuSurface(ID2D1DeviceContext *ctx, const RectF &r, int slot) {
-    const bool glass = isTransparentEnabled();
-    const float opacity = float(ui->settingsState.glassOpacity) / 100.f;
-    const float tint = glass ? .15f + .40f * opacity : 1.f;
-    const float rim = activeRimAlpha();
-    drawFrostedSurface(ctx, r, 14.f, slot, surface(.55f, glass ? .54f : 1.f),
-                       surface(.12f, tint), surface(.86f, std::min(1.f, tint + .13f)),
-                       scaleAlpha(0x42ffffff, .5f + rim), scaleAlpha(0x6cffffff, .45f + rim));
-    boxGradV(ctx, r, 14.f, scaleAlpha(activeAccentColor(), .075f), 0x00ffffff);
-}
 static void computeDownloadsPopRect() {
     int count = int(downloads::items.size());
     ui->dlRows = std::clamp(int((ui->height - 124.f) / 58.f), 1, 5);
@@ -604,8 +606,8 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
     line(ctx, pop.X + 15.f, pop.Y + 43.f, pop.GetRight() - 15.f, pop.Y + 43.f, 0x16ffffff);
     if (list.empty()) {
         float cx = pop.X + pop.Width*.5f;
-        dot(ctx, cx, pop.Y + 73.f, 17.f, scaleAlpha(accent, .12f));
-        glyph(ctx, L"\uE896", cx, pop.Y + 73.f, 16.f, accent);
+        dot(ctx, cx, pop.Y + 73.f, 17.f, 0x0effffff);
+        glyph(ctx, L"\uE896", cx, pop.Y + 73.f, 16.f, dim);
         label(ctx, T(L"No downloads yet"), {pop.X, pop.Y + 94.f, pop.Width, 24.f}, 12.f, muted, false, true);
         return;
     }
@@ -655,7 +657,7 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
 static void drawHistoryModal(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     const RectF m = ui->historyRect;
-    drawModalSurface(ctx, m, 16.f, surface(.14f, .84f), surface(.88f, .86f));
+    drawModalSurface(ctx, m, 16.f);
 
     glyph(ctx, L"\uE81C", m.X + 26.f, m.Y + 26.f, 15.f, accCol);
     label(ctx, L"History", {m.X + 42.f, m.Y + 11.f, 140.f, 28.f}, 16.f, white, true);
@@ -735,7 +737,7 @@ static void drawCompactFloatingUrlPill(ID2D1DeviceContext *ctx) {
     float pw = std::min(380.f, avail * 0.65f);
     RectF pill{leftEdge + (avail - pw) * 0.5f, 8.f, pw, 26.f};
     hit(pill, 11);
-    box(ctx, pill, 13.f, surface(.5f, .85f), 0x20ffffff);
+    box(ctx, pill, 13.f, surface(.3f, overlayOpacity()), overlayEdge());
     topSheen(ctx, pill, 13.f, 0x1affffff);
     glyph(ctx, current() ? (ui->tabs[ui->selected].url.rfind(L"https:", 0) == 0 ? L"\uE72E" : L"\uE946") : L"\uE721",
           pill.X + 16.f, pill.Y + 13.f, 11.f, current() ? muted : dim);
@@ -757,7 +759,7 @@ static void drawFindBar(ID2D1DeviceContext *ctx) {
     const bool flush = activeCardPadding() <= 0.5f;
     RectF bar{card.X, card.Y - 40.f, card.Width, flush ? 40.f : 36.f};
     float rad = flush ? 0.f : 9.f;
-    box(ctx, bar, rad, surface(.6f, flush ? .94f : .84f), flush ? 0 : 0x22ffffff);
+    box(ctx, bar, rad, surface(.3f, flush ? 1.f : overlayOpacity()), flush ? 0 : overlayEdge());
     if (flush)
         line(ctx, bar.X, bar.GetBottom() - 0.5f, bar.GetRight(), bar.GetBottom() - 0.5f, 0x18ffffff);
     else
@@ -798,14 +800,14 @@ static void drawPeekHeader(ID2D1DeviceContext *ctx) {
     const RectF frame{r.X - rim, r.Y - rim, r.Width + 2.f * rim, r.Height + 2.f * rim};
     if (!ui->modalClosing)
         drawCachedModalShadow(ctx, r);
-    const DWORD light = lerpColor(surface(.12f), white, .56f);
-    const DWORD shade = lerpColor(surface(.78f), white, .14f);
+    const DWORD light = lerpColor(surface(.12f), white, .19f);
+    const DWORD shade = lerpColor(surface(.78f), white, .07f);
     boxGradV(ctx, frame, peekRadius() + rim, light, shade, lerpColor(light, shade, .60f), .38f);
     for (int i = 0; i < 2; ++i) {
         auto b = peekButton(i);
         bool hot = b.Contains(ui->mx / ui->dpi, ui->my / ui->dpi);
         hit(b, i ? ACT_PEEK_EXPAND : ACT_PEEK_CLOSE);
-        box(ctx, b, 15.f, hot ? lerpColor(surface(), activeAccentColor(), .38f) : surface(.12f), 0x40ffffff);
+        box(ctx, b, 15.f, hot ? lerpColor(surface(), activeAccentColor(), .22f) : surface(.12f), overlayEdge());
         glyph(ctx, i ? L"\uE740" : L"\uE711", b.X + 15.f, b.Y + 15.f, 12.f, white);
     }
 }
@@ -1348,7 +1350,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
     if (ui->draggingTab && !ui->dragToSplit) {
         float gy = std::clamp(ui->my / ui->dpi - 18.f, 8.f, ui->height - 46.f);
         RectF ghost{ox + 12.f, gy, std::max(60.f, curSideW - 24.f), 34.f};
-        box(ctx, ghost, 9.f, surface(.18f, .96f), scaleAlpha(accCol, 0.6f));
+        box(ctx, ghost, 9.f, surface(.18f, .96f), scaleAlpha(accCol, .32f));
         drawFaviconOrBrand(ctx, ui->dragHost, ghost.X + 18.f, ghost.Y + 17.f, 15.f);
         label(ctx, ui->dragLabel, {ghost.X + 34.f, ghost.Y, ghost.Width - 44.f, 34.f}, 12.f, white, true);
     }
@@ -1555,7 +1557,7 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
             float first = ui->lastHTabSlots.front().x;
             float gx = std::clamp(ui->mx / ui->dpi - ui->dragGrab, first, std::max(first, x - 6.f - w));
             RectF ghost{gx, cy - 15.f, w, 30.f};
-            box(ctx, ghost, 9.f, surface(.14f), scaleAlpha(accCol,.86f));
+            box(ctx, ghost, 9.f, surface(.14f), scaleAlpha(accCol,.32f));
             drawFaviconOrBrand(ctx, ui->dragHost, gx + 14.f, cy, 16.f);
             if (w > 56.f)
                 label(ctx, ui->dragLabel, {gx+28.f, ghost.Y, w-34.f, ghost.Height}, 12.f, white, true);
@@ -1615,7 +1617,7 @@ static void drawSplitDivider(ID2D1DeviceContext *ctx) {
         auto c = splitCloseCentre();
         RectF r{c.x - 11.f, c.y - 11.f, 22.f, 22.f};
         hit(r, ACT_SPLIT_CLOSE);
-        dot(ctx, c.x, c.y, 11.f, over(r) ? 0xffe6524a : surface(.3f));
+        dot(ctx, c.x, c.y, 11.f, over(r) ? 0xffe6524a : surface(.15f));
         glyph(ctx, L"\uE711", c.x, c.y, 9.5f, white);
     }
 }
@@ -1648,7 +1650,7 @@ static RectF splitDropRect() {
 static void drawSplitDropIndicator(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     RectF r = splitDropRect();
-    box(ctx, r, 14.f, surface(.16f, .96f), scaleAlpha(accCol, 0.85f));
+    box(ctx, r, 14.f, surface(.16f, .96f), scaleAlpha(accCol, .32f));
     glyph(ctx, L"\uE740", r.X + r.Width * 0.5f, r.Y + 26.f, 18.f, accCol);
     label(ctx, T(L"Drop to open in Split View"), {r.X + 14.f, r.Y + 40.f, r.Width - 28.f, 22.f},
           12.5f, white, true, true);
@@ -1721,11 +1723,12 @@ static void renderChromeOnce() {
         ui->settingsRect = card;
         drawSettingsPage(ctx);
     } else if (!IsWindowVisible(ui->panel)) {
-        RectF page = card, other;
+        const RectF viewport = cardRect(true);
+        RectF vpPage = viewport, vpOther;
         if (ui->covering && splitActive())
-            splitPanes(card, page, other);
-        if (!ui->covering || ui->mode || !drawCover(ctx, page, cardRadius()))
-            backdrop(ctx, card);
+            splitPanes(viewport, vpPage, vpOther);
+        if (!ui->covering || ui->mode || !drawCover(ctx, intersectRect(vpPage, card), vpPage, cardRadius()))
+            backdrop(ctx, card, viewport);
         if (ui->taken && ui->snapshotTab) {
             if (!ui->snapshot.empty()) {
                 auto &img = ui->snapshot;
@@ -1736,9 +1739,10 @@ static void renderChromeOnce() {
                 auto *brush = ui->gpu.getBitmapBrush(ui->gpu.cardBrush, ui->snapshotBmp.Get(), .42f);
                 if (brush) {
                     auto size = ui->snapshotBmp->GetPixelSize();
-                    float scale = std::max(card.Width / size.width, card.Height / size.height);
+                    float scale = std::max(viewport.Width / float(std::max<UINT32>(1, size.width)),
+                                           viewport.Height / float(std::max<UINT32>(1, size.height)));
                     brush->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
-                                        D2D1::Matrix3x2F::Translation(card.X, card.Y));
+                                        D2D1::Matrix3x2F::Translation(viewport.X, viewport.Y));
                     ctx->FillRoundedRectangle(D2D1::RoundedRect(card.toD2D(), cardRadius(), cardRadius()), brush);
                     box(ctx, card, cardRadius(), surface(.65f, .34f));
                 }
@@ -1750,8 +1754,8 @@ static void renderChromeOnce() {
             const wchar_t *keys = ui->taken ? L"Ctrl H" : ui->failed ? L"Ctrl R" : ui->paused ? L"Ctrl H" : L"Ctrl T";
             RectF action{cx - 108.f, cy - 21.f, 216.f, 42.f}, badge{cx + 48.f, cy - 11.f, 48.f, 22.f};
             if (ui->taken && ui->snapshotBmp)
-                box(ctx, {cx - 125.f, cy - 71.f, 250.f, 110.f}, 23.f, surface(.75f, .84f), 0x24ffffff);
-            box(ctx, action, 21.f, action.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? surface(.0f, .78f) : surface(.55f, .52f), scaleAlpha(activeAccentColor(), .32f));
+                box(ctx, {cx - 125.f, cy - 71.f, 250.f, 110.f}, 23.f, surface(.75f, overlayOpacity()), overlayEdge());
+            box(ctx, action, 21.f, action.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? surface(0.f) : surface(.45f, overlayOpacity()), overlayEdge());
             hit(action, ui->taken ? 16 : ui->failed ? 61 : ui->paused ? 16 : 10);
             float pulse = ui->paused ? 0.65f + 0.35f * (0.5f + 0.5f * sinf(ui->breathPhase)) : 1.f;
             glyph(ctx, ui->failed ? L"\uE72C" : ui->paused ? L"\uE708" : L"\uE710", cx - 84.f, cy, 14.f,
@@ -1783,7 +1787,7 @@ static void renderChromeOnce() {
         sidebarPaint(ctx);
 
     if (wantModal) // quiet the whole window so the modal stands out
-        box(ctx, {0.f, 0.f, ui->width, ui->height}, 0.f, scaleAlpha(0x5c0a090e, std::clamp(ui->modalSpring.pos, 0.f, 1.f)));
+        box(ctx, {0.f, 0.f, ui->width, ui->height}, 0.f, scaleAlpha(isTransparentEnabled() && !IsWindowVisible(ui->panel) ? 0x300a090e : 0x5c0a090e, std::clamp(ui->modalSpring.pos, 0.f, 1.f)));
 
     // Blur what is behind an open modal or popover.
     float blurSigma = activeBlurSigma();
