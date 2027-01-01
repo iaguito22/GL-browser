@@ -71,6 +71,7 @@ public final class BrowserState {
         public int icon; // 0..8 matching Desktop's 9 Space icons
         public int selected;
         public boolean folded;
+        boolean thumbnailsRequested;
         public final List<Tab> tabs = new ArrayList<>();
 
         public Space(String name, int accent, int icon) {

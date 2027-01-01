@@ -50,6 +50,8 @@ constexpr int ACT_GLANCE_LINKS = 261;
 constexpr int ACT_SAVE_SETTINGS = 264;
 constexpr int ACT_RESTORE_TABS = 263;
 constexpr int ACT_SUBPIXEL_TEXT = 262;
+constexpr int ACT_EXTREME_RAM_SAVER = 265;
+constexpr int ACT_DISABLE_SITE_ISOLATION = 266;
 constexpr int ACT_SET_ENGINE = 210;
 constexpr int ACT_SET_EXPORT = 211;
 constexpr int ACT_SET_IMPORT = 212;
@@ -1142,6 +1144,17 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         drawSliderRow(10, T(L"Recent tabs kept for up to 5 minutes"), std::to_wstring(ui->settingsState.keepTabs));
         drawRowToggle(T(L"YouTube light mode"), T(L"Hide comments and recommendations until you ask to see them"),
                       ui->settingsState.youtubeLight, ACT_YOUTUBE_LIGHT, false);
+        endGroup();
+
+        beginGroup(T(L"Advanced (restart required)"), L"\uE7BA");
+        drawRowToggle(
+            T(L"Extreme RAM saver"),
+            T(L"Improves: cuts JS renderer RAM by up to ~390 MB. Worsens: ~15-18% slower JS (Speedometer). Restart required."),
+            ui->settingsState.extremeRamSaver, ACT_EXTREME_RAM_SAVER, true);
+        drawRowToggle(
+            T(L"Disable site isolation"),
+            T(L"Improves: merges renderer processes (-150 to -190 MB RAM). Worsens: weakens security between sites (Spectre risk). Restart required."),
+            ui->settingsState.disableSiteIsolation, ACT_DISABLE_SITE_ISOLATION, false);
         endGroup();
     } else if (ui->settingsCat == 3) {
         beginGroup(T(L"Search engine"), L"\uE721");

@@ -23,6 +23,16 @@ def child(pid, exclude=0):
             return h
 
 
+def windows_of(pid):
+    out, h = [], 0
+    while h := u.FindWindowExW(0, h, 'GLBrowser', None):
+        found = ctypes.c_ulong()
+        u.GetWindowThreadProcessId(h, ctypes.byref(found))
+        if found.value == pid and u.IsWindowVisible(h):
+            out.append(h)
+    return out
+
+
 @contextmanager
 def another(a):
     b = copy.copy(a)
@@ -55,21 +65,38 @@ def check():
     with App(exe, tabs=('one', 'two')) as a:
         with another(a) as b:
             assert visible(a) and not visible(b)
+            # Switching windows hands the live tab over on its own, both ways.
+            b.foreground()
+            assert until(lambda: visible(b) and not visible(a) and b.title().startswith('one')), b.title()
+            a.foreground()
+            assert until(lambda: visible(a) and not visible(b) and a.title().startswith('one')), a.title()
+            # B switches to tab 'two' -> each window keeps its own tab.
+            b.foreground()
+            assert until(lambda: visible(b) and not visible(a) and b.title().startswith('one')), b.title()
             b.key(TAB, CTRL)
-            assert until(lambda: visible(a) and visible(b) and b.title().startswith('two'))
+            assert until(lambda: visible(b) and b.title().startswith('two')), b.title()
+            a.foreground()
+            assert until(lambda: visible(a) and a.title().startswith('one') and visible(b)), (a.title(), b.title())
+            # Ctrl+Tab in B claims 'one' from A; focusing A brings it back again.
             b.key(TAB, CTRL)
-            assert until(lambda: visible(b) and not visible(a) and b.title().startswith('one'))
-            a.key(TAB, CTRL)
-            assert until(lambda: visible(a) and a.title().startswith('two') and visible(b))
+            assert until(lambda: visible(b) and not visible(a) and b.title().startswith('one')), b.title()
+            a.foreground()
+            assert until(lambda: visible(a) and not visible(b) and a.title().startswith('one')), a.title()
+            b.foreground()
+            assert until(lambda: visible(b) and not visible(a) and b.title().startswith('one')), b.title()
+            # Favorite 'one' in B, then close it in A: both see the shared change.
             b.key(ord('D'), CTRL)
             a.key(ord('W'), CTRL)
-            assert until(lambda: a.title().startswith('one') and not visible(a))
+            assert until(lambda: a.title().startswith('two') and visible(a) and not visible(b)), a.title()
+            # Ctrl+H still sleeps an owned tab and wakes it again.
             a.key(ord('H'), CTRL)
-            assert until(lambda: visible(a) and not visible(b))
+            assert until(lambda: not visible(a))
+            a.key(ord('H'), CTRL)
+            assert until(lambda: visible(a) and a.title().startswith('two'))
         state = a.session()
         assert len(state['spaces'][0]['tabs']) == 1
         assert state['favorites'][-1]['url'] == t.BASE + 'one'
-        print('ok  independent windows, exclusive ownership, shared close and favorite', flush=True)
+        print('ok  independent windows, automatic handoff, exclusive ownership, shared close and favorite', flush=True)
 
 
 def persistence():
@@ -113,11 +140,11 @@ def default_folder():
             u.PostMessageW(a.hwnd, 0x205, 0, a._mouse(47, y))
             time.sleep(.4)
 
-        right_click(286)
-        a.click(110, 309)  # Pin tab
+        right_click(318)
+        a.click(110, 329, wait=1)  # Pin tab
         assert a.session()['spaces'][0]['tabs'][0]['pinned']
         right_click(237)
-        a.click(110, 293)  # Delete Folder
+        a.click(110, 293, wait=1)  # Delete Folder
         saved = a.session()['spaces'][0]
         assert saved['ungroup_pinned'] and saved['tabs'][0]['pinned']
         assert len(saved['tabs']) == 1 and not saved['folded']
@@ -160,24 +187,27 @@ def video(path):
         assert len(token) == 2 and token[1] == '0.35'
         start = int(a.title().split()[2])
         with another(a) as b:
-            b.key(ord('H'), CTRL)
+            # Opening a window while the video plays hands the live view over without a click.
             assert until(lambda: visible(b) and not visible(a) and playing(b)), b.title()
             time.sleep(1)
             assert playing(b), b.title()
             assert b.title().split()[3:5] == token, b.title()
-            a.key(ord('H'), CTRL)
+            a.foreground()
             assert until(lambda: visible(a) and not visible(b) and playing(a))
             time.sleep(.6)
             assert a.title().split()[3:5] == token, a.title()
             assert int(a.title().split()[2]) > start
         # The second window must be able to outlive the one that created the page.
+        existing = set()
+        h = 0
+        while h := u.FindWindowExW(0, h, 'GLBrowser', None):
+            existing.add(h)
         a.key(ord('N'), CTRL)
         other = copy.copy(a)
-        other.hwnd = until(lambda: child(a.process.pid, a.hwnd))
+        other.hwnd = until(lambda: next((h for h in windows_of(a.process.pid) if h not in existing), 0))
         assert other.hwnd
         try:
-            other.key(ord('H'), CTRL)
-            assert until(lambda: visible(other) and not visible(a))
+            assert until(lambda: visible(other) and not visible(a) and playing(other)), other.title()
             u.PostMessageW(a.hwnd, 16, 0, 0)
             assert until(lambda: not u.IsWindow(a.hwnd))
             t0 = int(other.title().split()[2])

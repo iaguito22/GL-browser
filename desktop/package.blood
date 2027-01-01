@@ -1,6 +1,6 @@
 Package {
     name: "gl"
-    version: "0.1.3"
+    version: "0.1.4"
     entry: "gl.main"
     ffi: .Some { value: Ffi {
         symbols: ["gl_*"]

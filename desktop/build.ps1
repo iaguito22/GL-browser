@@ -7,7 +7,7 @@ $light = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'youtube_light
 Add-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto youtubeLightScript = LR"GLJS(' + $light + ')GLJS";')
 $float = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'float_video.js')
 Add-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto floatScript = LR"GLJS(' + $float + ')GLJS";')
-& $env:BLOOD_CC --target=x86_64-pc-windows-msvc -std=c++17 -fms-runtime-lib=dll -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -c windows.cpp -o glhost.obj
+& $env:BLOOD_CC --target=x86_64-pc-windows-msvc -std=c++17 -fms-runtime-lib=dll -Os -ffunction-sections -fdata-sections -Wall -Wextra -Werror -Wno-unused-parameter -DUNICODE -D_UNICODE -DNOMINMAX -D_WIN32_WINNT=0x0A00 -c windows.cpp -o glhost.obj
 if ($LASTEXITCODE) {throw "Windows adapter compilation failed"}
 llvm-lib /out:glhost.lib glhost.obj
 if ($LASTEXITCODE) {throw "Library creation failed"}

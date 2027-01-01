@@ -8,7 +8,7 @@ import java.util.Collections;
 
 final class AdScripts {
     private AdScripts() {}
-    static final String RULES_SUMMARY = "453 reglas y 20 filtros";
+    static final String RULES_SUMMARY = "505 reglas y 20 filtros";
     private static final byte[] EMPTY_AUCTION = (
         "(()=>{const w=window,run=f=>{try{typeof f=='function'&&f()}catch(e){console.warn(e)}},"
         + "any=new Proxy(function(){},{get:(_,k)=>k===Symbol.toPrimitive?()=>'':k==='then'?undefined:any,"

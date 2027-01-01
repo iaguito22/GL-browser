@@ -7,7 +7,7 @@
     if (window !== top || window.__glFloat) return;
     const WIDTHS = [340, 440, 600], MARGIN = 18, RADIUS = 18;
     let text = null, video = null, panel = null, ui = null, note = null, sheet = null, sheetRoot = null;
-    let mode = 'dock', corner = 'br', size = 0, dpi = 1, scroll = null, offered = null, button = null, held = null;
+    let mode = 'dock', corner = 'br', size = 0, dpi = 1, customW = 0, lastAspect = 0, scroll = null, offered = null, button = null, held = null;
     const videos = document.getElementsByTagName('video');
     const post = (...parts) => window.chrome?.webview?.postMessage(['glfloat', ...parts].join('|'));
     const SVG = 'http://www.w3.org/2000/svg';
@@ -63,27 +63,47 @@
     // Page CSS and the site's scripts keep writing the video's style; author !important rules win over both.
     const videoRule = box => {
         if (!sheet) sheet = new CSSStyleSheet();
-        sheet.replaceSync(`video[data-gl-float]{position:fixed!important;inset:auto!important;
-            left:${box.x}px!important;top:${box.y}px!important;width:${box.w}px!important;height:${box.h}px!important;
+        const geom = mode === 'fill'
+            ? 'left:0!important;top:0!important;width:100vw!important;height:100vh!important;'
+            : `left:${box.x}px!important;top:${box.y}px!important;width:${box.w}px!important;height:${box.h}px!important;`;
+        sheet.replaceSync(`video[data-gl-float]{position:fixed!important;inset:auto!important;${geom}
             min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;
             margin:0!important;padding:0!important;border:0!important;transform:none!important;translate:none!important;
-            scale:none!important;filter:none!important;display:block!important;visibility:visible!important;
-            opacity:1!important;object-fit:contain!important;background:#000!important;overflow:hidden!important;
-            pointer-events:none!important;border-radius:${box.r}px!important;transition:${box.t}!important}`);
+            scale:none!important;filter:none!important;clip:auto!important;clip-path:none!important;
+            mask:none!important;-webkit-mask:none!important;display:block!important;visibility:visible!important;
+            opacity:1!important;z-index:2147483646!important;object-fit:contain!important;background:#000!important;
+            overflow:hidden!important;pointer-events:none!important;border-radius:${box.r}px!important;transition:${box.t}!important}
+            html[data-gl-float-fill]{overflow:hidden!important;background:#000!important}
+            html[data-gl-float-fill] body{visibility:hidden!important;overflow:hidden!important;background:#000!important}
+            html[data-gl-float-fill] video[data-gl-float],
+            html[data-gl-float-fill] [data-gl-float-panel]{visibility:visible!important}`);
+    };
+    const ensureTop = () => {
+        try {
+            if (video && video.getAttribute('popover') !== 'manual') video.setAttribute('popover', 'manual');
+            if (video && !video.matches(':popover-open')) video.showPopover();
+            if (panel && !panel.matches(':popover-open')) panel.showPopover();
+        } catch (_) {}
     };
 
+    const ratio = () => (video && video.videoWidth > 0 && video.videoHeight > 0)
+        ? Math.max(0.4, Math.min(3.0, video.videoWidth / video.videoHeight)) : (16 / 9);
     // Size and place of the panel in this page, in its own CSS pixels.
     const boxFor = () => {
         if (mode === 'fill') return { x: 0, y: 0, w: innerWidth, h: innerHeight, k: dpi / devicePixelRatio, r: 0 };
         const k = dpi / devicePixelRatio;
-        const w = Math.max(160, Math.min(WIDTHS[size], innerWidth / k - 2 * MARGIN)) * k;
-        const h = w * 9 / 16, m = MARGIN * k;
+        const ar = ratio();
+        const maxW = Math.max(160, Math.min(innerWidth / k - 2 * MARGIN, (innerHeight / k - 2 * MARGIN) * ar));
+        const want = customW > 0 ? customW : WIDTHS[size];
+        const w = Math.max(160, Math.min(want, maxW)) * k;
+        const h = w / ar, m = MARGIN * k;
         return { x: corner[1] === 'l' ? m : document.documentElement.clientWidth - m - w,
             y: corner[0] === 't' ? m : innerHeight - m - h, w, h, k, r: RADIUS * k };
     };
 
     function place(animate) {
         if (!video) return;
+        ensureTop();
         const b = boxFor();
         b.t = animate ? 'left .24s cubic-bezier(.33,1,.68,1),top .24s cubic-bezier(.33,1,.68,1),width .24s cubic-bezier(.33,1,.68,1),height .24s cubic-bezier(.33,1,.68,1)' : 'none';
         videoRule(b);
@@ -134,6 +154,15 @@
             .done{height:100%;width:0;background:rgba(255,255,255,.96)}
             .time{position:absolute;left:14px;bottom:24px;font:11px Consolas,monospace;display:none}
             .seek:hover ~ .time,.root.scrub .time{display:block}
+            .rz{position:absolute;z-index:20;touch-action:none}
+            .rz.n{left:10px;right:10px;top:0;height:6px;cursor:ns-resize}
+            .rz.s{left:10px;right:10px;bottom:0;height:6px;cursor:ns-resize}
+            .rz.w{top:10px;bottom:10px;left:0;width:6px;cursor:ew-resize}
+            .rz.e{top:10px;bottom:10px;right:0;width:6px;cursor:ew-resize}
+            .rz.nw{left:0;top:0;width:12px;height:12px;cursor:nwse-resize}
+            .rz.ne{right:0;top:0;width:12px;height:12px;cursor:nesw-resize}
+            .rz.sw{left:0;bottom:0;width:12px;height:12px;cursor:nesw-resize}
+            .rz.se{right:0;bottom:0;width:12px;height:12px;cursor:nwse-resize}
         `);
         shadow.adoptedStyleSheets = [css];
         const root = make('div', '', shadow);
@@ -199,10 +228,63 @@
         });
 
         // Dragging the picture moves the panel; a second click soon after the first changes its size.
-        let start = null, lastClick = 0;
+        let start = null, lastClick = 0, resizing = null;
+        const EDGE_BITS = [['n', 4], ['s', 8], ['w', 1], ['e', 2], ['nw', 5], ['ne', 6], ['sw', 9], ['se', 10]];
+        for (const [cls, bits] of EDGE_BITS) {
+            const handle = make('div', '', root);
+            handle.className = 'rz ' + cls;
+            handle.addEventListener('pointerdown', e => {
+                if (!e.isTrusted || e.button !== 0) return;
+                e.preventDefault(); e.stopPropagation();
+                if (mode === 'fill') { post('resize', bits); return; }
+                const r = panel.getBoundingClientRect();
+                resizing = { bits, x: e.clientX, y: e.clientY, rect: r, el: handle };
+                handle.setPointerCapture(e.pointerId);
+            });
+            handle.addEventListener('pointermove', e => {
+                if (!resizing || resizing.el !== handle) return;
+                const k = dpi / devicePixelRatio;
+                const ar = ratio();
+                const minW = 160 * k;
+                const maxW = Math.max(minW, Math.min(innerWidth - 2 * MARGIN * k, (innerHeight - 2 * MARGIN * k) * ar));
+                const dx = e.clientX - resizing.x, dy = e.clientY - resizing.y;
+                const b = resizing.bits;
+                const hasX = (b & 3) !== 0, hasY = (b & 12) !== 0;
+                const dwX = (b & 1) ? -dx : (b & 2) ? dx : 0;
+                const dwY = (b & 4) ? -dy * ar : (b & 8) ? dy * ar : 0;
+                const dw = (hasX && hasY) ? (Math.abs(dwX) >= Math.abs(dwY) ? dwX : dwY) : (hasX ? dwX : dwY);
+                const w = Math.max(minW, Math.min(resizing.rect.width + dw, maxW));
+                const h = w / ar;
+                const x = (b & 1) ? resizing.rect.right - w : resizing.rect.left;
+                const y = (b & 4) ? resizing.rect.bottom - h : resizing.rect.top;
+                customW = w / k;
+                const box = { x, y, w, h, k, r: RADIUS * k, t: 'none' };
+                videoRule(box);
+                const s = panel.style;
+                s.setProperty('transition', 'none', 'important');
+                s.setProperty('left', x + 'px', 'important');
+                s.setProperty('top', y + 'px', 'important');
+                s.setProperty('width', w + 'px', 'important');
+                s.setProperty('height', h + 'px', 'important');
+                ui.root.style.width = w / k + 'px';
+                ui.root.style.height = h / k + 'px';
+                ui.middle.style.zoom = customW < 300 ? .8 : 1;
+                ui.title.style.display = customW < 240 ? 'none' : 'block';
+            });
+            const endResize = () => {
+                if (!resizing || resizing.el !== handle) return;
+                resizing = null;
+                const r = panel.getBoundingClientRect();
+                corner = (r.top + r.height / 2 < innerHeight / 2 ? 't' : 'b') + (r.left + r.width / 2 < innerWidth / 2 ? 'l' : 'r');
+                post('place', corner, size, Math.round(customW));
+                place(true);
+            };
+            handle.addEventListener('pointerup', endResize);
+            handle.addEventListener('pointercancel', endResize);
+        }
         root.addEventListener('pointerdown', e => {
             e.preventDefault(); e.stopPropagation();
-            if (!e.isTrusted || e.button !== 0 || e.composedPath()[0].closest?.('button,.seek')) return;
+            if (!e.isTrusted || e.button !== 0 || e.composedPath()[0].closest?.('button,.seek,.rz')) return;
             const b = panel.getBoundingClientRect();
             start = { x: e.clientX, y: e.clientY, dx: e.clientX - b.left, dy: e.clientY - b.top, moved: false };
             root.setPointerCapture(e.pointerId);
@@ -232,13 +314,16 @@
             if (moved) {
                 const r = panel.getBoundingClientRect();
                 corner = (r.top + r.height / 2 < innerHeight / 2 ? 't' : 'b') + (r.left + r.width / 2 < innerWidth / 2 ? 'l' : 'r');
-                post('place', corner, size);
+                post('place', corner, size, Math.round(customW));
                 place(true);
             } else if (e.type === 'pointerup') {
                 if (performance.now() - lastClick < 420) {
                     lastClick = 0;
-                    size = (size + 1) % WIDTHS.length;
-                    post('place', corner, size);
+                    const curW = customW > 0 ? customW : WIDTHS[size];
+                    const nextIdx = WIDTHS.findIndex(w => w > curW + 4);
+                    size = nextIdx >= 0 ? nextIdx : 0;
+                    customW = 0;
+                    post('place', corner, size, 0);
                     place(true);
                 } else lastClick = performance.now();
             }
@@ -275,9 +360,15 @@
         if (!video) return;
         // A page that removes its video ends the floating panel.
         if (!video.isConnected) { end(false, true); return; }
+        const ar = ratio();
+        if (Math.abs(ar - lastAspect) > 0.005) {
+            lastAspect = ar;
+            post('aspect', ar.toFixed(4));
+            if (mode === 'dock') place(false);
+        }
         ui.update();
     }
-    const EVENTS = ['timeupdate', 'play', 'pause', 'seeked', 'durationchange', 'ended', 'emptied'];
+    const EVENTS = ['timeupdate', 'play', 'pause', 'seeked', 'durationchange', 'ended', 'emptied', 'loadedmetadata', 'resize'];
     const resized = () => place(false);
 
     function noteFor(target) {
@@ -319,7 +410,8 @@
         try { video.showPopover(); panel.showPopover(); } catch (_) { end(false, false); return; }
         for (const type of EVENTS) video.addEventListener(type, report);
         addEventListener('resize', resized);
-        post('on');
+        lastAspect = ratio();
+        post('on', lastAspect.toFixed(4));
         place(false);
         report();
     }
@@ -331,6 +423,7 @@
         video = null;
         for (const type of EVENTS) v.removeEventListener(type, report);
         removeEventListener('resize', resized);
+        document.documentElement.removeAttribute('data-gl-float-fill');
         try { v.hidePopover(); } catch (_) {}
         v.removeAttribute('data-gl-float');
         if (held === null) v.removeAttribute('popover'); else v.setAttribute('popover', held);
@@ -401,19 +494,25 @@
             if (video) end(false, true);
             else start(offered && usable(offered) ? offered : pick());
         },
-        fill(c, s, scale) {
+        fill(c, s, scale, cw) {
             if (!video) return;
             corner = c; size = s; dpi = scale;
+            if (cw !== undefined) customW = cw > 0 ? cw : 0;
             if (mode !== 'fill') scroll = [scrollX, scrollY];
             mode = 'fill';
+            document.documentElement.setAttribute('data-gl-float-fill', '');
+            ensureTop();
             place(false);
             report();
         },
-        dock(c, s, scale) {
+        dock(c, s, scale, cw) {
             if (!video) return;
             corner = c; size = s; dpi = scale;
+            if (cw !== undefined) customW = cw > 0 ? cw : 0;
             const was = mode;
             mode = 'dock';
+            document.documentElement.removeAttribute('data-gl-float-fill');
+            ensureTop();
             place(false);
             report();
             // The page gets its full size back a moment after the window returns.

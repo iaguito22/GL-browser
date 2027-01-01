@@ -334,9 +334,9 @@ public final class FloatingBottomBar extends LinearLayout {
         return h > 0 ? h : ThemePalette.dp(getContext(), 60);
     }
 
-    public void setPage(String url, Bitmap favicon, boolean incognito) {
-        String host = GLCore.displayHost(url);
-        domainText.setText(incognito ? "\u25E1\u25E1  " + host : host);
+    public void setPage(String host, Bitmap favicon, boolean incognito) {
+        CharSequence label = incognito ? "\u25E1\u25E1  " + host : host;
+        if (!android.text.TextUtils.equals(domainText.getText(), label)) domainText.setText(label);
         faviconView.bind(host, favicon);
     }
 

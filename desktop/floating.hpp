@@ -22,17 +22,39 @@ static void floatRun(ICoreWebView2 *v, const wstring &call) {
 static void floatMode(ICoreWebView2 *v, const wchar_t *mode) {
     auto &f = ui->floater;
     floatRun(v, wstring(mode) + L"('" + kCorners[f.corner] + L"'," + std::to_wstring(f.size) + L"," +
-                    std::to_wstring(ui->dpi) + L")");
+                    std::to_wstring(ui->dpi) + L"," + std::to_wstring(int(std::lround(f.width))) + L")");
 }
-// The labels also switch the button on, so only full tabs offer it (a Glance sheet cannot float).
-static void floatArm(ICoreWebView2 *v) {
+// Only inject the 26.7 KB floatScript once a page actually has a <video> element (or when toggled).
+static constexpr const wchar_t *kFloatProbeScript =
+    L"(()=>{if(window!==top||window.__glFloat||window.__glFP)return;window.__glFP=1;"
+    L"const ask=()=>{if(document.getElementsByTagName('video').length){window.__glFP=2;"
+    L"window.chrome?.webview?.postMessage('glhasvideo');return true;}return false;};"
+    L"if(!ask()){document.addEventListener('DOMContentLoaded',ask,{once:true});"
+    L"addEventListener('load',ask,{once:true});"
+    L"addEventListener('play',ask,{capture:true,once:true});}})()";
+
+static void floatArmNow(ICoreWebView2 *v) {
+    if (!v)
+        return;
+    v->ExecuteScript(floatScript, nullptr);
     auto q = [](const wchar_t *s) { return L"'" + jsEscape(T(s)) + L"'"; };
     floatRun(v, L"arm({float:" + q(L"Float") + L",note:" + q(L"This video is playing in a floating window") +
                     L",here:" + q(L"Back here") + L",close:" + q(L"Close") + L",back:" + q(L"Back to the tab") +
                     L",play:" + q(L"Play or pause") + L"})");
 }
 
-// Where the window goes: a corner of the page area, 16:9.
+// The labels also switch the button on, so only full tabs offer it (a Glance sheet cannot float).
+static void floatArm(ICoreWebView2 *v) {
+    if (!v)
+        return;
+    v->ExecuteScript(kFloatProbeScript, nullptr);
+}
+
+// Where the window goes: a corner of the page area, matching the video's aspect ratio.
+static float floatAspect() {
+    const float a = ui->floater.aspect;
+    return a > 0.f ? std::clamp(a, 0.4f, 3.0f) : (16.f / 9.f);
+}
 static RECT floatTarget() {
     auto &f = ui->floater;
     static constexpr float widths[] = {340.f, 440.f, 600.f};
@@ -40,7 +62,11 @@ static RECT floatTarget() {
     POINT at{px(a.X), px(a.Y)};
     ClientToScreen(ui->win, &at);
     const int aw = px(a.Width), ah = px(a.Height), m = px(18.f);
-    const int w = std::max(px(160.f), std::min(px(widths[f.size % 3]), aw - 2 * m)), h = w * 9 / 16;
+    const float ar = floatAspect();
+    const float wantW = f.width > 0.f ? f.width : widths[f.size % 3];
+    const int maxW = std::max(px(160.f), std::min(aw - 2 * m, int(std::lround((ah - 2 * m) * ar))));
+    const int w = std::max(px(160.f), std::min(px(wantW), maxW));
+    const int h = std::max(1, int(std::lround(w / ar)));
     const int x = at.x + ((f.corner & 1) ? aw - m - w : m), y = at.y + ((f.corner & 2) ? ah - m - h : m);
     return {x, y, x + w, y + h};
 }
@@ -54,7 +80,7 @@ static void floatMoveTo(const RECT &r) {
 }
 static void floatPlace() {
     auto &f = ui->floater;
-    if (f.out && !f.dragging && !f.since && !IsIconic(ui->win))
+    if (f.out && !f.dragging && !f.resizing && !f.since && !IsIconic(ui->win))
         floatMoveTo(floatTarget());
 }
 static void floatGlide() {
@@ -67,7 +93,8 @@ static void floatGlide() {
 static void floatHide() {
     auto &f = ui->floater;
     KillTimer(ui->win, TIMER_FLOAT);
-    f.out = f.dragging = false;
+    f.out = f.dragging = f.resizing = false;
+    f.resizeEdges = 0;
     f.since = 0;
     if (f.win)
         ShowWindow(f.win, SW_HIDE);
@@ -154,8 +181,10 @@ static void floatToggle() {
     auto &f = ui->floater;
     if (f.tab && f.tab != ui->owner)
         floatStop();
-    else if (ui->web && !settingsTabActive())
+    else if (ui->web && !settingsTabActive()) {
+        floatArmNow(ui->web.Get());
         floatRun(ui->web.Get(), L"toggle()");
+    }
 }
 
 static void floatSelect(U tab) {
@@ -166,6 +195,14 @@ static void floatSelect(U tab) {
         }
 }
 
+static void floatParseAspect(const wstring &s) {
+    try {
+        const float a = std::stof(s);
+        if (a > 0.1f && a < 10.f)
+            ui->floater.aspect = std::clamp(a, 0.4f, 3.0f);
+    } catch (...) {
+    }
+}
 static void floatMessage(ICoreWebView2 *sender, const wstring &msg) {
     auto &f = ui->floater;
     if (msg.rfind(L"glfloat|", 0) != 0)
@@ -178,17 +215,25 @@ static void floatMessage(ICoreWebView2 *sender, const wstring &msg) {
     const U tab = sender == ui->web.Get() ? ui->owner : kept ? kept->tab : 0;
     if (!tab)
         return;
-    if (body == L"on") {
+    if (body == L"on" || body.rfind(L"on|", 0) == 0) {
         if (tab != ui->owner)
             return;
         if (f.tab != tab)
             floatStop(); // the previous video goes back first
         f.tab = tab;
+        if (body.size() > 3)
+            floatParseAspect(body.substr(3));
         floatMode(sender, L"dock");
         return;
     }
     if (tab != f.tab)
         return;
+    if (body.rfind(L"aspect|", 0) == 0 && body.size() > 7) {
+        floatParseAspect(body.substr(7));
+        if (f.out)
+            floatPlace();
+        return;
+    }
     if (body == L"off") {
         floatDrop();
     } else if (body == L"back") {
@@ -210,13 +255,35 @@ static void floatMessage(ICoreWebView2 *sender, const wstring &msg) {
         GetCursorPos(&at);
         f.grab = {at.x - r.left, at.y - r.top};
         f.dragging = true;
+        f.resizing = false;
+        f.resizeEdges = 0;
         f.since = 0;
         SetTimer(ui->win, TIMER_FLOAT, 10, nullptr);
-    } else if (body.rfind(L"place|", 0) == 0 && body.size() == 10) {
+    } else if (body.rfind(L"resize|", 0) == 0 && body.size() > 7 && f.out) {
+        const int edges = std::stoi(body.substr(7)) & 15;
+        if (!edges)
+            return;
+        GetWindowRect(f.win, &f.resizeStart);
+        GetCursorPos(&f.resizeCursor);
+        f.resizeEdges = edges;
+        f.resizing = true;
+        f.dragging = false;
+        f.since = 0;
+        SetTimer(ui->win, TIMER_FLOAT, 10, nullptr);
+    } else if (body.rfind(L"place|", 0) == 0 && body.size() >= 10) {
         for (int c = 0; c < 4; ++c)
             if (body.compare(6, 2, kCorners[c]) == 0)
                 f.corner = c;
         f.size = std::clamp(int(body[9] - L'0'), 0, 2);
+        if (body.size() > 11 && body[10] == L'|') {
+            int cw = 0;
+            try {
+                cw = std::stoi(body.substr(11));
+            } catch (...) {
+                cw = 0;
+            }
+            f.width = cw > 0 ? float(std::clamp(cw, 160, 2400)) : 0.f;
+        }
         if (f.out)
             floatGlide();
     }
@@ -230,8 +297,49 @@ static void floatTick() {
     }
     RECT r{};
     GetWindowRect(f.win, &r);
+    const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    if (f.resizing) {
+        POINT at{};
+        GetCursorPos(&at);
+        if (GetAsyncKeyState(button) < 0) {
+            RectF a = cardRect(true);
+            const int aw = px(a.Width), ah = px(a.Height), m = px(18.f);
+            const float ar = floatAspect();
+            const int minW = px(160.f);
+            const int maxW = std::max(minW, std::min(aw - 2 * m, int(std::lround((ah - 2 * m) * ar))));
+            const int r0w = f.resizeStart.right - f.resizeStart.left;
+            const int dx = at.x - f.resizeCursor.x, dy = at.y - f.resizeCursor.y;
+            const int e = f.resizeEdges;
+            int dwX = 0, dwY = 0;
+            const bool hasX = (e & 3) != 0, hasY = (e & 12) != 0;
+            if (e & 1)
+                dwX = -dx;
+            else if (e & 2)
+                dwX = dx;
+            if (e & 4)
+                dwY = int(std::lround(-dy * ar));
+            else if (e & 8)
+                dwY = int(std::lround(dy * ar));
+            const int dw = (hasX && hasY) ? (std::abs(dwX) >= std::abs(dwY) ? dwX : dwY) : (hasX ? dwX : dwY);
+            const int nw = std::clamp(r0w + dw, minW, maxW);
+            const int nh = std::max(1, int(std::lround(nw / ar)));
+            const LONG left = (e & 1) ? f.resizeStart.right - nw : f.resizeStart.left;
+            const LONG top = (e & 4) ? f.resizeStart.bottom - nh : f.resizeStart.top;
+            f.width = float(nw) / std::max(0.5f, ui->dpi);
+            floatMoveTo({left, top, left + nw, top + nh});
+            return;
+        }
+        // Released: keep the new width and settle into the nearest corner.
+        f.resizing = false;
+        f.resizeEdges = 0;
+        RectF a = cardRect(true);
+        POINT mid{px(a.X + a.Width / 2), px(a.Y + a.Height / 2)};
+        ClientToScreen(ui->win, &mid);
+        f.corner = ((r.left + r.right) / 2 >= mid.x ? 1 : 0) | ((r.top + r.bottom) / 2 >= mid.y ? 2 : 0);
+        floatGlide();
+        return;
+    }
     if (f.dragging) {
-        const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
         POINT at{};
         GetCursorPos(&at);
         if (GetAsyncKeyState(button) < 0) {
@@ -266,8 +374,14 @@ static void attachFloat(ICoreWebView2 *v) {
     v->add_WebMessageReceived(routed<ICoreWebView2WebMessageReceivedEventHandler>(
                                   [](ICoreWebView2 *sender, auto *a) -> HRESULT {
                                       LPWSTR text = nullptr;
-                                      if (SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text)
-                                          floatMessage(sender, text);
+                                      if (SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text) {
+                                          if (wcscmp(text, L"glgesture") == 0)
+                                              ui->lastRealGestureTick = GetTickCount64();
+                                          else if (wcscmp(text, L"glhasvideo") == 0)
+                                              floatArmNow(sender);
+                                          else
+                                              floatMessage(sender, text);
+                                      }
                                       CoTaskMemFree(text);
                                       return S_OK;
                                   })

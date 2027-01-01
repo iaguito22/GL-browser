@@ -276,7 +276,7 @@ static void stop() {
     }
     if (s != INVALID_SOCK && api.closesocket)
         api.closesocket(s);
-    DWORD waitRes = th ? WaitForSingleObject(th, 3000) : WAIT_OBJECT_0;
+    DWORD waitRes = th ? WaitForSingleObject(th, 300) : WAIT_OBJECT_0;
     if (th)
         CloseHandle(th);
     if (waitRes == WAIT_OBJECT_0 && api.WSACleanup)

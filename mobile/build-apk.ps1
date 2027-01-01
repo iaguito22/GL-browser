@@ -106,7 +106,7 @@ if (-not $SkipArm64Blood -and (Test-Path $BloodExe) -and (Test-Path (Join-Path $
     Remove-Item Env:BLOOD_CC -ErrorAction SilentlyContinue
     Push-Location $CoreDir
     try {
-        & $BloodExe build --target android-arm64 --emit cdylib --release -o $BloodArmSo
+        & $BloodExe build --target android-arm64 --emit cdylib --release --opt s -o $BloodArmSo
         if ($LASTEXITCODE -eq 0 -and (Test-Path $BloodArmSo)) {
             $BuiltArm64Real = $true
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PrebuiltBloodArmSo) | Out-Null

@@ -790,11 +790,15 @@ static void buildCornerMesh(vector<uint32_t> &out, int W, int H, const vector<DW
 }
 
 // Everything that shapes a colour mesh.
-static vector<DWORD> meshKey(const vector<DWORD> &colors, int blendPct, float alpha) {
-    vector<DWORD> key = colors;
-    key.push_back(DWORD(blendPct) << 16 | DWORD(std::lround(alpha * 1000.f)));
-    if (&colors == &ui->settingsState.bgColors)
-        key.insert(key.end(), ui->settingsState.bgPoints.begin(), ui->settingsState.bgPoints.end());
+static MeshKey meshKey(const vector<DWORD> &colors, int blendPct, float alpha) {
+    MeshKey key{DWORD(colors.size()), DWORD(blendPct) << 16 | DWORD(std::lround(alpha * 1000.f))};
+    std::copy_n(colors.begin(), std::min<size_t>(4, colors.size()), key.begin() + 2);
+    const auto &points = ui->settingsState.bgPoints;
+    if (&colors == &ui->settingsState.bgColors && points.size() == colors.size() * 2 && points.size() <= 8) {
+        // Zero is a valid coordinate. Reserve it for the default positions.
+        for (size_t i = 0; i < points.size(); ++i)
+            key[6 + i] = DWORD(points[i] + 1);
+    }
     return key;
 }
 static ID2D1BitmapBrush *meshBrush(const vector<DWORD> &colors, int blendPct, float alpha, const RectF &r) {
@@ -879,14 +883,16 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
                 kickAnim();
             }
             buildCornerMesh(ui->targetBgPixels, MW, MH, ui->settingsState.bgColors, ui->settingsState.bgBlend, baseAlpha);
-            ui->lastBgKey = std::move(key);
+            ui->lastBgKey = key;
+            ui->bgBlending = true;
         }
         if (ui->bgFade < 1.f && ui->prevBgPixels.size() == N) {
             const float ease = ui->bgFade * ui->bgFade * (3.f - 2.f * ui->bgFade);
             for (size_t i = 0; i < N; i++)
                 ui->blendBgPixels[i] = lerpColor(ui->prevBgPixels[i], ui->targetBgPixels[i], ease);
             upload = true;
-        } else if (ui->blendBgPixels != ui->targetBgPixels) {
+        } else if (ui->bgBlending) {
+            ui->bgBlending = false;
             ui->blendBgPixels = ui->targetBgPixels;
             upload = true;
         }

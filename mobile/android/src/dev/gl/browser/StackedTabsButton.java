@@ -21,6 +21,7 @@ public final class StackedTabsButton extends View {
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF dst = new RectF();
     private final RectF cardRect = new RectF();
     private final Path clipPath = new Path();
 
@@ -115,7 +116,7 @@ public final class StackedTabsButton extends View {
             float scale = Math.max(cw / thumb.getWidth(), ch / thumb.getHeight());
             float dw = thumb.getWidth() * scale;
             float dh = thumb.getHeight() * scale;
-            RectF dst = new RectF(-dw * 0.5f, -ch * 0.5f, dw * 0.5f, -ch * 0.5f + dh);
+            dst.set(-dw * 0.5f, -ch * 0.5f, dw * 0.5f, -ch * 0.5f + dh);
             c.drawBitmap(thumb, null, dst, bmpPaint);
             if (isBack) {
                 cardPaint.setColor(0x38000000);

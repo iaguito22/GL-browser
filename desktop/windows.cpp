@@ -94,6 +94,10 @@ static void restoreFocus() {
 static bool closeTopOverlay() {
     if (ui->contextOpen) {
         closeContextMenu();
+    } else if (ui->splitSnapOpen) {
+        ui->splitSnapOpen = false;
+        restoreFocus();
+        redraw();
     } else if (ui->shieldOpen || ui->downloadsOpen) {
         ui->shieldOpen = ui->downloadsOpen = false;
         restoreFocus();
@@ -255,7 +259,8 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
         winW = cr.right;
         winH = cr.bottom;
     }
-    vector<int> shape{w, ht, d, flush ? ui->settingsState.tabLayout + 1 : 0, clipToFrame ? 1 : 0, winW, winH,
+    auto &shape = state.pendingShape;
+    shape = {w, ht, d, flush ? ui->settingsState.tabLayout + 1 : 0, clipToFrame ? 1 : 0, winW, winH,
                       int(at.left), int(at.top)};
     for (const auto &o : holes) {
         RectF cutout = o.rect;
@@ -297,7 +302,7 @@ static void placePane(HWND h, ICoreWebView2Controller *c, const RectF &r, float 
                 RGN_DIFF);
     if (!SetWindowRgn(h, rgn, TRUE) && rgn)
         DeleteObject(rgn);
-    state.shape = std::move(shape);
+    state.shape.swap(shape);
 }
 
 static void layoutPanelOnly() {
@@ -311,7 +316,8 @@ static void layoutPanelOnly() {
     const float radius = cardRadius();
     if (ui->laidOutSplit) {
         splitPanes(cardRect(true), a, b);
-        ui->splitDividerX = a.GetRight() + SPLIT_GAP * 0.5f;
+        const RectF &first = ui->splitSwapped ? b : a;
+        ui->splitDividerPos = ui->splitLayout == 1 ? first.GetBottom() + SPLIT_GAP * 0.5f : first.GetRight() + SPLIT_GAP * 0.5f;
     }
     auto holes = chromeHoles();
     if (!ui->sidebar) {
@@ -409,6 +415,8 @@ static void tickAnim() {
     float dt = std::clamp(float(now - ui->lastQpcSec), 0.001f, 0.05f);
     ui->lastQpcSec = now;
     bool more = false;
+    if (now - ui->downloadStart < 1.1)
+        more = true;
     if (welcome::tick(now))
         more = true;
     bool anyDirty = ui->animDirty || more;
@@ -426,28 +434,23 @@ static void tickAnim() {
 
     if (ui->sideSpring.step(dt)) {
         ui->side = ui->sideSpring.pos;
-        layoutPanelOnly();
         anyDirty = true;
         more = true;
     } else if (ui->side != ui->sideSpring.target) {
         ui->side = ui->sideSpring.target;
-        layoutPanelOnly();
         anyDirty = true;
     }
 
     if (!ui->topEdgeSpring.settled()) {
         more |= ui->topEdgeSpring.step(dt);
-        layoutPanelOnly();
         anyDirty = true;
     }
 
     if (ui->topBarSpring.step(dt)) {
-        layoutPanelOnly();
         anyDirty = true;
         more = true;
     } else if (std::abs(ui->topBarSpring.pos - ui->topBarSpring.target) > 0.01f) {
         ui->topBarSpring.pos = ui->topBarSpring.target;
-        layoutPanelOnly();
         anyDirty = true;
     }
 
@@ -546,8 +549,16 @@ static void tickAnim() {
     }
 
     // Split View divider hover bloom.
+    auto overSplitDivider = [&](float mx, float my, float pad) {
+        if (mx < 0 || my < 0 || !cardRect().Contains(mx, my))
+            return false;
+        float dist = ui->splitLayout == 1 ? std::abs(my - ui->splitDividerPos) : std::abs(mx - ui->splitDividerPos);
+        return dist <= pad;
+    };
+    bool overSplitPill = splitControlsShown() && ui->mx >= 0 && splitControlsRect().Contains(ui->mx / ui->dpi, ui->my / ui->dpi);
     bool divHot = splitActive() && !ui->mode &&
-                  (ui->draggingSplit || (ui->mx >= 0 && std::abs(ui->mx / ui->dpi - ui->splitDividerX) <= 14.f));
+                  (ui->draggingSplit || ui->splitSnapOpen || overSplitPill ||
+                   overSplitDivider(ui->mx / ui->dpi, ui->my / ui->dpi, 14.f));
     float divGoal = divHot ? 1.f : 0.f;
     if (std::abs(ui->splitHoverAlpha - divGoal) > 0.01f) {
         ui->splitHoverAlpha += (divGoal - ui->splitHoverAlpha) * scrollEase;
@@ -890,6 +901,8 @@ static void click(int a, int i) {
             showPopover(ui->shieldOpen);
         break;
     case ACT_DL_TOGGLE:
+        if (!ui->sidebar)
+            break;
         downloads::pulse(0);
         ui->dlFirst = 0;
         ui->downloadsOpen = !ui->downloadsOpen;
@@ -1042,7 +1055,40 @@ static void click(int a, int i) {
         closePeek();
         break;
     case ACT_SPLIT_CLOSE:
+        ui->splitSnapOpen = false;
+        ui->splitSwapped = false;
         enqueue(Event(35, ui->selected >= 0 ? ui->selected : 0));
+        break;
+    case ACT_SPLIT_SWAP:
+        if (splitActive()) {
+            ui->splitSwapped = !ui->splitSwapped;
+            layoutPanelOnly();
+            redraw();
+            enqueue(Event(60, 0));
+        }
+        break;
+    case ACT_SPLIT_SNAP_TOGGLE:
+        if (splitActive()) {
+            ui->splitSnapOpen = !ui->splitSnapOpen;
+            if (ui->splitSnapOpen) {
+                ui->shieldOpen = ui->downloadsOpen = false;
+                ui->splitHoverAlpha = 1.f;
+            }
+            layoutPanelOnly();
+            redraw();
+        }
+        break;
+    case ACT_SPLIT_SNAP_PRESET:
+        if (splitActive()) {
+            int layout = (i / 100) == 1 ? 1 : 0;
+            int ratio = std::clamp(i % 100, 25, 75);
+            ui->splitLayout = layout;
+            ui->splitRatio = ratio;
+            ui->splitSnapOpen = false;
+            layoutPanelOnly();
+            redraw();
+            enqueue(Event(61, U(layout * 100 + ratio)));
+        }
         break;
     case ACT_FOLDER_MENU:
         openFolderContextMenu(i, ui->mx / ui->dpi, ui->my / ui->dpi);
@@ -1072,6 +1118,11 @@ static void click(int a, int i) {
                 break;
             if (item.action == ACT_WEB_GLANCE) {
                 openPeek(item.extra);
+                break;
+            }
+            if (item.action == ACT_WEB_NEW_WINDOW) {
+                enqueue(Event(10, 1, item.extra));
+                showPageToast(ui->web.Get(), T(L"Opened in a new window"));
                 break;
             }
             if (item.action == ACT_REPLACE_FAVORITE) {
@@ -1138,6 +1189,12 @@ static void click(int a, int i) {
         break;
     case ACT_SUBPIXEL_TEXT:
         toggleSetting(&SettingsState::subpixelText);
+        break;
+    case ACT_EXTREME_RAM_SAVER:
+        toggleSetting(&SettingsState::extremeRamSaver);
+        break;
+    case ACT_DISABLE_SITE_ISOLATION:
+        toggleSetting(&SettingsState::disableSiteIsolation);
         break;
     case ACT_GLANCE_LINKS:
         toggleSetting(&SettingsState::glanceLinks);
@@ -1718,6 +1775,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
         }
         break;
+    case WM_ACTIVATE:
+        // Bringing this window forward takes its live tab back from the other window.
+        if (LOWORD(w) != WA_INACTIVE && !welcome::active && windows.size() > 1)
+            enqueue(Event(58));
+        break;
     case WM_NCACTIVATE:
         ui->windowActive = w != 0;
         if (!ui->windowActive) {
@@ -1853,13 +1915,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             syncMemoryTarget();
             enqueue(Event(next ? 32 : 33));
         }
-        if (!next && LOWORD(l) > 0 && HIWORD(l) > 0)
+        if (next)
+            return 0;
+        if (LOWORD(l) > 0 && HIWORD(l) > 0)
             ui->gpu.resize(LOWORD(l), HIWORD(l));
         layout();
         restoreFocus();
         return 0;
     }
     case WM_TIMER:
+        if (w == TIMER_DOWNLOAD) {
+            downloads::poll();
+            return 0;
+        }
         if (w == TIMER_ANIM) {
             if (nowSec() - ui->lastQpcSec > 0.03)
                 tickAnim();
@@ -2024,7 +2092,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (ui->draggingSplit) {
             RectF card = cardRect();
-            int ratio = std::clamp(int(std::round((ui->mx / ui->dpi - card.X) / card.Width * 100.f)), 25, 75);
+            int ratio = ui->splitLayout == 1
+                            ? std::clamp(int(std::round((ui->my / ui->dpi - card.Y) / std::max(1.f, card.Height) * 100.f)), 25, 75)
+                            : std::clamp(int(std::round((ui->mx / ui->dpi - card.X) / std::max(1.f, card.Width) * 100.f)), 25, 75);
             if (ratio != ui->splitRatio) {
                 ui->splitRatio = ratio;
                 layoutPanelOnly();
@@ -2058,13 +2128,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         TRACKMOUSEEVENT track = {sizeof(track), TME_LEAVE, h, 0};
         TrackMouseEvent(&track);
         int i = atPoint(ui->mx, ui->my);
-        bool onDivider = splitActive() && !ui->mode && std::abs(ui->mx / ui->dpi - ui->splitDividerX) <= 6.f && i < 0;
-        bool onSideEdge = sidebarEdgeShown() && !popoverOpen() && std::abs(ui->mx / ui->dpi - sidebarEdgeX()) <= 6.f && i < 0;
-        if (splitActive() && ui->splitHoverAlpha < 0.99f && std::abs(ui->mx / ui->dpi - ui->splitDividerX) <= 14.f)
+        float mdx = ui->mx / ui->dpi, mdy = ui->my / ui->dpi;
+        float divDist = ui->splitLayout == 1 ? std::abs(mdy - ui->splitDividerPos) : std::abs(mdx - ui->splitDividerPos);
+        bool onDivider = splitActive() && !ui->mode && !popoverOpen() && divDist <= 6.f && cardRect().Contains(mdx, mdy) && i < 0;
+        bool onSideEdge = sidebarEdgeShown() && !popoverOpen() && std::abs(mdx - sidebarEdgeX()) <= 6.f && i < 0;
+        if (splitActive() && ui->splitHoverAlpha < 0.99f && divDist <= 14.f && cardRect().Contains(mdx, mdy))
             kickAnim();
-        if (sidebarEdgeShown() && ui->sidebarHoverAlpha < 0.99f && std::abs(ui->mx / ui->dpi - sidebarEdgeX()) <= 8.f)
+        if (sidebarEdgeShown() && ui->sidebarHoverAlpha < 0.99f && std::abs(mdx - sidebarEdgeX()) <= 8.f)
             kickAnim();
-        SetCursor(LoadCursorW(nullptr, (onDivider || onSideEdge) ? IDC_SIZEWE
+        SetCursor(LoadCursorW(nullptr, onDivider ? (ui->splitLayout == 1 ? IDC_SIZENS : IDC_SIZEWE)
+                                          : onSideEdge ? IDC_SIZEWE
                                           : i >= 0 && ui->hits[i].action != ACT_NONE ? IDC_HAND
                                           : overField(ui->mx, ui->my)                    ? IDC_IBEAM
                                                                                  : IDC_ARROW));
@@ -2240,8 +2313,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SetCapture(h);
             return 0;
         }
-        if (i < 0 && splitActive() && !ui->mode && !popoverOpen() && std::abs(x / ui->dpi - ui->splitDividerX) <= 6.f &&
-            cardRect().Contains(x / ui->dpi, y / ui->dpi)) {
+        float cx = x / ui->dpi, cy = y / ui->dpi;
+        float divDist = ui->splitLayout == 1 ? std::abs(cy - ui->splitDividerPos) : std::abs(cx - ui->splitDividerPos);
+        if (i < 0 && splitActive() && !ui->mode && !popoverOpen() && divDist <= 6.f &&
+            cardRect().Contains(cx, cy)) {
             ui->draggingSplit = true;
             SetCapture(h);
             return 0;
@@ -2480,7 +2555,7 @@ static bool createWindow() {
     ui->edit = makeField();
     fonts();
     restorePlacement();
-    layout();
+    // gl_present lays out the window once the session and its settings are ready.
     if (!SetPropW(ui->win, live::profileKey.c_str(), HANDLE(1)))
         return false;
     lan::receiver = ui->win;
@@ -2503,6 +2578,8 @@ extern "C" void gl_begin(U w, U i, U flags) {
     ui->reveal = ui->reveal || ui->selected != int(i) || !(flags & (FLAG_REUSE | FLAG_TITLE_UPDATE));
     ui->selected = int(i);
     ui->sidebar = (flags & FLAG_SIDEBAR) != 0;
+    if (!ui->sidebar)
+        ui->downloadsOpen = false;
     if (ui->sidebar)
         ui->autoRevealing = false;
     ui->blocking = (flags & FLAG_BLOCKING) != 0;
@@ -2553,11 +2630,13 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
         splitComma(urlUtf8, parts);
         ui->folders.push_back({num(0), wide(name, n), num(1) != 0});
         return;
-    case 42: // Session: "split_tab,split_ratio,closed_count"
+    case 42: // Session: "split_tab,split_ratio,closed_count,split_layout,split_swapped"
         splitComma(nameUtf8, parts);
         ui->splitTabId = num(0);
         ui->splitRatio = std::clamp(int(num(1, 50)), 25, 75);
         ui->closedCount = int(num(2));
+        ui->splitLayout = num(3) == 1 ? 1 : 0;
+        ui->splitSwapped = num(4) != 0;
         return;
     case 43: // Split page: scroll, url
         parts = {nameUtf8};
@@ -2615,6 +2694,8 @@ extern "C" void gl_present() {
     static bool configured = false;
     if (!configured) {
         runtimeSubpixel = ui->settingsState.subpixelText;
+        runtimeExtremeRamSaver = ui->settingsState.extremeRamSaver;
+        runtimeDisableSiteIsolation = ui->settingsState.disableSiteIsolation;
         configured = true;
     }
     if (welcome::active) {
@@ -2632,19 +2713,21 @@ extern "C" void gl_present() {
     SetWindowTextW(ui->win, current() ? (ui->tabs[ui->selected].name + L" · GL-browser").c_str() : L"GL-browser");
     if (splitActive())
         targetSplitView();
-    else
+    else {
+        ui->splitSnapOpen = false;
         releaseSplitView();
+    }
     lan::refreshExportIfRunning();
     watchEdges();
     float targetSide = !isHorizontal() && chromeShown() ? activeSidebarWidth() : activeCardPadding();
     float targetTop = isHorizontal() && chromeShown() ? HORIZ_BAR_H : 0.f;
     if (!IsWindowVisible(ui->win)) {
-        ui->lastTabLayoutMode = ui->settingsState.tabLayout;
-        ui->sideSpring.snap(targetSide);
-        ui->side = targetSide;
-        ui->topBarSpring.snap(targetTop);
         layout();
-        ShowWindow(ui->win, ui->startMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+        // A new window that just took over a playing tab comes to the front; any other stays out of the way.
+        if (windows.size() > 1 && !(ui->primary && !ui->taken))
+            ShowWindow(ui->win, SW_SHOWNOACTIVATE);
+        else
+            ShowWindow(ui->win, ui->startMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     } else if (ui->lastTabLayoutMode != ui->settingsState.tabLayout ||
                std::abs(ui->sideSpring.target - targetSide) > 0.5f ||
                std::abs(ui->topBarSpring.target - targetTop) > 0.5f ||
@@ -2959,6 +3042,9 @@ extern "C" U gl_next(U *index, U *id, U *y, unsigned char *data, size_t n, unsig
 
 extern "C" void gl_finish() {
     savePlacement();
+    if (ui->floater.win)
+        ShowWindow(ui->floater.win, SW_HIDE);
+    ShowWindow(ui->win, SW_HIDE);
     RemovePropW(ui->win, live::profileKey.c_str());
     for (auto &w : windows)
         if (w.get() != ui) {

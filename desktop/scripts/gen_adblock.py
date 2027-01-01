@@ -86,13 +86,41 @@ STANDARD_DOMAINS = [
     "tpc.googlesyndication.com",
     "admob.com",
     "doubleclickbygoogle.com",
-    # Amazon Ads
+    "adservice.google.es",
+    "adservice.google.co.uk",
+    "adservice.google.de",
+    "adservice.google.fr",
+    "adservice.google.it",
+    "ogads-pa.clients6.google.com",
+    "analytics.google.com",
+    "edge.ads.twitch.tv",
+    "ads.twitch.tv",
+    "ak-ads-ns.prisasd.com",
+    "htlbid.com",
+    "tradedoubler.com",
+    "img.tradedoubler.com",
+    # Amazon Ads & Telemetry
     "amazon-adsystem.com",
     "aax.amazon-adsystem.com",
     "aan.amazon.com",
     "advertising.amazon.com",
     "fls-na.amazon.com",
     "fls-eu.amazon.com",
+    "fls-eu.amazon.es",
+    "fls-eu.amazon.co.uk",
+    "fls-eu.amazon.de",
+    "fls-eu.amazon.fr",
+    "fls-eu.amazon.it",
+    "fls-fe.amazon.com",
+    "unagi.amazon.com",
+    "unagi.amazon.es",
+    "unagi.amazon.co.uk",
+    "unagi.amazon.de",
+    "unagi.amazon.fr",
+    "unagi.amazon.it",
+    "unagi-eu.amazon.com",
+    "unagi-na.amazon.com",
+    "unagi-fe.amazon.com",
     # Microsoft / Bing Ads
     "bat.bing.com",
     "ads.microsoft.com",
@@ -445,6 +473,33 @@ AGGRESSIVE_DOMAINS = [
     "telemetry.mozilla.org",
     "incoming.telemetry.mozilla.org",
     "o11y.sentry.io",
+    "securemetrics.apple.com",
+    "metrics.apple.com",
+    "metrics.icloud.com",
+    "collector.github.com",
+    "mybbc-analytics.files.bbci.co.uk",
+    "spade.twitch.tv",
+    "telemetry.stripe.com",
+    "telemetry.dropbox.com",
+    "geolocation.onetrust.com",
+    "onetrust.com",
+    "cookielaw.org",
+    "didomi.io",
+    "privacy-center.org",
+    "privacy-mgmt.com",
+    "cmp.prisa.com",
+    "usercentrics.eu",
+    "consentmanager.net",
+    "ketchcdn.com",
+    "sourcepoint.com",
+    "sp-prod.net",
+    "impactradius-event.com",
+    "impactcdn.com",
+    "brandmetrics.com",
+    "hadronid.net",
+    "navdmp.com",
+    "rfihub.com",
+    "mountain.com",
     # Fingerprinting & Bot/Device Profiling
     "fpjs.io",
     "fpcdn.io",
@@ -704,6 +759,11 @@ def write_mobile(content, standard_count, domains, table):
               + suffix[suffix.index(end):suffix.index("// Minimal, layout-safe")]
               + content[content.index("// Minimal, layout-safe"):])
     core.write_text(prefix + marker + suffix, encoding="utf-8", newline="\n")
+
+    scripts = mobile / "android/src/dev/gl/browser/AdScripts.java"
+    summary = f"{len(domains)} reglas y {len(PATH_TOKENS)} filtros"
+    source = re.sub(r'RULES_SUMMARY = "[^"]*"', f'RULES_SUMMARY = "{summary}"', scripts.read_text("utf-8"))
+    scripts.write_text(source, encoding="utf-8", newline="\n")
 
     header = mobile / "jni/adblock_tables.h"
     text = header.read_text("utf-8").split("\n", 1)[1]

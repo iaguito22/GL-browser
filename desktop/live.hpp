@@ -132,6 +132,8 @@ extern "C" U gl_claim(U tab, U split, bool take, bool takeSplit) {
         }
         return id;
     };
+    U prevPrimary = ui->primary;
+    U prevSplit = ui->split;
     ui->primary = ui->taken && !take && current() && ui->tabs[ui->selected].id == tab ? 0 : claim(tab, take);
     ui->split = ui->primary ? claim(split, takeSplit) : 0;
     ui->taken = tab && !ui->primary;
@@ -140,5 +142,33 @@ extern "C" U gl_claim(U tab, U split, bool take, bool takeSplit) {
         ui->snapshot.reset();
         ui->snapshotBmp.Reset();
     }
+    auto releaseToPeer = [](U id) {
+        if (!id || id == ui->primary || id == ui->split)
+            return;
+        auto *from = ui;
+        for (auto &w : windows) {
+            if (w.get() == from || !w->taken)
+                continue;
+            WindowScope scope(w.get());
+            if (current() && ui->tabs[ui->selected].id == id) {
+                enqueue(Event(58, id));
+                return;
+            }
+        }
+    };
+    releaseToPeer(prevPrimary);
+    if (prevSplit != prevPrimary)
+        releaseToPeer(prevSplit);
     return (ui->taken ? 1 : 0) | (split && !ui->split ? 2 : 0);
+}
+
+// True while another window is actively playing media in this tab, so a newly
+// opened window can take the live view over instead of landing on a placeholder.
+extern "C" bool gl_playing(U tab) {
+    if (!tab)
+        return false;
+    for (auto &w : windows)
+        if (w.get() != ui && w->owner == tab && (w->videoPlaying || w->audioPlaying))
+            return true;
+    return false;
 }

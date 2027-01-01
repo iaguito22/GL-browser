@@ -54,8 +54,9 @@ struct GradientEntry {
 };
 
 // A colour mesh ready to paint, keyed by everything that shapes it.
+using MeshKey = std::array<DWORD, 14>; // count, blend/alpha, four colours and eight coordinates
 struct MeshEntry {
-    std::vector<DWORD> key;
+    MeshKey key;
     ComPtr<ID2D1BitmapBrush> brush;
 };
 

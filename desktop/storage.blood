@@ -68,7 +68,7 @@ pub fn valid(s: Session) -> bool {
     if s.spaces.is_empty() || s.spaces.len() > MAX_SPACES || s.current >= s.spaces.len() ||
         s.favorites.len() > MAX_FAVORITES || s.recent.len() > MAX_RECENT ||
         s.closed.len() > MAX_CLOSED || s.serial > MAX_SERIAL ||
-        s.split_ratio < 25 || s.split_ratio > 75 || !valid_settings(s.settings) { return false }
+        s.split_ratio < 25 || s.split_ratio > 75 || s.split_layout > 1 || !valid_settings(s.settings) { return false }
     let ids = Set.new<u64>()
     for w in s.spaces {
         if w.accent >= MAX_ACCENTS || w.icon >= MAX_ICONS || w.folders.len() > MAX_FOLDERS { return false }

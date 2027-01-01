@@ -62,7 +62,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.1.3";
+constexpr const wchar_t *GL_VERSION = L"0.1.4";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -80,6 +80,7 @@ constexpr UINT_PTR TIMER_STATS = 44;
 constexpr UINT_PTR TIMER_KEEP = 42;
 constexpr UINT_PTR TIMER_RESTORE = 43;
 constexpr UINT_PTR TIMER_FLOAT = 45;
+constexpr UINT_PTR TIMER_DOWNLOAD = 46;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
 constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
@@ -237,6 +238,8 @@ struct SettingsState {
     bool saveSettings = true;
     bool restoreTabs = true;
     bool subpixelText = false;
+    bool extremeRamSaver = false;
+    bool disableSiteIsolation = false;
     int bgBlend = 65; // 0..100 softness
     int bgGrain = 12; // 0..100 subtle frosted film grain
     bool bgPerSpace = true;
@@ -314,6 +317,8 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"save_settings", &SettingsState::saveSettings},
     {"restore_tabs", &SettingsState::restoreTabs},
     {"subpixel_text", &SettingsState::subpixelText},
+    {"extreme_ram_saver", &SettingsState::extremeRamSaver},
+    {"disable_site_isolation", &SettingsState::disableSiteIsolation},
     {"tab_dock", &SettingsState::tabDock},
 };
 struct Event {
@@ -544,7 +549,7 @@ static void toggleLocalNightShade(const wstring &rawHost) {
 static bool splitActive() {
     return ui->flagSplit && ui->splitTabId != 0 && !ui->splitUrl.empty() && current() && ui->tabs[ui->selected].id != ui->splitTabId;
 }
-static bool popoverOpen() { return ui->shieldOpen || ui->downloadsOpen || ui->contextOpen; }
+static bool popoverOpen() { return ui->shieldOpen || ui->downloadsOpen || ui->contextOpen || ui->splitSnapOpen; }
 static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
 static bool settingsTabActive() { return current() && isSettingsUrl(ui->tabs[ui->selected].url); }
 // The Settings page is on screen and takes the input.
@@ -586,13 +591,28 @@ static RectF cardRect(bool viewport = false) {
     float right = isRightSidebar() ? ui->width - ui->side : ui->width - pad;
     return {left, top, std::max(1.f, right - left), std::max(1.f, ui->height - top - pad)};
 }
-// Splits a page area into the primary and secondary panes.
+// Splits a page area into the primary (a) and secondary (b) panes.
 static void splitPanes(const RectF &card, RectF &a, RectF &b) {
-    float avail = std::max(2.f, card.Width - SPLIT_GAP);
-    a = b = card;
-    a.Width = std::max(1.f, avail * float(std::clamp(ui->splitRatio, 25, 75)) / 100.f);
-    b.X = a.GetRight() + SPLIT_GAP;
-    b.Width = std::max(1.f, avail - a.Width);
+    RectF first = card, second = card;
+    const float r = float(std::clamp(ui->splitRatio, 25, 75)) / 100.f;
+    if (ui->splitLayout == 1) {
+        float avail = std::max(2.f, card.Height - SPLIT_GAP);
+        first.Height = std::max(1.f, avail * r);
+        second.Y = first.GetBottom() + SPLIT_GAP;
+        second.Height = std::max(1.f, avail - first.Height);
+    } else {
+        float avail = std::max(2.f, card.Width - SPLIT_GAP);
+        first.Width = std::max(1.f, avail * r);
+        second.X = first.GetRight() + SPLIT_GAP;
+        second.Width = std::max(1.f, avail - first.Width);
+    }
+    if (ui->splitSwapped) {
+        a = second;
+        b = first;
+    } else {
+        a = first;
+        b = second;
+    }
 }
 static RectF pixelAligned(const RectF &r) {
     return {px(r.X) / ui->dpi, px(r.Y) / ui->dpi, (px(r.GetRight()) - px(r.X)) / ui->dpi, (px(r.GetBottom()) - px(r.Y)) / ui->dpi};
@@ -855,7 +875,7 @@ static void releaseDrawCache();
 static void syncMemoryTarget();
 static void toggleAudioMute(int tab);
 static void goHistory(int dir);
-constexpr int ACT_WEB_COMMAND = 301, ACT_WEB_GLANCE = 302, ACT_SUBMENU = 303, ACT_MENU_BACK = 304;
+constexpr int ACT_WEB_COMMAND = 301, ACT_WEB_GLANCE = 302, ACT_SUBMENU = 303, ACT_MENU_BACK = 304, ACT_WEB_NEW_WINDOW = 305;
 
 static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void openSpaceContextMenu(int spaceIdx, float x, float y);

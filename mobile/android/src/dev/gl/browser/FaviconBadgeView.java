@@ -24,6 +24,7 @@ public final class FaviconBadgeView extends View {
     private final RectF rect = new RectF();
     private final Matrix shaderMatrix = new Matrix();
 
+    private String boundHost;
     private Bitmap bitmap;
     private BitmapShader shader;
     private String glyph = "G";
@@ -39,11 +40,14 @@ public final class FaviconBadgeView extends View {
     }
 
     public void bind(String host, Bitmap favicon) {
+        if (favicon != null && favicon.isRecycled()) favicon = null;
+        if (host.equals(boundHost) && bitmap == favicon) return;
+        boundHost = host;
         this.glyph = GLCore.badgeGlyph(host);
         this.serif = GLCore.badgeUsesSerif(host);
         this.bgColor = GLCore.badgeColor(host);
         this.inkColor = GLCore.badgeUsesDarkInk(host) ? 0xFF1C1C1E : Color.WHITE;
-        this.bitmap = (favicon != null && !favicon.isRecycled()) ? favicon : null;
+        this.bitmap = favicon;
         this.shader = (this.bitmap != null)
                 ? new BitmapShader(this.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
                 : null;

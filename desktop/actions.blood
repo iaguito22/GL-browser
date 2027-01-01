@@ -126,6 +126,8 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
                 if code == 11 && n > 0 {
                     s.spaces[w].tabs[i].page = move page
                     s.spaces[w].tabs[i].scroll = 0
+                } else if code == 10 && index == 1 {
+                    open_tab_background(mut s, move page)
                 } else { open_tab(mut s, move page) }
             }
         },
@@ -201,6 +203,8 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             s.setup_pending = false
         },
         50 => { let _ = delete_space(mut s, index) },
+        60 => toggle_split_swap(mut s),
+        61 => set_split_layout(mut s, index),
         _ => {},
     }
 }

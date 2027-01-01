@@ -14,6 +14,7 @@ extern service Desktop {
     fn read_shared(mut out: [u8]) = "gl_read_shared"
     fn share(json: [u8]) -> bool = "gl_share"
     fn claim(tab: u64, split: u64, take: bool, take_split: bool) -> u64 = "gl_claim"
+    fn playing(tab: u64) -> bool = "gl_playing"
     fn finish() = "gl_finish"
 }
 
@@ -104,7 +105,8 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     }
     for p in s.recent { Desktop.row(17, p.title, p.url) }
     let cosmetic = if s.settings.cosmetic_filter { "1" } else { "0" }
-    Desktop.row(42, "${s.split_tab},${s.split_ratio},${s.closed.len()}", cosmetic)
+    let swap_bit = if s.split_swapped { "1" } else { "0" }
+    Desktop.row(42, "${s.split_tab},${s.split_ratio},${s.closed.len()},${s.split_layout},${swap_bit}", cosmetic)
     if s.split_tab != 0 {
         if tab_index_by_id(s.spaces[w], s.split_tab) is .Some(si) {
             let st = s.spaces[w].tabs[si].clone()
@@ -186,10 +188,13 @@ priv fn open_window(path: str) -> WindowSession needs { Desktop, std.sys.Env, st
         s.split_tab = 0
         s.sleeping = false
     }
-    let taken = claim(mut s, false, false)
+    // Opening a window while a video is playing takes the live view over, so it keeps playing there at once.
+    let take = joining && Desktop.playing(active(s))
+    let taken = claim(mut s, take, false)
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
     let hidden = false
+    if take { share(s) }
     publish(s, paused, 0)
     if !paused && !taken { sync_view(s, mut lease, active(s), false) }
     if !s.setup_pending && active(s) == 0 { Desktop.control(10) }
@@ -216,6 +221,12 @@ priv fn dispatch(mut state: WindowSession, path: str, mut data: [u8], mut title:
         if by_tab { index = tab_index_by_id(state.s.spaces[state.s.current], id) ?? return true }
     }
     if code == 55 { return true }
+    if code == 58 {
+        // Switching to this window returns its live tab from whichever window was holding it.
+        // A release from a peer may arrive after the shared tab was closed.
+        if !state.taken || state.paused || (index != 0 && active(state.s) != index) { return true }
+        code = 16
+    }
     if scroll != std.u64.MAX && !state.taken { snapshot(mut state.s, owner, scroll) }
     if code == 0 {
         if !state.taken { share(state.s) }

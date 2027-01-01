@@ -135,8 +135,21 @@ test "split view, accents, settings patch and allowlist" {
     assert s.split_ratio == 25
     apply(mut s, 36, 99, "")
     assert s.split_ratio == 75
+    // Swap and Windows Snap layout presets.
+    assert !s.split_swapped && s.split_layout == 0
+    apply(mut s, 60, 0, "")
+    assert s.split_swapped
+    apply(mut s, 61, 165, "")
+    assert s.split_layout == 1 && s.split_ratio == 65
+    apply(mut s, 61, 35, "")
+    assert s.split_layout == 0 && s.split_ratio == 35
     snapshot(mut s, left_id, 420)
     assert s.spaces[0].tabs[0].scroll == 420
+    // Closing split view clears split_tab and resets swap.
+    apply(mut s, 35, 0, "")
+    assert s.split_tab == 0 && !s.split_swapped
+    apply(mut s, 35, 0, "")
+    assert s.split_tab == left_id
     // Switching Spaces clears split_tab.
     apply(mut s, 3, 1, "")
     assert s.split_tab == 0

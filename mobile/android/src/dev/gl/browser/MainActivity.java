@@ -50,6 +50,8 @@ public final class MainActivity extends Activity {
     private View statusBarFill;
     private View navBarFill;
     private View bottomScrim;
+    private GradientDrawable scrimGradient;
+    private int scrimRgb;
     private BrowserState state;
     private WebEngine engine;
     private FloatingBottomBar bottomBar;
@@ -140,44 +142,6 @@ public final class MainActivity extends Activity {
             }
         });
 
-        // 3. Find-on-page pill
-        findBar = new FindBarView(this);
-        findBar.setListener(new FindBarView.Listener() {
-            @Override public void onQueryChanged(String query) { engine.findAll(query); }
-            @Override public void onNext() { engine.findNext(true); }
-            @Override public void onPrev() { engine.findNext(false); }
-            @Override public void onClose() { engine.clearFind(); }
-        });
-        FrameLayout.LayoutParams findLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 48), Gravity.BOTTOM);
-        findLp.leftMargin = ThemePalette.dp(this, 14);
-        findLp.rightMargin = ThemePalette.dp(this, 14);
-        findLp.bottomMargin = ThemePalette.dp(this, 82);
-        root.addView(findBar, findLp);
-
-        // 4. Borderless grouped dark Menu Sheet (drag-to-dismiss fixed)
-        menuSheet = new MenuSheetView(this);
-        menuSheet.setListener(new MenuListener());
-        root.addView(menuSheet, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // 5. Full-screen Tab Switcher Deck + Space vector icons + Hibernation
-        tabSwitcher = new TabSwitcherView(this);
-        tabSwitcher.setListener(new SwitcherListener());
-        root.addView(tabSwitcher, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // 6. Omnibox / Command Palette
-        omniboxSheet = new OmniboxSheetView(this);
-        omniboxSheet.setListener(new OmniboxListener());
-        root.addView(omniboxSheet, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // 7. Reusable modal list sheet (History, Bookmarks, Downloads, Site Settings)
-        modalSheet = new ModalListSheetView(this);
-        root.addView(modalSheet, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
         // Smooth crossfade spring driving top & bottom seamless system chrome
         chromeColorSpring = new SpringPhysics.SpringRunner(1f, SpringPhysics.STIFFNESS_GENTLE, SpringPhysics.DAMPING_GENTLE);
         chromeColorSpring.setUpdateListener(t -> {
@@ -228,8 +192,7 @@ public final class MainActivity extends Activity {
                 bottomBar.setLayoutParams(bLp);
             }
 
-            boolean keyboardOpen = imeBottomInset > ThemePalette.dp(this, 120)
-                    && !omniboxSheet.isOpen() && !modalSheet.isOpen();
+            boolean keyboardOpen = pageKeyboardOpen();
             if (keyboardOpen) {
                 if (!barHiddenForIme && !bottomBar.isBarHidden()) {
                     barHiddenForIme = true;
@@ -242,9 +205,9 @@ public final class MainActivity extends Activity {
 
             applyWebViewBottomLayout(false);
 
-            menuSheet.applyInsets(top, bottom);
-            tabSwitcher.applyInsets(top, bottom);
-            omniboxSheet.applyInsets(top, Math.max(bottom, imeBottom));
+            if (menuSheet != null) menuSheet.applyInsets(top, bottom);
+            if (tabSwitcher != null) tabSwitcher.applyInsets(top, bottom);
+            if (omniboxSheet != null) omniboxSheet.applyInsets(top, Math.max(bottom, imeBottom));
             return insets;
         });
 
@@ -260,10 +223,7 @@ public final class MainActivity extends Activity {
         }
         engine.loadTab(state.activeTab());
         syncChrome();
-        engine.loadSavedThumbnails(() -> {
-            syncChrome();
-            if (tabSwitcher.isOpen()) tabSwitcher.refresh();
-        });
+        restoreThumbnails();
         crossfadeSystemChrome(ThemePalette.DARK_BG, false);
         if (firstRun && !prefs.getBoolean("intro_seen", false)) {
             prefs.edit().putBoolean("intro_seen", true).apply();
@@ -271,6 +231,78 @@ public final class MainActivity extends Activity {
                 LogoIntro.show(root);
             }
         }
+    }
+
+    private boolean pageKeyboardOpen() {
+        return imeBottomInset > ThemePalette.dp(this, 120) && !omniboxSheetOpen() && !modalSheetOpen();
+    }
+
+    private boolean menuSheetOpen() {
+        return menuSheet != null && menuSheet.isOpen();
+    }
+
+    private MenuSheetView menuSheet() {
+        if (menuSheet != null) return menuSheet;
+        menuSheet = new MenuSheetView(this);
+        menuSheet.setListener(new MenuListener());
+        root.addView(menuSheet);
+        menuSheet.applyInsets(sysTopInset, sysBottomInset);
+        return menuSheet;
+    }
+
+    private boolean tabSwitcherOpen() {
+        return tabSwitcher != null && tabSwitcher.isOpen();
+    }
+
+    private TabSwitcherView tabSwitcher() {
+        if (tabSwitcher != null) return tabSwitcher;
+        tabSwitcher = new TabSwitcherView(this);
+        tabSwitcher.setListener(new SwitcherListener());
+        root.addView(tabSwitcher);
+        tabSwitcher.applyInsets(sysTopInset, sysBottomInset);
+        return tabSwitcher;
+    }
+
+    private boolean omniboxSheetOpen() {
+        return omniboxSheet != null && omniboxSheet.isOpen();
+    }
+
+    private OmniboxSheetView omniboxSheet() {
+        if (omniboxSheet != null) return omniboxSheet;
+        omniboxSheet = new OmniboxSheetView(this);
+        omniboxSheet.setListener(new OmniboxListener());
+        root.addView(omniboxSheet);
+        omniboxSheet.applyInsets(sysTopInset, Math.max(sysBottomInset, imeBottomInset));
+        return omniboxSheet;
+    }
+
+    private boolean modalSheetOpen() {
+        return modalSheet != null && modalSheet.isOpen();
+    }
+
+    private ModalListSheetView modalSheet() {
+        if (modalSheet != null) return modalSheet;
+        modalSheet = new ModalListSheetView(this);
+        root.addView(modalSheet);
+        return modalSheet;
+    }
+
+    private FindBarView findBar() {
+        if (findBar != null) return findBar;
+        findBar = new FindBarView(this);
+        findBar.setListener(new FindBarView.Listener() {
+            @Override public void onQueryChanged(String query) { engine.findAll(query); }
+            @Override public void onNext() { engine.findNext(true); }
+            @Override public void onPrev() { engine.findNext(false); }
+            @Override public void onClose() { engine.clearFind(); }
+        });
+        FrameLayout.LayoutParams findLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 48), Gravity.BOTTOM);
+        findLp.leftMargin = ThemePalette.dp(this, 14);
+        findLp.rightMargin = ThemePalette.dp(this, 14);
+        findLp.bottomMargin = getBarClearancePx() + ThemePalette.dp(this, 10);
+        root.addView(findBar, findLp);
+        return findBar;
     }
 
     @Override
@@ -314,7 +346,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (!tabSwitcher.isOpen()) snapshotCurrentTab(false);
+        if (!tabSwitcherOpen()) snapshotCurrentTab(false);
         saveState();
     }
 
@@ -351,9 +383,9 @@ public final class MainActivity extends Activity {
             }
             try (FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "gl-sync.json"))) {
                 fos.write(json.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "gl-sync.json guardado en la aplicación", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "gl-sync.json guardado en la aplicaciÃƒÂ³n", Toast.LENGTH_SHORT).show();
             } catch (Exception io) {
-                Toast.makeText(this, "Error al exportar · " + io.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Error al exportar Ã‚Â· " + io.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -373,7 +405,7 @@ public final class MainActivity extends Activity {
             try (FileInputStream fis = new FileInputStream(f)) {
                 applyImportedSync(readAllUtf8(fis));
             } catch (Exception io) {
-                Toast.makeText(this, "Error al importar · " + io.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Error al importar Ã‚Â· " + io.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -384,7 +416,7 @@ public final class MainActivity extends Activity {
             urlStr = "http://" + urlStr;
         }
         final String target = urlStr;
-        Toast.makeText(this, "Importando datos…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Importando datosÃ¢â‚¬Â¦", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
@@ -394,13 +426,13 @@ public final class MainActivity extends Activity {
                 conn.setReadTimeout(5000);
                 int code = conn.getResponseCode();
                 if (code != 200) {
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Sincronización local · HTTP " + code, Toast.LENGTH_SHORT).show());
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "SincronizaciÃƒÂ³n local Ã‚Â· HTTP " + code, Toast.LENGTH_SHORT).show());
                     return;
                 }
                 String json = readAllUtf8(conn.getInputStream());
                 runOnUiThread(() -> applyImportedSync(json));
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error de sincronización · " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error de sincronizaciÃƒÂ³n Ã‚Â· " + e.getMessage(), Toast.LENGTH_SHORT).show());
             } finally {
                 if (conn != null) conn.disconnect();
             }
@@ -411,9 +443,9 @@ public final class MainActivity extends Activity {
         if (state.importSyncBundleJson(json)) {
             engine.loadTab(state.activeTab());
             syncChrome();
-            Toast.makeText(this, "Sincronización completada · " + state.spaces.size() + " espacios y " + state.totalTabs() + " pestañas", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "SincronizaciÃƒÂ³n completada Ã‚Â· " + state.spaces.size() + " espacios y " + state.totalTabs() + " pestaÃƒÂ±as", Toast.LENGTH_SHORT).show();
         } else {
-            Toast.makeText(this, "Archivo de sincronización no válido (versión 1 o 2)", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Archivo de sincronizaciÃƒÂ³n no vÃƒÂ¡lido (versiÃƒÂ³n 1 o 2)", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -443,13 +475,13 @@ public final class MainActivity extends Activity {
                 if (os != null) os.write(json.getBytes(StandardCharsets.UTF_8));
                 Toast.makeText(this, "Datos exportados", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
-                Toast.makeText(this, "Error al exportar · " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Error al exportar Ã‚Â· " + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
         } else if (requestCode == REQ_IMPORT_SYNC) {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 if (is != null) applyImportedSync(readAllUtf8(is));
             } catch (Exception e) {
-                Toast.makeText(this, "Error al importar · " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Error al importar Ã‚Â· " + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -464,15 +496,15 @@ public final class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (modalSheet.isOpen()) { modalSheet.hide(); return; }
-        if (omniboxSheet.isOpen()) { omniboxSheet.hide(); return; }
-        if (tabSwitcher.isOpen()) {
+        if (modalSheetOpen()) { modalSheet.hide(); return; }
+        if (omniboxSheetOpen()) { omniboxSheet.hide(); return; }
+        if (tabSwitcherOpen()) {
             tabSwitcher.hide();
             crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
             return;
         }
-        if (menuSheet.isOpen()) { menuSheet.hide(); return; }
-        if (findBar.getVisibility() == View.VISIBLE) { findBar.hide(); engine.clearFind(); return; }
+        if (menuSheetOpen()) { menuSheet.hide(); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { findBar.hide(); engine.clearFind(); return; }
         if (engine.canGoBack()) {
             engine.goBack();
             return;
@@ -567,8 +599,7 @@ public final class MainActivity extends Activity {
             root.removeCallbacks(expandWebViewRunnable);
         }
 
-        boolean keyboardOpen = imeBottomInset > ThemePalette.dp(this, 120)
-                && !omniboxSheet.isOpen() && !modalSheet.isOpen();
+        boolean keyboardOpen = pageKeyboardOpen();
         int targetWebBottom;
         int targetNavFillHeight;
 
@@ -593,13 +624,15 @@ public final class MainActivity extends Activity {
             navBarFill.setLayoutParams(nLp);
         }
 
-        FrameLayout.LayoutParams fLp = (FrameLayout.LayoutParams) findBar.getLayoutParams();
-        int targetFindBottom = keyboardOpen
-                ? imeBottomInset + ThemePalette.dp(this, 12)
-                : getBarClearancePx() + ThemePalette.dp(this, 10);
-        if (fLp.bottomMargin != targetFindBottom) {
-            fLp.bottomMargin = targetFindBottom;
-            findBar.setLayoutParams(fLp);
+        if (findBar != null) {
+            FrameLayout.LayoutParams fLp = (FrameLayout.LayoutParams) findBar.getLayoutParams();
+            int targetFindBottom = keyboardOpen
+                    ? imeBottomInset + ThemePalette.dp(this, 12)
+                    : getBarClearancePx() + ThemePalette.dp(this, 10);
+            if (fLp.bottomMargin != targetFindBottom) {
+                fLp.bottomMargin = targetFindBottom;
+                findBar.setLayoutParams(fLp);
+            }
         }
 
         if (bottomScrim != null) {
@@ -612,14 +645,18 @@ public final class MainActivity extends Activity {
     private void updateBottomScrim(int pageRgb) {
         if (bottomScrim == null) return;
         int opaque = ThemePalette.opaque(pageRgb);
-        GradientDrawable grad = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{
-                        ThemePalette.withAlpha(opaque, 0x00),
-                        ThemePalette.withAlpha(opaque, 0x7A),
-                        ThemePalette.withAlpha(opaque, 0xD6)
-                });
-        bottomScrim.setBackground(grad);
+        if (state.avoidBottomOverlap || scrimRgb == opaque) return;
+        scrimRgb = opaque;
+        if (scrimGradient == null) {
+            scrimGradient = new GradientDrawable();
+            scrimGradient.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            bottomScrim.setBackground(scrimGradient);
+        }
+        scrimGradient.setColors(new int[] {
+                ThemePalette.withAlpha(opaque, 0x00),
+                ThemePalette.withAlpha(opaque, 0x7A),
+                ThemePalette.withAlpha(opaque, 0xD6)
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -642,16 +679,12 @@ public final class MainActivity extends Activity {
 
         Window w = getWindow();
         w.setStatusBarColor(topOpaque);
-        w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {
-                ctrl.setSystemBarsAppearance(
-                        lightStatusIcons ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
-                ctrl.setSystemBarsAppearance(
-                        lightNavIcons ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
-                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                int status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                int nav = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance((lightStatusIcons ? status : 0) | (lightNavIcons ? nav : 0), status | nav);
             }
         } else {
             int flags = w.getDecorView().getSystemUiVisibility();
@@ -686,10 +719,18 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void restoreThumbnails() {
+        engine.loadSavedThumbnails(() -> {
+            syncChrome();
+            if (tabSwitcherOpen()) tabSwitcher.refresh();
+        });
+    }
+
     private void syncChrome() {
         BrowserState.Tab active = state.activeTab();
-        Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(GLCore.displayHost(active.url));
-        bottomBar.setPage(active.url, fav, active.incognito);
+        String host = GLCore.displayHost(active.url);
+        Bitmap fav = active.favicon != null ? active.favicon : state.getCachedFavicon(host);
+        bottomBar.setPage(host, fav, active.incognito);
         bottomBar.setPageBackground(active.pageBottomBgColor, active.pageBottomIsLight, true);
 
         BrowserState.Space sp = state.activeSpace();
@@ -701,7 +742,7 @@ public final class MainActivity extends Activity {
         bottomBar.updateStackedCards(
                 active.thumbnail,
                 active.pageIsLight,
-                GLCore.badgeColor(GLCore.displayHost(active.url)),
+                GLCore.badgeColor(host),
                 back != null ? back.thumbnail : null,
                 back != null && back.pageIsLight,
                 back != null ? GLCore.badgeColor(GLCore.displayHost(back.url)) : 0xFF28282D,
@@ -723,7 +764,9 @@ public final class MainActivity extends Activity {
             return;
         }
         snapshotCurrentTab(true);
+        boolean changedSpace = spaceIdx != state.currentSpace;
         state.setActiveTab(spaceIdx, tabIdx);
+        if (changedSpace) restoreThumbnails();
         engine.loadTab(state.activeTab());
         bottomBar.setHidden(false);
         applyWebViewBottomLayout(false);
@@ -785,8 +828,8 @@ public final class MainActivity extends Activity {
         @Override
         public void onPageChanged(String url, String title) {
             syncChrome();
-            if (menuSheet.isOpen()) {
-                String label = (title != null && !title.isEmpty() && !title.equals("Nueva pestaña"))
+            if (menuSheetOpen()) {
+                String label = (title != null && !title.isEmpty() && !title.equals("Nueva pestaÃƒÂ±a"))
                         ? title : GLCore.displayHost(url);
                 menuSheet.updateNav(label, engine.canGoBack(), engine.canGoForward());
             }
@@ -813,7 +856,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onThemeDetected(int bgColorRgb, boolean isLight, int bottomBgColorRgb, boolean bottomIsLight) {
             bottomBar.setPageBackground(bottomBgColorRgb, bottomIsLight, true);
-            if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !omniboxSheet.isOpen() && !modalSheet.isOpen()) {
+            if (!menuSheetOpen() && !tabSwitcherOpen() && !omniboxSheetOpen() && !modalSheetOpen()) {
                 crossfadeSystemChrome(bgColorRgb, bottomBgColorRgb, true);
             }
         }
@@ -842,7 +885,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onBlockedRequest(int totalBlocked) {
-            if (menuSheet.isOpen()) menuSheet.updateBlockedCount(totalBlocked);
+            if (menuSheetOpen()) menuSheet.updateBlockedCount(totalBlocked);
         }
 
         @Override
@@ -853,7 +896,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onOpenOmnibox() {
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
-            omniboxSheet.show(state, engine.getCurrentUrl(), false);
+            omniboxSheet().show(state, engine.getCurrentUrl(), false);
         }
 
         @Override
@@ -861,7 +904,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onFindMatches(int activeOrdinal, int total) {
-            findBar.setMatches(activeOrdinal, total);
+            if (findBar != null) findBar.setMatches(activeOrdinal, total);
         }
     }
 
@@ -870,13 +913,13 @@ public final class MainActivity extends Activity {
         public void onTabsClicked() {
             snapshotCurrentTab(false);
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
-            tabSwitcher.show(state, engine.getView());
+            tabSwitcher().show(state, engine.getView());
         }
 
         @Override
         public void onPillClicked() {
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
-            omniboxSheet.show(state, engine.getCurrentUrl(), false);
+            omniboxSheet().show(state, engine.getCurrentUrl(), false);
         }
 
         @Override
@@ -885,7 +928,7 @@ public final class MainActivity extends Activity {
             String label = (t.title != null && !t.title.isEmpty() && !BrowserState.START_URL.equals(t.url))
                     ? t.title : GLCore.displayHost(t.url);
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
-            menuSheet.show(label, engine.canGoBack(), engine.canGoForward(),
+            menuSheet().show(label, engine.canGoBack(), engine.canGoForward(),
                     t.nightShade || state.nightShadeGlobal,
                     t.zoomPct, t.desktopSite, state.blocking, state.blockedTotal);
         }
@@ -893,7 +936,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onNewTabClicked() {
             crossfadeSystemChrome(ThemePalette.SHEET_BG, true);
-            omniboxSheet.show(state, "", true);
+            omniboxSheet().show(state, "", true);
         }
 
         @Override
@@ -914,7 +957,7 @@ public final class MainActivity extends Activity {
         @Override public void onBack() { engine.goBack(); }
         @Override public void onForward() { engine.goForward(); }
         @Override public void onReloadOrStop() { engine.reload(); menuSheet.hide(); }
-        @Override public void onEditAddress() { omniboxSheet.show(state, engine.getCurrentUrl(), false); }
+        @Override public void onEditAddress() { omniboxSheet().show(state, engine.getCurrentUrl(), false); }
         @Override public void onReaderMode() { engine.showReader(); }
 
         @Override
@@ -935,12 +978,12 @@ public final class MainActivity extends Activity {
             startActivity(Intent.createChooser(send, "Compartir enlace"));
         }
 
-        @Override public void onFindOnPage() { findBar.show(); }
+        @Override public void onFindOnPage() { findBar().show(); }
         @Override public void onPrint() { engine.printPage(); }
 
         @Override
         public void onHistory() {
-            modalSheet.showHistory(state.recent,
+            modalSheet().showHistory(state.recent,
                     url -> openUrlInCurrentOrNewTab(url, false),
                     () -> {
                         state.clearHistory();
@@ -953,18 +996,18 @@ public final class MainActivity extends Activity {
         public void onBookmarks() {
             String url = engine.getCurrentUrl();
             boolean saved = state.isBookmarked(url);
-            modalSheet.showBookmarks(state.bookmarks, url, saved,
+            modalSheet().showBookmarks(state.bookmarks, url, saved,
                     u -> openUrlInCurrentOrNewTab(u, false),
                     () -> {
                         boolean now = state.toggleBookmark(url, engine.getCurrentTitle());
-                        Toast.makeText(MainActivity.this, now ? "Marcador añadido" : "Marcador eliminado", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, now ? "Marcador aÃƒÂ±adido" : "Marcador eliminado", Toast.LENGTH_SHORT).show();
                     });
         }
 
         @Override
         public void onDownloads() {
             engine.refreshDownloadStatuses();
-            modalSheet.showDownloads(state.downloads, item -> engine.openDownload(item));
+            modalSheet().showDownloads(state.downloads, item -> engine.openDownload(item));
         }
 
         @Override public void onToggleNightShade(boolean enabled) { engine.setNightShade(enabled); }
@@ -987,7 +1030,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onSiteSettings() {
-            modalSheet.showSiteSettings(state, new ModalListSheetView.SiteSettingsCallback() {
+            modalSheet().showSiteSettings(state, new ModalListSheetView.SiteSettingsCallback() {
                 @Override public void onSetAdblockLevel(int level) {
                     state.adblockLevel = Math.max(0, Math.min(2, level));
                     state.blocking = state.adblockLevel > 0;
@@ -1007,16 +1050,17 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onToggleAvoidBottomOverlap(boolean enabled) {
                     state.avoidBottomOverlap = enabled;
+                    if (!enabled) updateBottomScrim(curBottomChromeRgb);
                     saveNtpPrefs();
                     applyWebViewBottomLayout(false);
                 }
                 @Override public void onClearData() {
                     engine.clearCacheAndCookies();
-                    Toast.makeText(MainActivity.this, "Caché y cookies borradas", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "CachÃƒÂ© y cookies borradas", Toast.LENGTH_SHORT).show();
                 }
                 @Override public void onHibernateInactive() {
                     int n = hibernateInactive();
-                    Toast.makeText(MainActivity.this, n + " pestañas en pausa", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, n + " pestaÃƒÂ±as en pausa", Toast.LENGTH_SHORT).show();
                 }
                 @Override public void onExportSync() { launchExportSync(); }
                 @Override public void onImportSync() { launchImportSync(); }
@@ -1031,7 +1075,7 @@ public final class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception e) {
-                Toast.makeText(MainActivity.this, "No se encontró otro navegador", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, "No se encontrÃƒÂ³ otro navegador", Toast.LENGTH_SHORT).show();
             }
         }
 
@@ -1056,7 +1100,7 @@ public final class MainActivity extends Activity {
             engine.keepTick();
             syncChrome();
         }
-        @Override public void onNewTab() { omniboxSheet.show(state, "", true); }
+        @Override public void onNewTab() { omniboxSheet().show(state, "", true); }
         @Override public void onSwitchSpace(int spaceIdx) {
             if (spaceIdx == state.currentSpace) return;
             switchToTab(spaceIdx, state.spaces.get(spaceIdx).selected);
@@ -1068,7 +1112,7 @@ public final class MainActivity extends Activity {
         }
         @Override public void onHibernateInactive() {
             hibernateInactive();
-            Toast.makeText(MainActivity.this, "Pestañas en pausa · " + state.sleepingCount, Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this, "PestaÃƒÂ±as en pausa Ã‚Â· " + state.sleepingCount, Toast.LENGTH_SHORT).show();
             tabSwitcher.refresh();
         }
         @Override public void onTogglePin(int spaceIdx, int tabIdx) {
@@ -1084,7 +1128,7 @@ public final class MainActivity extends Activity {
 
     private final class OmniboxListener implements OmniboxSheetView.Listener {
         @Override public void onDismissed() {
-            if (!menuSheet.isOpen() && !tabSwitcher.isOpen() && !modalSheet.isOpen()) {
+            if (!menuSheetOpen() && !tabSwitcherOpen() && !modalSheetOpen()) {
                 crossfadeSystemChrome(state.activeTab().pageBgColor, state.activeTab().pageBottomBgColor, true);
             }
         }

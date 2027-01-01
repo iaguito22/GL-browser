@@ -14,7 +14,7 @@ struct Glide {
 // Position, rounding and holes of one page window. WebView2 relayouts are expensive, so only changes are applied.
 struct PaneState {
     RECT at{};
-    vector<int> shape;
+    vector<int> shape, pendingShape;
 };
 struct Suggestion {
     int code, index;
@@ -35,7 +35,6 @@ struct HTabSlot {
     float w = 0.f;
 };
 struct FolderSlot {
-    int folderVecIdx = -1;
     U folderId = 0;
     float y = 0.f;
 };
@@ -59,6 +58,7 @@ struct KeptView {
     int space = 0, hold = HOLD_NONE;
     ULONGLONG quiet = 0, nextTry = 0; // last time it was left or heard; when to try to sleep
     bool loading = false, suspended = false, playing = false, muted = false, dead = false;
+    bool videoPlaying = false;
     bool shot = false, shooting = false;
     vector<wstring> back, forward;
     bool audible() const { return playing && !muted; }
@@ -66,10 +66,11 @@ struct KeptView {
 struct FloatState {
     U tab = 0, select = 0; // the floating tab; a tab to show once its space is open
     HWND win = nullptr;
-    int corner = 3, size = 0; // kept for the next video
-    bool out = false, dragging = false; // the view is in its own window
-    POINT grab{};
-    RECT from{};
+    int corner = 3, size = 0, resizeEdges = 0; // kept for the next video
+    float width = 0.f, aspect = 16.f / 9.f; // custom width in DIPs (0 = preset widths[size]); video width/height
+    bool out = false, dragging = false, resizing = false; // the view is in its own window
+    POINT grab{}, resizeCursor{};
+    RECT from{}, resizeStart{};
     ULONGLONG since = 0; // start of the glide to its place
 };
 struct PageMemory {
@@ -95,6 +96,8 @@ static wstring folder;
 static LARGE_INTEGER qpcFreq{};
 static ComPtr<ICoreWebView2Environment> env;
 static bool runtimeSubpixel = false;
+static bool runtimeExtremeRamSaver = false;
+static bool runtimeDisableSiteIsolation = false;
 struct WindowState {
     // Async completions and UI Automation providers may outlive their HWND.
     struct Lifetime {};
@@ -107,6 +110,8 @@ struct WindowState {
     int dockFocus = -1, lastActive = -1;
     float focusX = -1, lastColumnH = 0;
     bool ungroupPinned = false;
+    int downloadNotice = 0;
+    double downloadStart = -10.;
     Spring downloadPulse{0.f, 0.f, 0.f, 270.f, 24.f};
     U downloadClicked = 0;
     U menuCapture = 0, snapshotTab = 0;
@@ -135,7 +140,8 @@ struct WindowState {
     bool flagSplit = false;
     SettingsState settingsState;
     U splitTabId = 0, splitEpoch = 0, splitScrollY = 0;
-    int splitRatio = 50, closedCount = 0;
+    int splitRatio = 50, splitLayout = 0, closedCount = 0;
+    bool splitSwapped = false;
     wstring splitUrl;
 
     // Popover / overlay states.
@@ -156,7 +162,7 @@ struct WindowState {
     vector<ContextItem> contextItems;
     vector<vector<ContextItem>> contextParents;
     int menuFirst = 0, menuFocus = -1, menuRows = 0;
-    bool audioPlaying = false, audioMuted = false;
+    bool audioPlaying = false, audioMuted = false, videoPlaying = false;
     bool taken = false;
     int currentZoomPct = 100;
     float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
@@ -179,7 +185,8 @@ struct WindowState {
     RectF pickerSVRect{};
     RectF pickerHueRect{};
     float pickerH = 220.f, pickerS = 0.45f, pickerV = 0.35f;
-    vector<DWORD> lastBgKey;
+    MeshKey lastBgKey{};
+    bool bgBlending = false;
     vector<uint32_t> prevBgPixels;
     vector<uint32_t> targetBgPixels;
     vector<uint32_t> blendBgPixels;
@@ -211,7 +218,8 @@ struct WindowState {
 
     // Split View divider dragging state.
     bool draggingSplit = false;
-    float splitDividerX = 0.f;
+    bool splitSnapOpen = false;
+    float splitDividerPos = 0.f;
     float splitHoverAlpha = 0.f;
 
 

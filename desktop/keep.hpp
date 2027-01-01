@@ -4,12 +4,12 @@
 // show meanwhile, scroll, typed text, the minute of the video and the back/forward list. All of it lives in memory.
 #include "drawing.hpp"
 
-constexpr int KEEP_MOST = 12;                     // allow more suspended tabs before closing
-constexpr ULONGLONG KEEP_MS = 30 * 60 * 1000;     // how long an ordinary page stays suspended
+constexpr int KEEP_MOST = 6;                      // keep recent suspended tabs without hoarding RAM
+constexpr ULONGLONG KEEP_MS = 20 * 60 * 1000;     // how long an ordinary page stays suspended
 constexpr ULONGLONG KEEP_BUSY_MS = 60 * 60 * 1000; // the same for one with unfinished work
-constexpr ULONGLONG SETTLE_MS = 3000;             // time to finish what it was doing before sleeping
+constexpr ULONGLONG SETTLE_MS = 1500;             // time to finish what it was doing before sleeping
 constexpr ULONGLONG COVER_MS = 2500;              // the picture never hides the page for longer
-constexpr size_t SHOT_BYTES = 24 << 20;           // shared budget for lossless page snapshots
+constexpr size_t SHOT_BYTES = 6 << 20;            // shared budget for JPEG page snapshots
 constexpr size_t HISTORY_MOST = 20;
 
 static U lastEpoch = 0;
@@ -133,10 +133,13 @@ static void freePane(HWND pane) {
         ui->sparePane = pane;
 }
 
+static void floatHide();
 static void floatDrop();
 static void closeKept(size_t i) {
-    if (ui->floater.tab == ui->kept[i].tab)
-        floatDrop();
+    if (ui->floater.tab == ui->kept[i].tab) {
+        floatHide();
+        ui->floater.tab = 0;
+    }
     auto k = std::move(ui->kept[i]);
     ui->kept.erase(ui->kept.begin() + ptrdiff_t(i));
     k.controller->Close();
@@ -185,7 +188,7 @@ template <typename F> static bool takeShot(ICoreWebView2 *v, ICoreWebView2Contro
     if (!v || !memoryOf(tab) || FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
         return false;
     c->put_IsVisible(TRUE);
-    return SUCCEEDED(v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(),
+    return SUCCEEDED(v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
                                        routed<ICoreWebView2CapturePreviewCompletedHandler>(
                                            [stream, tab, done](HRESULT hr) -> HRESULT {
                                                STATSTG info{};
@@ -291,7 +294,7 @@ static void keepTick() {
     const DWORD load = systemMemoryLoad();
     // keep_tabs == 0 disables keeping background tabs explicitly.
     // Otherwise, scale the suspended tab cap with system RAM pressure.
-    const int softCap = ui->settingsState.keepTabs <= 0 ? 0 : load >= RAM_TIGHT_LOAD ? 1 : load >= 80 ? 4 : KEEP_MOST;
+    const int softCap = ui->settingsState.keepTabs <= 0 ? 0 : load >= RAM_TIGHT_LOAD ? 1 : load >= 80 ? 3 : KEEP_MOST;
     int all = 0;
     for (size_t i = ui->kept.size(); i-- > 0;) { // newest first, so the oldest are the ones in excess
         auto &k = ui->kept[i];

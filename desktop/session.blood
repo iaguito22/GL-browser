@@ -71,6 +71,8 @@ pub struct Settings {
     save_settings: bool = true
     restore_tabs: bool = true
     subpixel_text: bool = false
+    extreme_ram_saver: bool = false
+    disable_site_isolation: bool = false
     bg_blend: u64 = 65
     bg_grain: u64 = 12
     bg_per_space: bool = true
@@ -117,6 +119,8 @@ pub struct Session {
     sleeping: bool = false
     split_tab: u64 = 0
     split_ratio: u64 = 50
+    split_layout: u64 = 0
+    split_swapped: bool = false
     settings: Settings = Settings {}
 }
 
@@ -182,9 +186,11 @@ pub fn merge_window(mut s: Session, move next: Session) {
     next.sidebar = s.sidebar
     next.sleeping = s.sleeping
     next.split_ratio = s.split_ratio
+    next.split_layout = s.split_layout
     next.split_tab = if s.split_tab != active(next) && tab_index_by_id(next.spaces[next.current], s.split_tab).is_some() {
         s.split_tab
     } else { 0 }
+    next.split_swapped = if next.split_tab != 0 { s.split_swapped } else { false }
     s = move next
 }
 
@@ -220,6 +226,14 @@ pub fn open_tab(mut s: Session, move page: Page) {
     let index = s.spaces[w].tabs.len()
     s.spaces[w].tabs.push(Tab { id: s.serial, page: move page })
     s.spaces[w].selected = index
+}
+
+pub fn open_tab_background(mut s: Session, move page: Page) {
+    let w = s.current
+    s.serial += 1
+    let was_empty = s.spaces[w].tabs.is_empty()
+    s.spaces[w].tabs.push(Tab { id: s.serial, page: move page })
+    if was_empty { s.spaces[w].selected = 0 }
 }
 
 pub fn push_closed(mut s: Session, page: Page) {
@@ -396,11 +410,13 @@ pub fn toggle_split(mut s: Session, index: u64) {
     let n = s.spaces[w].tabs.len()
     if index >= n {
         s.split_tab = 0
+        s.split_swapped = false
         return
     }
     let tid = s.spaces[w].tabs[index].id
     if tid == active(s) || tid == s.split_tab {
         s.split_tab = 0
+        s.split_swapped = false
     } else {
         s.split_tab = tid
     }
@@ -408,6 +424,21 @@ pub fn toggle_split(mut s: Session, index: u64) {
 
 pub fn set_split_ratio(mut s: Session, ratio: u64) {
     s.split_ratio = std.num.clamp(ratio, 25u64, 75u64)
+}
+
+pub fn toggle_split_swap(mut s: Session) {
+    if s.split_tab != 0 {
+        s.split_swapped = !s.split_swapped
+    }
+}
+
+pub fn set_split_layout(mut s: Session, encoded: u64) {
+    let layout = if encoded / 100 == 1 { 1u64 } else { 0u64 }
+    let ratio = encoded % 100
+    s.split_layout = layout
+    if ratio >= 25 && ratio <= 75 {
+        s.split_ratio = ratio
+    }
 }
 
 priv fn is_hex_digit(ch: u8) -> bool {
@@ -479,6 +510,8 @@ pub fn reset_appearance(mut st: Settings) {
     st.compact_float_url = false
     st.glance_links = true
     st.subpixel_text = false
+    st.extreme_ram_saver = false
+    st.disable_site_isolation = false
     st.tab_dock = true
     st.tab_layout = 0
     st.reduced_motion = false
@@ -568,6 +601,14 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "subpixel_text" => {
             let b = parse_bool_val(v) ?? return false
             s.settings.subpixel_text = b
+        },
+        "extreme_ram_saver" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.extreme_ram_saver = b
+        },
+        "disable_site_isolation" => {
+            let b = parse_bool_val(v) ?? return false
+            s.settings.disable_site_isolation = b
         },
         "bg_colors" => {
             s.settings.bg_points = []
@@ -706,6 +747,8 @@ priv struct SettingsPatch {
     save_settings: Option<bool> = .None
     restore_tabs: Option<bool> = .None
     subpixel_text: Option<bool> = .None
+    extreme_ram_saver: Option<bool> = .None
+    disable_site_isolation: Option<bool> = .None
     bg_blend: Option<u64> = .None
     bg_grain: Option<u64> = .None
     bg_per_space: Option<bool> = .None
@@ -787,6 +830,8 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.save_settings is .Some(v) { s.settings.save_settings = v }
     if patch.restore_tabs is .Some(v) { s.settings.restore_tabs = v }
     if patch.subpixel_text is .Some(v) { s.settings.subpixel_text = v }
+    if patch.extreme_ram_saver is .Some(v) { s.settings.extreme_ram_saver = v }
+    if patch.disable_site_isolation is .Some(v) { s.settings.disable_site_isolation = v }
     if patch.bg_blend is .Some(v) { s.settings.bg_blend = v }
     if patch.bg_grain is .Some(v) { s.settings.bg_grain = v }
     if patch.bg_per_space is .Some(v) { s.settings.bg_per_space = v }

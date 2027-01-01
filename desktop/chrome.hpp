@@ -16,6 +16,9 @@ constexpr int ACT_SPLIT_CLOSE = 159;
 constexpr int ACT_OPEN_FIND = 160;
 constexpr int ACT_FOLDER_MENU = 161;
 constexpr int ACT_NEW_WINDOW = 162;
+constexpr int ACT_SPLIT_SWAP = 163;
+constexpr int ACT_SPLIT_SNAP_TOGGLE = 164;
+constexpr int ACT_SPLIT_SNAP_PRESET = 165;
 constexpr int ACT_CTX_ITEM = 170;
 constexpr int ACT_OPEN_SETTINGS = 171;
 constexpr int ACT_OPEN_NEW_FOLDER = 172;
@@ -614,22 +617,22 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
     for (int i = ui->dlFirst; i < std::min(int(list.size()), ui->dlFirst + ui->dlRows); ++i) {
         const auto &it = list[i];
         RectF row{pop.X + 7.f, pop.Y + 48.f + 58.f*(i-ui->dlFirst), pop.Width - 14.f, 54.f};
-        const bool done = it.state == 2, downloading = it.state == 0;
+        const bool done = it.state == 2, downloading = it.active();
         const float pulse = ui->downloadClicked == U(it.id) ? std::max(0.f, ui->downloadPulse.pos) : 0.f;
-        if (done || downloading || it.resumable)
+        if (done || (downloading && !it.finalizing()) || it.resumable)
             hit(row, done ? ACT_DL_OPEN : ACT_DL_PAUSE, it.id);
-        DWORD tint = it.error ? 0xffff9891 : downloading || it.resumable ? accent : done ? 0xff81d9b8 : 0xffff9891;
+        DWORD tint = it.error ? 0xffff9891 : downloading || it.resumable ? accent : (done || it.saved) ? 0xff81d9b8 : 0xffff9891;
         if (over(row) || pulse > 0.f)
             box(ctx, row, 10.f, scaleAlpha(tint, (over(row) ? .10f : 0.f) + pulse * .16f));
         dot(ctx, row.X + 22.f, row.Y + 26.f, 15.f + 3.f * pulse, scaleAlpha(tint, .14f + pulse * .10f));
-        glyph(ctx, it.error ? L"\uE7BA" : downloading ? L"\uE896" : it.resumable ? L"\uE769" : done ? L"\uE73E" : L"\uE7BA",
+        glyph(ctx, it.error ? L"\uE7BA" : downloading ? L"\uE896" : it.resumable ? L"\uE769" : (done || it.saved) ? L"\uE73E" : L"\uE7BA",
               row.X + 22.f, row.Y + 26.f - 2.f * pulse, 13.f + pulse, tint);
         const float tx = row.X + 46.f, tw = row.Width - 113.f;
         label(ctx, it.filename, {tx, row.Y + 5.f, tw, 21.f}, 12.5f, white, true);
-        wstring meta = it.error ? T(it.error) : it.cancelled ? T(L"Cancelled") : it.resumable ? T(L"Paused") : downloading ? downloads::formatBytes(it.received)
+        wstring meta = it.error ? T(it.error) : it.cancelled ? T(L"Cancelled") : it.resumable ? T(L"Paused") : it.saved ? T(L"Saved to disk") : it.finalizing() ? T(L"Finalizing...") : downloading ? downloads::formatBytes(it.received)
                        : done ? wstring(T(L"Complete")) + L" · " + downloads::formatBytes(it.received)
                               : T(L"Interrupted");
-        if (downloading && it.total > 0)
+        if (downloading && !it.finalizing() && it.total > 0)
             meta += L" / " + downloads::formatBytes(it.total);
         label(ctx, meta, {tx, row.Y + 25.f, tw, 17.f}, 11.f, it.error ? tint : muted);
         auto action = [&](float offset, int id, const wchar_t *icon) {
@@ -643,10 +646,12 @@ static void drawDownloadsPopover(ID2D1DeviceContext *ctx) {
             float prog = it.total > 0 ? std::clamp(float(double(it.received)/it.total), .01f, 1.f) : .35f;
             box(ctx, {tx, row.Y + 45.f, tw, 2.5f}, 1.25f, 0x20ffffff);
             box(ctx, {tx, row.Y + 45.f, tw*prog, 2.5f}, 1.25f, accent);
-            action(62, ACT_DL_PAUSE, it.resumable ? L"\uE768" : L"\uE769");
+            if (!it.finalizing())
+                action(62, ACT_DL_PAUSE, it.resumable ? L"\uE768" : L"\uE769");
             action(32, ACT_DL_CANCEL, L"\uE711");
-        } else if (done) {
-            action(62, ACT_DL_OPEN, L"\uE8A7");
+        } else if (done || it.saved) {
+            if (done)
+                action(62, ACT_DL_OPEN, L"\uE8A7");
             action(32, ACT_DL_FOLDER, L"\uE8B7");
         }
     }
@@ -838,8 +843,10 @@ static void drawContextMenu(ID2D1DeviceContext *ctx) {
         if (it.action == ACT_SUBMENU)
             glyph(ctx, L"\uE76C", r.GetRight()-16.f, r.Y+15.5f, 10.f, muted);
         float reserve = shortcut ? 92.f : it.action == ACT_SUBMENU ? 64.f : 42.f;
-        const auto &name = it.action == ACT_WEB_COMMAND || it.action == ACT_TAB_MOVE_SPACE ||
-                           it.action == ACT_REPLACE_FAVORITE ? it.label : wstring(T(it.label.c_str()));
+        const auto &name = it.action == ACT_WEB_COMMAND || it.action == ACT_WEB_NEW_WINDOW ||
+                           it.action == ACT_TAB_MOVE_SPACE || it.action == ACT_REPLACE_FAVORITE
+                               ? it.label
+                               : wstring(T(it.label.c_str()));
         label(ctx, name, {r.X + 34.f, r.Y, r.Width - reserve, 31.f}, 12.5f, it.danger ? accent : white);
     }
 }
@@ -882,11 +889,18 @@ static void favoriteTile(ID2D1DeviceContext *ctx, const RectF &r, int f, float h
     }
 }
 
-static void drawDownloadsGlyph(ID2D1DeviceContext *ctx, float dx, float fy, DWORD accCol) {
+static void drawDownloadsGlyph(ID2D1DeviceContext *ctx, float dx, float fy, DWORD accCol, bool interactive = true) {
     RectF dr{dx - 14.f, fy - 14.f, 28.f, 28.f};
-    hit(dr, ACT_DL_TOGGLE);
-    if (ui->downloadsOpen || over(dr))
+    if (interactive)
+        hit(dr, ACT_DL_TOGGLE);
+    if (interactive && (ui->downloadsOpen || over(dr)))
         box(ctx, dr, 7.f, ui->downloadsOpen ? 0x22ffffff : 0x16ffffff);
+    float start = float((nowSec() - ui->downloadStart) / 1.1);
+    if (start >= 0.f && start < 1.f) {
+        float phase = fmodf(start * 2.f, 1.f);
+        ring(ctx, dx, fy, 10.f + 8.f * phase, scaleAlpha(accCol, .95f * (1.f - phase)), 2.f);
+        fy -= 7.f * sinf(phase * 3.14159265f);
+    }
     float pulse = std::max(0.f, ui->downloadPulse.pos);
     if (pulse > 0.f) {
         dot(ctx, dx, fy, 12.f + 6.f * pulse, scaleAlpha(accCol, .20f * pulse));
@@ -1100,7 +1114,6 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         if (over(fAdd))
             box(ctx, fAdd, 5.f, 0x1affffff);
         glyph(ctx, L"\uE710", fAdd.X + 10.f, fAdd.Y + 10.f, 9.5f, dim);
-        line(ctx, ox + 14.f, y + 31.f, ox + curSideW - 14.f, y + 31.f, 0x14ffffff);
         y += 38.f;
     } else {
         label(ctx, T(L"Pinned"), {ox + 14.f, y, curSideW - 56.f, 20.f}, 11.f, muted, true);
@@ -1116,7 +1129,7 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         for (int fi = 0; fi < int(ui->folders.size()); fi++) {
             auto &f = ui->folders[fi];
             RectF fg{ox + 10.f, y, curSideW - 20.f, 30.f};
-            ui->lastFolderSlots.push_back({fi, f.id, y});
+            ui->lastFolderSlots.push_back({f.id, y});
             if (fg.GetBottom() > top && fg.Y < bottom) {
                 hit(fg, 26, int(f.id));
                 if (over(fg) || (ui->draggingTab && ui->dragDropPinned && ui->dragDropFolder == f.id))
@@ -1182,21 +1195,40 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
                 }
             }
         }
-        line(ctx, ox + 14.f, y + 6.f, ox + curSideW - 14.f, y + 6.f, 0x14ffffff);
         y += 16.f;
     }
 
-    float todayHeaderY = y;
-    label(ctx, T(L"Today"), {ox + 14.f, todayHeaderY, curSideW - 28.f, 20.f}, 11.f, muted, true);
-    if (std::any_of(ui->tabs.begin(), ui->tabs.end(), [](const Page &p) { return !p.pinned && p.favorite.empty(); })) {
-        RectF clear{ox + curSideW - 76.f, todayHeaderY - 1.f, 65.f, 22.f};
-        if (clear.Y >= top && clear.GetBottom() <= bottom)
-            hit(clear, ACT_CLEAR_TABS);
-        if (over(clear))
-            box(ctx, clear, 7.f, 0x16ffffff);
-        label(ctx, T(L"Clear tabs"), clear, 11.f, over(clear) ? white : muted, false, true);
+    // Divider between pinned and regular tabs. The Clear action lives at its right end and is
+    // revealed only on hover; without hover the row is just the hairline.
+    const bool canClearTabs =
+        std::any_of(ui->tabs.begin(), ui->tabs.end(), [](const Page &p) { return !p.pinned && p.favorite.empty(); });
+    const float dividerY = y + 2.f;
+    const float clearW = 100.f, clearH = 22.f;
+    RectF clearRect{ox + curSideW - 12.f - clearW, dividerY - clearH * 0.5f, clearW, clearH};
+    RectF dividerStrip{ox + 12.f, dividerY - 10.f, curSideW - 24.f, 20.f};
+    const bool dividerInView = dividerY >= top - 2.f && dividerY <= bottom + 2.f;
+    // Invisible hover target: entering the divider row changes the active hit and triggers a repaint,
+    // which is what reveals the Clear action. Clicks on the empty row are swallowed.
+    if (canClearTabs && dividerInView)
+        hit(dividerStrip, ACT_NONE);
+    const bool clearHot = canClearTabs && dividerInView && (over(dividerStrip) || over(clearRect));
+    line(ctx, ox + 14.f, dividerY, clearHot ? clearRect.X - 8.f : ox + curSideW - 14.f, dividerY, 0x14ffffff);
+    if (clearHot) {
+        const bool clearDirect = over(clearRect);
+        if (clearDirect)
+            box(ctx, clearRect, 7.f, 0x16ffffff);
+        glyph(ctx, L"\uE896", clearRect.X + 13.f, dividerY + 0.5f, 12.5f, clearDirect ? white : soft);
+        label(ctx, T(L"Clear tabs"),
+              {clearRect.X + 25.f, clearRect.Y, clearRect.Width - 27.f, clearRect.Height}, 11.5f,
+              clearDirect ? white : muted);
+        if (clearRect.Y >= top && clearRect.GetBottom() <= bottom)
+            hit(clearRect, ACT_CLEAR_TABS);
     }
-    float unpinnedY = todayHeaderY + 23.f;
+
+    // New tab sits right under the divider, above the first tab.
+    float addH = compact ? 31.f : 37.f;
+    float addY0 = dividerY + 13.f;
+    float unpinnedY = addY0 + addH + 3.f;
     for (int i = 0; i < int(ui->tabs.size()); i++) {
         if (ui->tabs[i].pinned || inFavorites(i, shownFavs))
             continue;
@@ -1295,18 +1327,18 @@ static void sidebarPaint(ID2D1DeviceContext *ctx) {
         dot(ctx, ox + 14.f, ui->dragInsertAt, 3.6f, accCol);
     }
 
-    float addY = settle(U(1) << 40, unpinnedY + 3.f);
-    RectF add{ox + 10.f, addY, std::max(40.f, curSideW - 20.f), compact ? 31.f : 37.f};
+    float addY = settle(U(1) << 40, addY0);
+    RectF add{ox + 10.f, addY, std::max(40.f, curSideW - 20.f), addH};
     if (add.Y >= top && add.GetBottom() <= bottom)
         hit(add, 10);
     bool addHot = over(add) || ui->mode == 10;
     if (addHot)
         box(ctx, add, 9.f, 0x14ffffff);
-    glyph(ctx, L"\uE710", ox + 28.f, addY + add.Height * 0.5f, 13.f, addHot ? white : muted);
-    label(ctx, T(L"New tab"), {ox + 44.f, addY, std::max(10.f, curSideW - 72.f), add.Height - 1.f},
+    glyph(ctx, L"\uE710", ox + 28.f, addY + addH * 0.5f, 13.f, addHot ? white : muted);
+    label(ctx, T(L"New tab"), {ox + 44.f, addY, std::max(10.f, curSideW - 72.f), addH - 1.f},
           compact ? 12.f : 13.f, addHot ? white : soft);
 
-    ui->limit = std::max(0.f, addY + 44.f + ui->offset - bottom);
+    ui->limit = std::max(0.f, unpinnedY + ui->offset + 8.f - bottom);
     ctx->PopAxisAlignedClip();
 
     // Bring a newly selected tab into view.
@@ -1599,27 +1631,147 @@ static void horizontalBarPaint(ID2D1DeviceContext *ctx) {
     ctx->PopAxisAlignedClip();
 }
 
-// Centre of the × that appears on the divider between two pages.
-static D2D1_POINT_2F splitCloseCentre() { return {ui->splitDividerX, cardRect().Y + 21.f}; }
-static bool splitCloseShown() { return splitActive() && !ui->mode && !ui->peekOpen && ui->splitHoverAlpha > 0.15f; }
+// Floating control pill on the divider between split view panes (Swap, Snap layouts, Close).
+static bool splitControlsShown() {
+    return splitActive() && !ui->mode && !ui->peekOpen && (ui->splitSnapOpen || ui->splitHoverAlpha > 0.15f);
+}
+static bool splitSnapShown() {
+    return splitActive() && !ui->mode && !ui->peekOpen && ui->splitSnapOpen;
+}
+static RectF splitControlsRect() {
+    const RectF card = cardRect();
+    const float w = 84.f, h = 28.f;
+    float cx = ui->splitLayout == 1 ? card.X + card.Width * 0.5f : ui->splitDividerPos;
+    float cy = ui->splitLayout == 1 ? ui->splitDividerPos : card.Y + 21.f;
+    float x = std::clamp(cx - w * 0.5f, card.X + 8.f, std::max(card.X + 8.f, card.GetRight() - w - 8.f));
+    float y = std::clamp(cy - h * 0.5f, card.Y + 6.f, std::max(card.Y + 6.f, card.GetBottom() - h - 6.f));
+    return pixelAligned({x, y, w, h});
+}
+static RectF splitSnapRect() {
+    const RectF card = cardRect();
+    const RectF pill = splitControlsRect();
+    const float w = 204.f, h = 158.f;
+    float x = std::clamp(pill.X + pill.Width * 0.5f - w * 0.5f, card.X + 8.f,
+                         std::max(card.X + 8.f, card.GetRight() - w - 8.f));
+    float y = pill.GetBottom() + 8.f;
+    if (y + h > card.GetBottom() - 8.f)
+        y = std::max(card.Y + 8.f, pill.Y - h - 8.f);
+    return pixelAligned({x, y, w, h});
+}
+
+static void drawSplitSnapIcon(ID2D1DeviceContext *ctx, float cx, float cy, DWORD col) {
+    // Crisp mini 2-pane icon mirroring current split orientation.
+    if (ui->splitLayout == 1) {
+        box(ctx, {cx - 5.5f, cy - 5.f, 11.f, 4.2f}, 1.2f, scaleAlpha(col, 0.f), col);
+        box(ctx, {cx - 5.5f, cy + 0.8f, 11.f, 4.2f}, 1.2f, scaleAlpha(col, 0.f), col);
+    } else {
+        box(ctx, {cx - 5.5f, cy - 4.8f, 4.7f, 9.6f}, 1.2f, scaleAlpha(col, 0.f), col);
+        box(ctx, {cx + 0.8f, cy - 4.8f, 4.7f, 9.6f}, 1.2f, scaleAlpha(col, 0.f), col);
+    }
+}
 
 static void drawSplitDivider(ID2D1DeviceContext *ctx) {
     DWORD accCol = activeAccentColor();
     const RectF card = cardRect();
+    const float alpha = ui->splitSnapOpen ? 1.f : ui->splitHoverAlpha;
     // Whisper-thin hairline that blooms into an accent grip on hover.
-    float lineW = 1.f + ui->splitHoverAlpha * 1.2f;
-    box(ctx, {ui->splitDividerX - lineW * 0.5f, card.Y + 6.f, lineW, std::max(16.f, card.Height - 12.f)}, lineW * 0.5f,
-        lerpColor(0x24ffffff, accCol, ui->splitHoverAlpha));
-    if (ui->splitHoverAlpha > 0.05f)
-        box(ctx, {ui->splitDividerX - 1.5f, card.Y + card.Height * 0.5f - 24.f, 3.f, 48.f}, 1.5f,
-            scaleAlpha(accCol, ui->splitHoverAlpha));
-    if (splitCloseShown()) {
-        auto c = splitCloseCentre();
-        RectF r{c.x - 11.f, c.y - 11.f, 22.f, 22.f};
-        hit(r, ACT_SPLIT_CLOSE);
-        dot(ctx, c.x, c.y, 11.f, over(r) ? 0xffe6524a : surface(.15f));
-        glyph(ctx, L"\uE711", c.x, c.y, 9.5f, white);
+    float lineW = 1.f + alpha * 1.2f;
+    if (ui->splitLayout == 1) {
+        box(ctx, {card.X + 6.f, ui->splitDividerPos - lineW * 0.5f, std::max(16.f, card.Width - 12.f), lineW},
+            lineW * 0.5f, lerpColor(0x24ffffff, accCol, alpha));
+        if (alpha > 0.05f)
+            box(ctx, {card.X + card.Width * 0.5f - 24.f, ui->splitDividerPos - 1.5f, 48.f, 3.f}, 1.5f,
+                scaleAlpha(accCol, alpha));
+    } else {
+        box(ctx, {ui->splitDividerPos - lineW * 0.5f, card.Y + 6.f, lineW, std::max(16.f, card.Height - 12.f)},
+            lineW * 0.5f, lerpColor(0x24ffffff, accCol, alpha));
+        if (alpha > 0.05f)
+            box(ctx, {ui->splitDividerPos - 1.5f, card.Y + card.Height * 0.5f - 24.f, 3.f, 48.f}, 1.5f,
+                scaleAlpha(accCol, alpha));
     }
+    if (splitControlsShown()) {
+        RectF pill = splitControlsRect();
+        box(ctx, pill, pill.Height * 0.5f, surface(.11f, .95f), 0x2cffffff);
+        hit(pill, ACT_NONE);
+        const float by = pill.Y + 3.f;
+        // 1. Swap panes
+        RectF rSwap{pill.X + 4.f, by, 22.f, 22.f};
+        hit(rSwap, ACT_SPLIT_SWAP);
+        if (over(rSwap))
+            dot(ctx, rSwap.X + 11.f, rSwap.Y + 11.f, 11.f, 0x26ffffff);
+        glyph(ctx, L"\uE8AB", rSwap.X + 11.f, rSwap.Y + 11.f, 10.f, white);
+        // 2. Windows Snap layout menu
+        RectF rSnap{pill.X + 31.f, by, 22.f, 22.f};
+        hit(rSnap, ACT_SPLIT_SNAP_TOGGLE);
+        if (ui->splitSnapOpen || over(rSnap))
+            dot(ctx, rSnap.X + 11.f, rSnap.Y + 11.f, 11.f,
+                ui->splitSnapOpen ? scaleAlpha(accCol, .35f) : 0x26ffffff);
+        drawSplitSnapIcon(ctx, rSnap.X + 11.f, rSnap.Y + 11.f, ui->splitSnapOpen ? accCol : white);
+        // 3. Close split view
+        RectF rClose{pill.X + 58.f, by, 22.f, 22.f};
+        hit(rClose, ACT_SPLIT_CLOSE);
+        if (over(rClose))
+            dot(ctx, rClose.X + 11.f, rClose.Y + 11.f, 11.f, 0xffe6524a);
+        glyph(ctx, L"\uE711", rClose.X + 11.f, rClose.Y + 11.f, 9.5f, white);
+    }
+}
+
+static void drawSplitSnapPopover(ID2D1DeviceContext *ctx) {
+    if (!splitSnapShown())
+        return;
+    DWORD accCol = activeAccentColor();
+    RectF r = splitSnapRect();
+    box(ctx, r, 12.f, surface(.11f, .97f), 0x2cffffff);
+    hit(r, ACT_NONE);
+    label(ctx, T(L"Split layout"), {r.X + 12.f, r.Y + 10.f, r.Width - 24.f, 18.f}, 11.f, muted, false, true);
+
+    struct SnapPreset {
+        int layout;
+        int ratio;
+    };
+    static constexpr SnapPreset kPresets[6] = {
+        {0, 50}, {0, 65}, {0, 35},
+        {1, 50}, {1, 65}, {1, 35},
+    };
+    const float tileW = 56.f, tileH = 36.f, gap = 6.f;
+    const float startX = r.X + 12.f, startY = r.Y + 34.f;
+    for (int idx = 0; idx < 6; ++idx) {
+        const auto &p = kPresets[idx];
+        int col = idx % 3, row = idx / 3;
+        RectF tile{startX + col * (tileW + gap), startY + row * (tileH + gap), tileW, tileH};
+        int encoded = p.layout * 100 + p.ratio;
+        hit(tile, ACT_SPLIT_SNAP_PRESET, encoded);
+        bool active = ui->splitLayout == p.layout && std::abs(ui->splitRatio - p.ratio) <= 5;
+        bool hov = over(tile);
+        box(ctx, tile, 6.f, active ? scaleAlpha(accCol, .16f) : hov ? 0x1cffffff : 0x0effffff,
+            active ? accCol : hov ? 0x48ffffff : 0x1cffffff);
+        // Inner mini-panes preview
+        RectF inner{tile.X + 5.f, tile.Y + 5.f, tile.Width - 10.f, tile.Height - 10.f};
+        float frac = float(p.ratio) / 100.f;
+        DWORD paneA = active ? scaleAlpha(accCol, .62f) : hov ? 0x58ffffff : 0x36ffffff;
+        DWORD paneB = active ? scaleAlpha(accCol, .34f) : hov ? 0x38ffffff : 0x22ffffff;
+        if (p.layout == 0) {
+            float avail = inner.Width - 2.5f;
+            float w1 = avail * frac;
+            box(ctx, {inner.X, inner.Y, w1, inner.Height}, 2.5f, ui->splitSwapped ? paneB : paneA);
+            box(ctx, {inner.X + w1 + 2.5f, inner.Y, avail - w1, inner.Height}, 2.5f, ui->splitSwapped ? paneA : paneB);
+        } else {
+            float avail = inner.Height - 2.5f;
+            float h1 = avail * frac;
+            box(ctx, {inner.X, inner.Y, inner.Width, h1}, 2.5f, ui->splitSwapped ? paneB : paneA);
+            box(ctx, {inner.X, inner.Y + h1 + 2.5f, inner.Width, avail - h1}, 2.5f, ui->splitSwapped ? paneA : paneB);
+        }
+    }
+
+    // Divider line + Swap panes button row
+    float rowY = startY + 2 * (tileH + gap) + 4.f;
+    line(ctx, r.X + 12.f, rowY, r.GetRight() - 12.f, rowY, 0x1cffffff);
+    RectF swapRow{r.X + 8.f, rowY + 6.f, r.Width - 16.f, 26.f};
+    hit(swapRow, ACT_SPLIT_SWAP);
+    if (over(swapRow))
+        box(ctx, swapRow, 7.f, 0x1cffffff);
+    glyph(ctx, L"\uE8AB", swapRow.X + 16.f, swapRow.Y + 13.f, 11.f, white);
+    label(ctx, T(L"Swap panes"), {swapRow.X + 32.f, swapRow.Y + 4.f, swapRow.Width - 40.f, 18.f}, 11.5f, white, false, false);
 }
 
 static void drawSidebarEdge(ID2D1DeviceContext *ctx) {
@@ -1663,6 +1815,44 @@ static bool shieldShown() { return ui->shieldOpen && !ui->mode; }
 static bool downloadsShown() { return ui->downloadsOpen && !ui->mode; }
 static bool contextShown() { return ui->contextOpen && !ui->contextItems.empty() && !ui->mode; }
 
+static int noticeIndex() {
+    if (!ui->downloadNotice || chromeShown() || ui->mode || popoverOpen() || ui->peekOpen)
+        return -1;
+    int idx = downloads::findIndex(ui->downloadNotice);
+    return idx >= 0 && downloads::items[idx].active() ? idx : -1;
+}
+
+static RectF noticeRect() {
+    float width = std::min(288.f, ui->width - 28.f);
+    float x = isHorizontal() || isRightSidebar() ? ui->width - width - 14.f : 14.f;
+    float y = isHorizontal() ? 14.f : ui->height - 78.f;
+    return {x, y, width, 64.f};
+}
+
+static void drawDownloadNotice(ID2D1DeviceContext *ctx) {
+    int index = noticeIndex();
+    if (index < 0)
+        return;
+    const auto &it = downloads::items[index];
+    RectF r = noticeRect();
+    DWORD tint = activeAccentColor();
+    box(ctx, r, 15.f, 0xff222226, 0xff414146);
+    dot(ctx, r.X + 30.f, r.Y + 32.f, 18.f, scaleAlpha(tint, .14f));
+    drawDownloadsGlyph(ctx, r.X + 30.f, r.Y + 32.f, tint, false);
+    float tx = r.X + 59.f, tw = r.Width - 77.f;
+    label(ctx, it.filename, {tx, r.Y + 6.f, tw, 21.f}, 13.f, white, true);
+    wstring meta = it.finalizing() ? T(L"Finalizing...") : downloads::formatBytes(it.received);
+    if (!it.finalizing() && it.total > 0)
+        meta += L" / " + downloads::formatBytes(it.total);
+    label(ctx, meta, {tx, r.Y + 26.f, tw, 18.f}, 11.5f, muted);
+    if (it.total > 0) {
+        float fraction = std::clamp(float(double(it.received)/it.total), 0.f, 1.f);
+        box(ctx, {tx, r.Y + 49.f, tw, 3.f}, 1.5f, 0xff414146);
+        if (fraction > 0.f)
+            box(ctx, {tx, r.Y + 49.f, tw * fraction, 3.f}, 1.5f, tint);
+    }
+}
+
 // Chrome drawn above the live page. The page windows are cut away underneath it.
 struct Hole {
     RectF rect;
@@ -1678,6 +1868,8 @@ static vector<Hole> chromeHoles() {
         holes.push_back({peekButton(0), 15.f});
         holes.push_back({peekButton(1), 15.f});
     }
+    if (noticeIndex() >= 0)
+        holes.push_back({noticeRect(), 15.f});
     if (shieldShown()) {
         computeShieldPopRect();
         holes.push_back({ui->shieldPopRect, 12.f});
@@ -1688,9 +1880,12 @@ static vector<Hole> chromeHoles() {
     }
     if (contextShown())
         holes.push_back({ui->contextRect, 14.f});
-    if (splitCloseShown()) {
-        auto c = splitCloseCentre();
-        holes.push_back({{c.x - 12.f, c.y - 12.f, 24.f, 24.f}, 12.f});
+    if (splitControlsShown()) {
+        RectF p = splitControlsRect();
+        holes.push_back({{p.X - 1.f, p.Y - 1.f, p.Width + 2.f, p.Height + 2.f}, p.Height * 0.5f + 1.f});
+    }
+    if (splitSnapShown()) {
+        holes.push_back({splitSnapRect(), 12.f});
     }
     if (splitDropShown()) {
         holes.push_back({splitDropRect(), 14.f});
@@ -1748,33 +1943,38 @@ static void renderChromeOnce() {
                 }
             }
         }
-        if (!welcome::active && !ui->mode && !ui->peekOpen && ui->modalSpring.pos < 0.05f && (ui->paused || ui->failed || !ui->owner)) {
+        if (!welcome::active && !ui->mode && !ui->peekOpen && ui->modalSpring.pos < 0.05f &&
+            (ui->taken || ui->paused || ui->failed || !ui->owner)) {
             const float cx = card.X + card.Width * 0.5f, cy = card.Y + card.Height * 0.5f;
-            const wchar_t *text = ui->taken ? T(L"Use tab here") : ui->failed ? T(L"Retry") : ui->paused ? T(L"Wake tab") : T(L"New tab");
-            const wchar_t *keys = ui->taken ? L"Ctrl H" : ui->failed ? L"Ctrl R" : ui->paused ? L"Ctrl H" : L"Ctrl T";
-            RectF action{cx - 108.f, cy - 21.f, 216.f, 42.f}, badge{cx + 48.f, cy - 11.f, 48.f, 22.f};
-            if (ui->taken && ui->snapshotBmp)
-                box(ctx, {cx - 125.f, cy - 71.f, 250.f, 110.f}, 23.f, surface(.75f, overlayOpacity()), overlayEdge());
-            box(ctx, action, 21.f, action.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? surface(0.f) : surface(.45f, overlayOpacity()), overlayEdge());
-            hit(action, ui->taken ? 16 : ui->failed ? 61 : ui->paused ? 16 : 10);
-            float pulse = ui->paused ? 0.65f + 0.35f * (0.5f + 0.5f * sinf(ui->breathPhase)) : 1.f;
-            glyph(ctx, ui->failed ? L"\uE72C" : ui->paused ? L"\uE708" : L"\uE710", cx - 84.f, cy, 14.f,
-                  scaleAlpha(activeAccentColor(), pulse));
-            label(ctx, text, {cx - 65.f, cy - 21.f, 110.f, 41.f}, 13.5f, white, true);
-            box(ctx, badge, 11.f, 0x14ffffff);
-            label(ctx, keys, badge, 10.5f, muted, false, true);
-            if (ui->taken)
-                label(ctx, T(L"Open in another window"), {cx - 180.f, cy - 64.f, 360.f, 30.f}, 13.f, muted, false, true);
-            if (ui->failed)
-                label(ctx, ui->errorText, {cx - 200.f, cy - 70.f, 400.f, 40.f}, 16.5f, white, true, true);
+            if (ui->taken) {
+                RectF pill{cx - 125.f, cy - 21.f, 250.f, 42.f};
+                box(ctx, pill, 21.f, surface(.55f, overlayOpacity()), overlayEdge());
+                label(ctx, T(L"Open in another window"), pill, 13.f, muted, false, true);
+            } else {
+                const wchar_t *text = ui->failed ? T(L"Retry") : ui->paused ? T(L"Wake tab") : T(L"New tab");
+                const wchar_t *keys = ui->failed ? L"Ctrl R" : ui->paused ? L"Ctrl H" : L"Ctrl T";
+                RectF action{cx - 108.f, cy - 21.f, 216.f, 42.f}, badge{cx + 48.f, cy - 11.f, 48.f, 22.f};
+                box(ctx, action, 21.f, action.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? surface(0.f) : surface(.45f, overlayOpacity()), overlayEdge());
+                hit(action, ui->failed ? 61 : ui->paused ? 16 : 10);
+                float pulse = ui->paused ? 0.65f + 0.35f * (0.5f + 0.5f * sinf(ui->breathPhase)) : 1.f;
+                glyph(ctx, ui->failed ? L"\uE72C" : ui->paused ? L"\uE708" : L"\uE710", cx - 84.f, cy, 14.f,
+                      scaleAlpha(activeAccentColor(), pulse));
+                label(ctx, text, {cx - 65.f, cy - 21.f, 110.f, 41.f}, 13.5f, white, true);
+                box(ctx, badge, 11.f, 0x14ffffff);
+                label(ctx, keys, badge, 10.5f, muted, false, true);
+                if (ui->failed)
+                    label(ctx, ui->errorText, {cx - 200.f, cy - 70.f, 400.f, 40.f}, 16.5f, white, true, true);
+            }
         }
     }
     if (ui->findOpen && !ui->mode)
         drawFindBar(ctx);
     else if (compactFloatPillVisible())
         drawCompactFloatingUrlPill(ctx);
-    if (splitActive() && !ui->mode && IsWindowVisible(ui->panel))
+    if (splitActive() && !ui->mode && IsWindowVisible(ui->panel)) {
         drawSplitDivider(ctx);
+        drawSplitSnapPopover(ctx);
+    }
     if (sidebarEdgeShown() && ui->sidebarHoverAlpha > 0.05f)
         drawSidebarEdge(ctx);
     if (splitDropShown())
@@ -1786,6 +1986,7 @@ static void renderChromeOnce() {
     else
         sidebarPaint(ctx);
 
+    drawDownloadNotice(ctx);
     if (wantModal) // quiet the whole window so the modal stands out
         box(ctx, {0.f, 0.f, ui->width, ui->height}, 0.f, scaleAlpha(isTransparentEnabled() && !IsWindowVisible(ui->panel) ? 0x300a090e : 0x5c0a090e, std::clamp(ui->modalSpring.pos, 0.f, 1.f)));
 

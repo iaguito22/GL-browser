@@ -1,6 +1,6 @@
 # GL-browser for Windows
 
-`GL-browser.exe` is about 1.6 MB. The Blood core owns the session (spaces, tabs, folders, history, settings) and decides which
+`GL-browser.exe` is about 1.8 MB. The Blood core owns the session (spaces, tabs, folders, history, settings) and decides which
 page is alive. A C++ host draws the interface on the GPU and hosts WebView2.
 
 ## First launch

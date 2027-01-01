@@ -111,7 +111,7 @@ public final class WebEngine {
     private long lastAppNavMs = 0;
     private long lastRedirectToastMs = 0;
     private String currentUrl = BrowserState.START_URL;
-    private String currentTitle = "Nueva pestaña";
+    private String currentTitle = "Nueva pestaÃ±a";
     private final Runnable scrollThemeProbeRunnable = this::probePageTheme;
 
     private static final long KEEP_MS = 5 * 60_000L;
@@ -276,6 +276,7 @@ public final class WebEngine {
             destroy(webView);
             tab.pageState = null;
             tab.history = null;
+            covered.remove(tab);
             tab.cover = null;
         } else {
             Kept k = new Kept();
@@ -501,7 +502,7 @@ public final class WebEngine {
 
     public void loadStartPage() {
         currentUrl = BrowserState.START_URL;
-        currentTitle = "Nueva pestaña";
+        currentTitle = "Nueva pestaÃ±a";
         BrowserState.Tab tab = state.activeTab();
         tab.pageBgColor = ThemePalette.DARK_BG;
         tab.pageIsLight = false;
@@ -571,7 +572,7 @@ public final class WebEngine {
         WebView page = webView;
         String url = currentUrl;
         if (BrowserState.START_URL.equals(url) || !state.javascriptEnabled) {
-            Toast.makeText(activity, "La lectura no está disponible en esta página", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "La lectura no estÃ¡ disponible en esta pÃ¡gina", Toast.LENGTH_SHORT).show();
             return;
         }
         String script = "(()=>{const root=document.querySelector('article,[itemprop=articleBody]')"
@@ -588,7 +589,7 @@ public final class WebEngine {
                 org.json.JSONArray article = new org.json.JSONArray(result == null ? "" : result);
                 ReaderDialog.show(activity, article.getString(0), article.getString(1));
             } catch (org.json.JSONException ignored) {
-                Toast.makeText(activity, "No se ha encontrado un artículo para leer", Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "No se ha encontrado un artÃ­culo para leer", Toast.LENGTH_SHORT).show();
             }
         });
     }
@@ -662,47 +663,70 @@ public final class WebEngine {
         });
     }
 
-    /** Restores saved last-frame snapshots for tabs from previous sessions and prunes closed ones. */
-    public void loadSavedThumbnails(Runnable onLoaded) {
-        List<BrowserState.Tab> tabs = new ArrayList<>();
-        Set<Long> liveIds = new HashSet<>();
-        for (BrowserState.Space sp : state.spaces) {
-            for (BrowserState.Tab t : sp.tabs) {
-                if (!t.incognito) {
-                    tabs.add(t);
-                    liveIds.add(t.id);
+    private static void pruneThumbnails(File dir, Set<Long> liveIds) {
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String name = f.getName();
+                if (!name.endsWith(".jpg")) {
+                    if (name.endsWith(".tmp")) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    continue;
+                }
+                try {
+                    long id = Long.parseLong(name.substring(0, name.length() - 4));
+                    if (!liveIds.contains(id)) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                } catch (NumberFormatException ignored) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
                 }
             }
         }
+    }
+
+    private int thumbnailWidth() {
+        int count = state.totalTabs();
+        return count > 24 ? 240 : count > 8 ? 360 : 480;
+    }
+
+    // Only the active space has visible previews. Snapshot mutable state before queuing disk work.
+    private boolean prunedThumbnails;
+
+    public void loadSavedThumbnails(Runnable onLoaded) {
+        BrowserState.Space space = state.activeSpace();
+        if (space.thumbnailsRequested) return;
+        space.thumbnailsRequested = true;
+        if (!prunedThumbnails) {
+            prunedThumbnails = true;
+            Set<Long> liveIds = new HashSet<>();
+            for (BrowserState.Space sp : state.spaces)
+                for (BrowserState.Tab t : sp.tabs)
+                    if (!t.incognito) liveIds.add(t.id);
+            images.execute(() -> pruneThumbnails(thumbsDir(), liveIds));
+        }
+        List<BrowserState.Tab> tabs = new ArrayList<>();
+        for (BrowserState.Tab t : space.tabs)
+            if (!t.incognito && (t.thumbnail == null || t.thumbnail.isRecycled())) tabs.add(t);
+        if (tabs.isEmpty()) return;
+        int target = thumbnailWidth();
         images.execute(() -> {
             File dir = thumbsDir();
-            File[] files = dir.listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    String name = f.getName();
-                    if (!name.endsWith(".jpg")) {
-                        if (name.endsWith(".tmp")) //noinspection ResultOfMethodCallIgnored
-                            f.delete();
-                        continue;
-                    }
-                    try {
-                        long id = Long.parseLong(name.substring(0, name.length() - 4));
-                        if (!liveIds.contains(id)) //noinspection ResultOfMethodCallIgnored
-                            f.delete();
-                    } catch (NumberFormatException ignored) {
-                        //noinspection ResultOfMethodCallIgnored
-                        f.delete();
-                    }
-                }
-            }
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             Map<BrowserState.Tab, Bitmap> decoded = new HashMap<>();
             for (BrowserState.Tab t : tabs) {
-                if (t.thumbnail != null && !t.thumbnail.isRecycled()) continue;
                 File f = new File(dir, t.id + ".jpg");
                 if (!f.isFile()) continue;
                 try {
+                    // Older JPEGs may contain the larger transition cover.
+                    opts.inJustDecodeBounds = true;
+                    opts.inSampleSize = 1;
+                    BitmapFactory.decodeFile(f.getPath(), opts);
+                    opts.inJustDecodeBounds = false;
+                    while (opts.outWidth / opts.inSampleSize >= 2 * target
+                            || opts.outHeight / opts.inSampleSize > 1040)
+                        opts.inSampleSize *= 2;
                     Bitmap bmp = BitmapFactory.decodeFile(f.getPath(), opts);
                     if (bmp != null) decoded.put(t, bmp);
                 } catch (Throwable ignored) {
@@ -720,7 +744,7 @@ public final class WebEngine {
                         e.getValue().recycle();
                     }
                 }
-                if (any && onLoaded != null) onLoaded.run();
+                if (any && !images.isShutdown() && space == state.activeSpace()) onLoaded.run();
             });
         });
     }
@@ -735,8 +759,7 @@ public final class WebEngine {
         leaving = leaving && persist;
         try {
             // Limit the cost of large sessions while retaining readable recent previews.
-            int tabs = state.totalTabs();
-            int tw = Math.min(vw, tabs > 24 ? 240 : tabs > 8 ? 360 : 480);
+            int tw = Math.min(vw, thumbnailWidth());
             int th = Math.max(1, Math.min(1040, Math.round((float) vh * tw / vw)));
             if (!leaving) {
                 Bitmap small = draw(tw, th);
@@ -765,7 +788,9 @@ public final class WebEngine {
                 large.compress(Bitmap.CompressFormat.JPEG, 80, out);
                 large.recycle();
                 byte[] bytes = out.toByteArray();
-                tab.cover = bytes;
+                host.post(() -> {
+                    if (covered.contains(tab)) tab.cover = bytes;
+                });
                 writeThumbBytes(tid, bytes);
             });
             return small;
@@ -1135,7 +1160,7 @@ public final class WebEngine {
                     if (now - lastRedirectToastMs > 2500) {
                         lastRedirectToastMs = now;
                         String host = request.getUrl().getHost();
-                        Toast.makeText(activity, "Redirección bloqueada" + (host != null ? ": " + host : ""),
+                        Toast.makeText(activity, "RedirecciÃ³n bloqueada" + (host != null ? ": " + host : ""),
                                 Toast.LENGTH_SHORT).show();
                     }
                     return true;
@@ -1171,7 +1196,7 @@ public final class WebEngine {
                     activity.startActivity(safe);
                 } catch (ActivityNotFoundException e) {
                     if (fallback != null && (fallback.startsWith("https://") || fallback.startsWith("http://"))) loadUrl(fallback);
-                    else Toast.makeText(activity, "Ninguna aplicación puede abrir este enlace", Toast.LENGTH_SHORT).show();
+                    else Toast.makeText(activity, "Ninguna aplicaciÃ³n puede abrir este enlace", Toast.LENGTH_SHORT).show();
                 }
             } catch (URISyntaxException | SecurityException e) {
                 Log.w(TAG, "External link ignored: " + e.getMessage());
@@ -1307,8 +1332,8 @@ public final class WebEngine {
             mediaRequest = request;
             mediaDialog = new AlertDialog.Builder(activity)
                     .setTitle("Contenido protegido")
-                    .setMessage("¿Permitir que " + origin.getAuthority() +
-                            " use el identificador de contenido protegido para reproducir audio o vídeo?")
+                    .setMessage("Â¿Permitir que " + origin.getAuthority() +
+                            " use el identificador de contenido protegido para reproducir audio o vÃ­deo?")
                     .setPositiveButton("Permitir", (d, i) -> finishMediaRequest(true))
                     .setNegativeButton("Denegar", (d, i) -> finishMediaRequest(false))
                     .setOnCancelListener(d -> finishMediaRequest(false)).show();

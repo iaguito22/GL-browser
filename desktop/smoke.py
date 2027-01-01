@@ -190,7 +190,12 @@ if __name__ == "__main__":
             assert not visible("Static")
             assert not psutil.Process(proc.pid).children(recursive=True)
             observed.clear()
-            click(100, 415)  # below the three rows of favorites
+            # Click the wake button in the centre of the page, independent of DPI and favourites.
+            pane = u.FindWindowExW(hwnd, 0, "Static", None)
+            rect = (c.c_long * 4)()
+            assert pane and u.GetWindowRect(pane, rect)
+            u.MapWindowPoints(0, hwnd, rect, 2)
+            click((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2)
             assert observed.wait(5), "wake did not scroll the page"
             wait(lambda: visible("Static") and title().startswith("first 875"))
             keyboard(83)
@@ -212,10 +217,12 @@ if __name__ == "__main__":
             wait(lambda: title().startswith("third"))
             keyboard(87)
             wait(lambda: title().startswith("second"))
-            click(100, 415, 517)
-            click(140, 434)
-            time.sleep(.85)
-            assert session()["spaces"][0]["tabs"][0]["pinned"]
+            # First regular row follows the favourites, pinned group, divider and New tab.
+            wait(lambda: len(session()["spaces"][0]["tabs"]) == 1)
+            click(60, 448, 0x205)
+            time.sleep(.25)
+            click(110, 470)
+            wait(lambda: session()["spaces"][0]["tabs"][0]["pinned"])
             close()
             start()
             wait(lambda: visible("Static") and title().startswith("second"))

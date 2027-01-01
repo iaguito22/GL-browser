@@ -73,18 +73,6 @@ static bool sourceAllowlisted(ICoreWebView2 *v) {
     return ok;
 }
 
-static void injectCosmeticFromSource(ICoreWebView2 *v) {
-    if (!v)
-        return;
-    if (adblockOn() && ui->settingsState.cosmeticFilter && !sourceAllowlisted(v)) {
-        const auto &script = getCosmeticScript();
-        if (!script.empty())
-            v->ExecuteScript(script.c_str(), nullptr);
-    } else {
-        v->ExecuteScript(L"(()=>{const s=document.getElementById('gl-cosmetic');if(s)s.remove();})()", nullptr);
-    }
-}
-
 static const wstring &getNightShadeScript() {
     if (!nightShadeScriptLoaded) {
         nightShadeScriptLoaded = true;
@@ -114,6 +102,16 @@ static void applyNightShade(ICoreWebView2 *v, const wstring &url) {
     } else {
         v->ExecuteScript(L"(()=>{const s=document.getElementById('gl-night-shade');if(s)s.remove();})()",
                          nullptr);
+    }
+}
+
+static void applyNightShadeOnNav(ICoreWebView2 *v, const wstring &url) {
+    if (!v || ui->settingsState.nightShadeHosts.empty())
+        return;
+    if (isNightShadeHost(clean(url))) {
+        const auto &sc = getNightShadeScript();
+        if (!sc.empty())
+            v->ExecuteScript(sc.c_str(), nullptr);
     }
 }
 
@@ -197,6 +195,53 @@ static void attachAudio(ICoreWebView2 *v, U id) {
             })
             .Get(),
         &t2);
+}
+
+// A page reports whether any <video> is playing, even when muted or without an audio device.
+static const wchar_t *kMediaTrackScript = LR"JS((()=>{if(window.__glMedia)return;window.__glMedia=1;
+let last=null;
+const check=()=>{let on=false;try{
+for(const v of document.querySelectorAll('video'))
+if(!v.paused&&!v.ended){on=true;break}}catch(_){}
+if(on===last)return;last=on;
+if(window.chrome?.webview?.postMessage)window.chrome.webview.postMessage(on?'glmedia|1':'glmedia|0')};
+for(const k of['play','playing','pause','ended','emptied','loadedmetadata'])document.addEventListener(k,check,true);
+setInterval(check,300);check()})();)JS";
+
+static void mediaMessage(ICoreWebView2 *sender, bool playing) {
+    for (auto &w : windows) {
+        for (auto &k : w->kept)
+            if (k.web.Get() == sender) {
+                k.videoPlaying = playing;
+                return;
+            }
+        if (w->web.Get() == sender) {
+            w->videoPlaying = playing;
+            return;
+        }
+    }
+}
+
+static void attachMedia(ICoreWebView2 *v) {
+    if (!v)
+        return;
+    v->AddScriptToExecuteOnDocumentCreated(kMediaTrackScript, nullptr);
+    v->ExecuteScript(kMediaTrackScript, nullptr);
+    EventRegistrationToken t;
+    v->add_WebMessageReceived(routed<ICoreWebView2WebMessageReceivedEventHandler>(
+                                   [](ICoreWebView2 *sender, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
+                                       LPWSTR text = nullptr;
+                                       if (SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text) {
+                                           if (wcscmp(text, L"glmedia|1") == 0)
+                                               mediaMessage(sender, true);
+                                           else if (wcscmp(text, L"glmedia|0") == 0)
+                                               mediaMessage(sender, false);
+                                       }
+                                       CoTaskMemFree(text);
+                                       return S_OK;
+                                   })
+                                   .Get(),
+                               &t);
 }
 
 static void metadata(ICoreWebView2 *v, U tab) {
@@ -366,15 +411,40 @@ static ComPtr<ICoreWebView2WebResourceResponse> replyWith(const char *text, size
     return reply;
 }
 
+static bool blockedByRulesFast(const wchar_t *uri, size_t len, int level, bool isDoc) {
+    if (level <= 0 || !uri || len < 8)
+        return false;
+    // Fast-reject non-http(s) URIs (data:, blob:, about:, etc.) before any conversion or FFI.
+    auto lc = [](wchar_t c) -> wchar_t { return (c >= L'A' && c <= L'Z') ? wchar_t(c + 32) : c; };
+    if (lc(uri[0]) != L'h' || lc(uri[1]) != L't' || lc(uri[2]) != L't' || lc(uri[3]) != L'p')
+        return false;
+    if (!(uri[4] == L':' && uri[5] == L'/' && uri[6] == L'/') &&
+        !(lc(uri[4]) == L's' && uri[5] == L':' && uri[6] == L'/' && uri[7] == L'/'))
+        return false;
+    if (len <= 1024) {
+        unsigned char stackBuf[1024];
+        bool ascii = true;
+        for (size_t i = 0; i < len; ++i) {
+            wchar_t ch = uri[i];
+            if (ch >= 128) {
+                ascii = false;
+                break;
+            }
+            stackBuf[i] = static_cast<unsigned char>(ch);
+        }
+        if (ascii)
+            return gl_blocked_url(stackBuf, len, U(level), isDoc);
+    }
+    auto u8 = utf8(wstring(uri, len));
+    return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(), U(level), isDoc);
+}
+
 static bool blockedByRules(const wstring &url) {
-    auto u8 = utf8(url);
-    return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
-                          U(std::clamp(ui->settingsState.adblockLevel, 0, 2)), false);
+    return blockedByRulesFast(url.c_str(), url.size(), std::clamp(ui->settingsState.adblockLevel, 0, 2), false);
 }
 
 static bool blockedRedirectHost(const wstring &url) {
-    auto u8 = utf8(url);
-    return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(), 2, true);
+    return blockedByRulesFast(url.c_str(), url.size(), 2, true);
 }
 
 static wstring registrableDomain(wstring h) {
@@ -412,7 +482,9 @@ static bool sameSiteHost(const wstring &a, const wstring &b) {
 
 static const wchar_t *kGestureTrackScript =
     L"(()=>{if(window.__glG)return;window.__glG=1;let t=0;"
-    L"const ping=()=>{const n=Date.now();if(n-t<400)return;t=n;fetch('/__gl_gesture',{keepalive:true}).catch(()=>{});};"
+    L"const ping=()=>{const n=Date.now();if(n-t<400)return;t=n;"
+    L"if(window.chrome?.webview?.postMessage)window.chrome.webview.postMessage('glgesture');"
+    L"else fetch('/__gl_gesture',{keepalive:true}).catch(()=>{});};"
     L"addEventListener('pointerdown',e=>{if(e.isTrusted)ping();},true);"
     L"addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='Enter'||e.key===' '))ping();},true);})();";
 
@@ -438,15 +510,86 @@ static bool shouldBlockMainRedirect(ICoreWebView2 *sender, const wstring &destUr
 }
 
 static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
-    // One catch-all filter, matched by our own hash table: registering a pattern per domain cost 66 ms for
-    // every new page and was no faster per request. Asking for every source kind is what makes requests from
-    // cross-site iframes and workers reach us at all; the plain filter only ever sees the main document's.
-    ComPtr<ICoreWebView2_22> v22;
-    if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&v22))) && v22)
-        v22->AddWebResourceRequestedFilterWithRequestSourceKinds(
-            L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
-    else
-        v->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    // One catch-all filter when adblock is ON (registering a pattern per domain cost 66 ms per new page and
+    // was no faster per request). Dynamically removed when adblock is OFF so clean browsing pays zero IPC.
+    struct FilterState {
+        int mode = 0; // 0 = none, 1 = fetch-only (redirects without adblock), 2 = all (*)
+        wstring gestureId;
+        bool gestureWanted = false;
+    };
+    auto fst = std::make_shared<FilterState>();
+    auto setFilterMode = [fst](ICoreWebView2 *view, int wantMode) {
+        if (wantMode == fst->mode)
+            return;
+        ComPtr<ICoreWebView2_22> v22;
+        bool has22 = SUCCEEDED(view->QueryInterface(IID_PPV_ARGS(&v22))) && v22;
+        if (fst->mode == 2) {
+            if (has22)
+                v22->RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+                    L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+            else
+                view->RemoveWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        } else if (fst->mode == 1) {
+            if (has22)
+                v22->RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+                    L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+            else
+                view->RemoveWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH);
+        }
+        fst->mode = wantMode;
+        if (wantMode == 2) {
+            if (has22)
+                v22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+            else
+                view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        } else if (wantMode == 1) {
+            if (has22)
+                v22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+            else
+                view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH);
+        }
+    };
+    auto syncGesture = [fst](ICoreWebView2 *view, bool want) {
+        if (want == fst->gestureWanted)
+            return;
+        fst->gestureWanted = want;
+        if (!want) {
+            if (!fst->gestureId.empty())
+                view->RemoveScriptToExecuteOnDocumentCreated(fst->gestureId.c_str());
+            fst->gestureId.clear();
+            return;
+        }
+        ComPtr<ICoreWebView2> keep(view);
+        view->AddScriptToExecuteOnDocumentCreated(
+            kGestureTrackScript,
+            routed<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [fst, keep](HRESULT hr, LPCWSTR id) -> HRESULT {
+                    if (FAILED(hr) || !id)
+                        return S_OK;
+                    if (fst->gestureWanted && fst->gestureId.empty())
+                        fst->gestureId = id;
+                    else
+                        keep->RemoveScriptToExecuteOnDocumentCreated(id);
+                    return S_OK;
+                })
+                .Get());
+    };
+    auto syncAll = [setFilterMode, syncGesture](ICoreWebView2 *view) {
+        const int wantMode = adblockOn() ? 2 : (ui->settingsState.blockRedirects ? 1 : 0);
+        setFilterMode(view, wantMode);
+        syncGesture(view, ui->settingsState.blockRedirects);
+    };
+    syncAll(v);
+    EventRegistrationToken navTok;
+    v->add_NavigationStarting(routed<ICoreWebView2NavigationStartingEventHandler>(
+                                  [syncAll](ICoreWebView2 *view, auto *) -> HRESULT {
+                                      syncAll(view);
+                                      return S_OK;
+                                  })
+                                  .Get(),
+                              &navTok);
     auto countBlocked = [isPrimary] {
         ++ui->blockedCount;
         if (isPrimary && ui->shieldOpen)
@@ -487,55 +630,54 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
             })
             .Get(),
         &t);
-    v->AddScriptToExecuteOnDocumentCreated(kGestureTrackScript, nullptr);
     v->add_WebResourceRequested(
         routed<ICoreWebView2WebResourceRequestedEventHandler>([=](auto *sender, auto *a) -> HRESULT {
             if (!env)
                 return S_OK;
+            const bool blk = adblockOn();
+            const bool redir = ui->settingsState.blockRedirects;
+            if (!blk && !redir)
+                return S_OK;
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT type;
             a->get_ResourceContext(&type);
-            if ((type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH ||
-                 type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) &&
-                ui->settingsState.blockRedirects) {
-                ComPtr<ICoreWebView2WebResourceRequest> greq;
-                LPWSTR guri = nullptr;
-                if (SUCCEEDED(a->get_Request(&greq)) && SUCCEEDED(greq->get_Uri(&guri)) && guri) {
-                    bool isPing = wcsstr(guri, L"/__gl_gesture") != nullptr;
-                    CoTaskMemFree(guri);
-                    if (isPing) {
-                        ui->lastRealGestureTick = GetTickCount64();
-                        ComPtr<ICoreWebView2WebResourceResponse> ok;
-                        if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &ok)))
-                            a->put_Response(ok.Get());
-                        return S_OK;
-                    }
-                }
-            }
-            if (!adblockOn())
+            const bool isFetch = type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH ||
+                                 type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST;
+            if (!blk && !isFetch)
                 return S_OK;
-            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && facades->empty())
+            if (blk && !isFetch && type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && facades->empty())
                 return S_OK; // Ad frames were already refused, and the page itself always loads.
             ComPtr<ICoreWebView2WebResourceRequest> req;
             LPWSTR uri = nullptr;
             if (FAILED(a->get_Request(&req)) || FAILED(req->get_Uri(&uri)) || !uri)
                 return S_OK;
-            wstring url(uri);
-            CoTaskMemFree(uri);
-            ComPtr<ICoreWebView2WebResourceResponse> reply;
+            if (isFetch && redir && wcsstr(uri, L"/__gl_gesture") != nullptr) {
+                CoTaskMemFree(uri);
+                ui->lastRealGestureTick = GetTickCount64();
+                ComPtr<ICoreWebView2WebResourceResponse> ok;
+                if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &ok)))
+                    a->put_Response(ok.Get());
+                return S_OK;
+            }
+            if (!blk) {
+                CoTaskMemFree(uri);
+                return S_OK;
+            }
             if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+                wstring url(uri);
+                CoTaskMemFree(uri);
                 if (!knows(*facades, url))
                     return S_OK;
                 facades->erase(std::find(facades->begin(), facades->end(), url.substr(0, url.find(L'#'))));
                 remember(*pendingPlay, url);
-                reply = replyWith(playerFacade, sizeof(playerFacade) - 1,
-                                  L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
-                if (reply)
+                if (auto reply = replyWith(playerFacade, sizeof(playerFacade) - 1,
+                                           L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store"))
                     a->put_Response(reply.Get());
                 return S_OK;
             }
-            if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH || type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) {
-                if (auto at = url.find(L"/gl-play?"); at != wstring::npos) { // the facade's play button
-                    wstring player = url.substr(at + 9);
+            if (isFetch && !pendingPlay->empty()) {
+                if (const wchar_t *at = wcsstr(uri, L"/gl-play?")) { // the facade's play button
+                    wstring player(at + 9);
+                    CoTaskMemFree(uri);
                     DWORD n = DWORD(player.size() + 1);
                     if (SUCCEEDED(UrlUnescapeW(player.data(), nullptr, &n, URL_UNESCAPE_INPLACE))) {
                         player.resize(wcslen(player.c_str()));
@@ -553,15 +695,25 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
                                                   .c_str(),
                                               nullptr);
                     }
+                    ComPtr<ICoreWebView2WebResourceResponse> reply;
                     env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &reply);
                     if (reply)
                         a->put_Response(reply.Get());
                     return S_OK;
                 }
             }
-            // Cheapest test first: almost every request is allowed by it.
-            if (!blockedByRules(url) || sourceAllowlisted(sender) || isAllowlisted(clean(url)))
+            // Cheapest test first: almost every request is allowed without allocating a wstring or std::string.
+            const size_t uriLen = wcslen(uri);
+            const int level = std::clamp(ui->settingsState.adblockLevel, 0, 2);
+            if (!blockedByRulesFast(uri, uriLen, level, false)) {
+                CoTaskMemFree(uri);
                 return S_OK;
+            }
+            wstring url(uri, uriLen);
+            CoTaskMemFree(uri);
+            if (sourceAllowlisted(sender) || isAllowlisted(clean(url)))
+                return S_OK;
+            ComPtr<ICoreWebView2WebResourceResponse> reply;
             if (type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT && isAdLibrary(url))
                 reply = replyWith(adLibraryStub, sizeof(adLibraryStub) - 1,
                                   L"Content-Type: text/javascript\r\nAccess-Control-Allow-Origin: *");
@@ -655,7 +807,46 @@ static void attachFavicon(ICoreWebView2 *v) {
         &t);
 }
 
-static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<ContextItem> &out) {
+static void showPageToast(ICoreWebView2 *v, const wstring &message) {
+    if (!v || message.empty())
+        return;
+    wstring msg = jsEscape(message);
+    wstring script =
+        L"(() => {"
+        L"  const old = document.getElementById('__gl_page_toast');"
+        L"  if (old) old.remove();"
+        L"  const el = document.createElement('div');"
+        L"  el.id = '__gl_page_toast';"
+        L"  el.setAttribute('role', 'status');"
+        L"  el.style.cssText = 'position:fixed;bottom:24px;left:50%;z-index:2147483647;"
+        L"pointer-events:none;display:inline-flex;align-items:center;gap:8px;"
+        L"padding:9px 16px;border-radius:999px;"
+        L"background:rgba(24,24,28,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);"
+        L"border:1px solid rgba(255,255,255,0.14);"
+        L"box-shadow:0 8px 28px rgba(0,0,0,0.42);"
+        L"color:#f5f5f7;font:500 13px/1 \"Segoe UI Variable\",\"Segoe UI\",system-ui,sans-serif;"
+        L"opacity:0;transform:translate(-50%,10px) scale(0.96);"
+        L"transition:opacity 180ms cubic-bezier(0.22,1,0.36,1),transform 220ms cubic-bezier(0.22,1,0.36,1);';"
+        L"  el.innerHTML = '<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" style=\"flex:0 0 auto\">"
+        L"<path d=\"M3 8.5L6.5 12L13 4.5\" stroke=\"#b49bff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
+        L"<span></span>';"
+        L"  el.querySelector('span').textContent = '" + msg + L"';"
+        L"  (document.documentElement || document.body).appendChild(el);"
+        L"  requestAnimationFrame(() => requestAnimationFrame(() => {"
+        L"    el.style.opacity = '1';"
+        L"    el.style.transform = 'translate(-50%,0) scale(1)';"
+        L"  }));"
+        L"  setTimeout(() => {"
+        L"    el.style.opacity = '0';"
+        L"    el.style.transform = 'translate(-50%,6px) scale(0.98)';"
+        L"    setTimeout(() => el.remove(), 260);"
+        L"  }, 1650);"
+        L"})();";
+    v->ExecuteScript(script.c_str(), nullptr);
+}
+
+static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<ContextItem> &out,
+                         const wstring &linkUri = L"") {
     UINT32 count = 0;
     list->get_Count(&count);
     for (UINT32 i = 0; i < count; ++i) {
@@ -664,6 +855,7 @@ static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<Co
         BOOL enabled = FALSE, checked = FALSE;
         INT32 command = 0;
         LPWSTR label = nullptr;
+        LPWSTR name = nullptr;
         if (FAILED(list->GetValueAtIndex(i, &item)) || FAILED(item->get_Kind(&kind)) ||
             kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR ||
             FAILED(item->get_IsEnabled(&enabled)) || !enabled ||
@@ -671,6 +863,11 @@ static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<Co
             continue;
         wstring text(label);
         CoTaskMemFree(label);
+        wstring cmdName;
+        if (SUCCEEDED(item->get_Name(&name)) && name) {
+            cmdName = name;
+            CoTaskMemFree(name);
+        }
         text.erase(std::remove(text.begin(), text.end(), L'&'), text.end());
         if (kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU) {
             ComPtr<ICoreWebView2ContextMenuItemCollection> children;
@@ -678,9 +875,11 @@ static void readPageMenu(ICoreWebView2ContextMenuItemCollection *list, vector<Co
                 continue;
             ContextItem sub{ACT_SUBMENU, 0, text, L"", L"\uE76C"};
             sub.children.push_back({ACT_MENU_BACK, 0, T(L"Back"), L"", L"\uE72B"});
-            readPageMenu(children.Get(), sub.children);
+            readPageMenu(children.Get(), sub.children, linkUri);
             if (sub.children.size() > 1)
                 out.push_back(std::move(sub));
+        } else if (!linkUri.empty() && cmdName == L"openLinkInNewWindow") {
+            out.push_back({ACT_WEB_NEW_WINDOW, command, text, linkUri, L"\uE8A7"});
         } else if (SUCCEEDED(item->get_CommandId(&command))) {
             item->get_IsChecked(&checked);
             out.push_back({ACT_WEB_COMMAND, command, text, L"", checked ? L"\uE73E" : nullptr});
@@ -703,10 +902,14 @@ static void attachPageMenu(ICoreWebView2 *v) {
                 return S_OK;
             vector<ContextItem> items;
             LPWSTR link = nullptr;
-            if (sender == ui->web.Get() && SUCCEEDED(target->get_LinkUri(&link)) && link && allowed(link))
-                items.push_back({ACT_WEB_GLANCE, 0, T(L"Open link in Glance"), link, L"\uE8A7"});
+            wstring linkUri;
+            if (SUCCEEDED(target->get_LinkUri(&link)) && link && allowed(link)) {
+                linkUri = link;
+                if (sender == ui->web.Get())
+                    items.push_back({ACT_WEB_GLANCE, 0, T(L"Open link in Glance"), linkUri, L"\uE8A7"});
+            }
             CoTaskMemFree(link);
-            readPageMenu(list.Get(), items);
+            readPageMenu(list.Get(), items, linkUri);
             if (items.empty())
                 return S_OK;
             closeContextMenu();
@@ -744,13 +947,56 @@ static void refreshYouTubeLight() {
     applyYouTubeLight(ui->peekWeb.Get());
 }
 
+static void attachEarlyYouTube(ICoreWebView2 *v) {
+    struct State {
+        wstring id;
+        bool wanted = false;
+    };
+    auto st = std::make_shared<State>();
+    auto sync = [st](ICoreWebView2 *view, bool want) {
+        if (want == st->wanted)
+            return;
+        st->wanted = want;
+        if (!want) {
+            if (!st->id.empty())
+                view->RemoveScriptToExecuteOnDocumentCreated(st->id.c_str());
+            st->id.clear();
+            return;
+        }
+        ComPtr<ICoreWebView2> keep(view);
+        view->AddScriptToExecuteOnDocumentCreated(
+            youtubeScript,
+            routed<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [st, keep](HRESULT hr, LPCWSTR id) -> HRESULT {
+                    if (FAILED(hr) || !id)
+                        return S_OK;
+                    if (st->wanted && st->id.empty())
+                        st->id = id;
+                    else
+                        keep->RemoveScriptToExecuteOnDocumentCreated(id);
+                    return S_OK;
+                })
+                .Get());
+    };
+    EventRegistrationToken t;
+    v->add_NavigationStarting(routed<ICoreWebView2NavigationStartingEventHandler>(
+                                  [sync](ICoreWebView2 *view, auto *a) -> HRESULT {
+                                      LPWSTR uri = nullptr;
+                                      if (SUCCEEDED(a->get_Uri(&uri)) && uri)
+                                          sync(view, clean(uri) == L"youtube.com");
+                                      CoTaskMemFree(uri);
+                                      return S_OK;
+                                  })
+                                  .Get(),
+                              &t);
+}
+
 static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool isPrimary, bool wantFavicon,
                              COREWEBVIEW2_COLOR bg) {
     if (!v || !c)
         return;
     applyLeanSettings(v);
-    v->AddScriptToExecuteOnDocumentCreated(youtubeScript, nullptr);
-    v->AddScriptToExecuteOnDocumentCreated(floatScript, nullptr);
+    attachEarlyYouTube(v);
     EventRegistrationToken t;
     v->add_ContentLoading(routed<ICoreWebView2ContentLoadingEventHandler>([](auto *view, auto *) -> HRESULT {
         if (ui->settingsState.youtubeLight)
@@ -777,10 +1023,9 @@ static void attachCosmeticOnComplete(ICoreWebView2 *v, U scrollY = 0) {
             BOOL ok = FALSE;
             a->get_IsSuccess(&ok);
             if (ok) {
-                injectCosmeticFromSource(s);
                 LPWSTR src = nullptr;
                 if (SUCCEEDED(s->get_Source(&src)) && src) {
-                    applyNightShade(s, src);
+                    applyNightShadeOnNav(s, src);
                     CoTaskMemFree(src);
                 }
                 if (scrollY) {
@@ -907,7 +1152,6 @@ static void attachPrimaryHandlers(bool runConfig) {
     const auto id = ui->epoch;
     if (runConfig)
         configureWebView(ui->web.Get(), ui->controller.Get(), true, true, {255, 28, 28, 36});
-    ui->web->AddScriptToExecuteOnDocumentCreated(linkScript, nullptr);
     attachFloat(ui->web.Get());
     if (!runConfig) {
         floatArm(ui->web.Get());
@@ -915,6 +1159,7 @@ static void attachPrimaryHandlers(bool runConfig) {
         setLinkMode(ui->web.Get());
     }
     attachAudio(ui->web.Get(), id);
+    attachMedia(ui->web.Get());
     syncMemoryTarget();
     applyZoomForActive(-1);
     attachAccelerators(ui->controller.Get());
@@ -953,8 +1198,11 @@ static void attachPrimaryHandlers(bool runConfig) {
         }).Get(),
         &t);
     ui->web->add_ContentLoading(routed<ICoreWebView2ContentLoadingEventHandler>([id](auto *v, auto *) -> HRESULT {
-                                if (id == ui->epoch)
-                                    setLinkMode(v);
+                                if (id == ui->epoch) {
+                                    v->ExecuteScript(linkScript, nullptr);
+                                    if (!ui->settingsState.glanceLinks)
+                                        setLinkMode(v);
+                                }
                                 if (id == ui->epoch && ui->restoring && !ui->restoreReady) {
                                     ui->restoreReady = true;
                                     ui->restoreSince = GetTickCount64();
@@ -993,14 +1241,15 @@ static void attachPrimaryHandlers(bool runConfig) {
             BOOL ok = FALSE;
             a->get_IsSuccess(&ok);
             if (ok) {
-                injectCosmeticFromSource(v);
                 LPWSTR src = nullptr;
                 if (SUCCEEDED(v->get_Source(&src)) && src) {
-                    applyNightShade(v, src);
+                    applyNightShadeOnNav(v, src);
                     int zp = zoomPctForHost(clean(src));
-                    ui->currentZoomPct = zp;
-                    if (ui->controller)
-                        ui->controller->put_ZoomFactor(double(zp) / 100.0);
+                    if (zp != ui->currentZoomPct) {
+                        ui->currentZoomPct = zp;
+                        if (ui->controller)
+                            ui->controller->put_ZoomFactor(double(zp) / 100.0);
+                    }
                     CoTaskMemFree(src);
                 }
             } else if (ui->restoring) {
@@ -1331,9 +1580,10 @@ static void updateView() {
         if (h)
             ShowWindow(h, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (visible && c && h) {
-            RECT r;
+            RECT r{}, cur{};
             GetClientRect(h, &r);
-            c->put_Bounds(r);
+            if (FAILED(c->get_Bounds(&cur)) || !EqualRect(&r, &cur))
+                c->put_Bounds(r);
         }
     };
     syncPane(ui->controller.Get(), ui->panel, show);
@@ -1373,7 +1623,7 @@ static void releaseView() {
     ui->web.Reset();
     ui->controller.Reset();
     ui->canBack = ui->canForward = ui->loading = ui->failed = false;
-    ui->audioPlaying = ui->audioMuted = false;
+    ui->audioPlaying = ui->audioMuted = ui->videoPlaying = false;
     ui->lastZoomHostHash = 0;
     dropPreviews();
     if (ui->panel)
@@ -1405,6 +1655,7 @@ static void leaveView(bool transfer = false) {
     k.loading = ui->loading;
     k.playing = ui->audioPlaying;
     k.muted = ui->audioMuted;
+    k.videoPlaying = ui->videoPlaying;
     k.back = ui->pastBack;
     k.forward = ui->pastForward;
     releaseView(); // the page is no longer in reach, so this only clears what the window knew about it
@@ -1440,6 +1691,7 @@ static bool wakeView(U tab) {
     ui->failed = false;
     ui->audioPlaying = k.playing;
     ui->audioMuted = k.muted;
+    ui->videoPlaying = k.videoPlaying;
     ui->pastBack = std::move(k.back);
     ui->pastForward = std::move(k.forward);
     syncMemoryTarget();
@@ -1470,13 +1722,20 @@ static void targetView() {
         if (options) {
             // Keep default V8 pipeline (Sparkplug/Maglev/TurboFan) & HW GPU raster ON.
             wstring args =
-                L"--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
-                L"--use-angle=d3d11 --force_high_performance_gpu "
-                L"--disable-background-networking --disable-default-apps "
-                L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion";
+                L"--disable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist "
+                L"--use-angle=d3d11 "
+                L"--disable-background-networking --disable-default-apps --disable-component-update "
+                L"--disk-cache-size=67108864 --media-cache-size=33554432 "
+                L"--disable-features=Translate,msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion,"
+                L"BackForwardCache,SpareRendererForSitePerProcess,MediaRouter,OptimizationHints,"
+                L"AutofillServerCommunication,msEdgeShopping,msEdgeSidebar,msEdgeWallet,msEdgeCollections";
             // Avoid RGB fringes on small glyphs without changing page scale or layout.
             if (!runtimeSubpixel)
                 args += L" --disable-lcd-text";
+            if (runtimeExtremeRamSaver)
+                args += L" --js-flags=--optimize-for-size";
+            if (runtimeDisableSiteIsolation)
+                args += L" --disable-site-isolation-trials";
             options->put_AdditionalBrowserArguments(args.c_str());
             ComPtr<ICoreWebView2EnvironmentOptions6> opt6;
             if (SUCCEEDED(options.As(&opt6)))
