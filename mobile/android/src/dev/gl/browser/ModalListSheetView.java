@@ -175,7 +175,11 @@ public final class ModalListSheetView extends FrameLayout {
         reveal();
     }
 
-    public void showDownloads(List<BrowserState.DownloadItem> items, OnUrlClick onOpen) {
+    public interface OnDownloadClick {
+        void onOpen(BrowserState.DownloadItem item);
+    }
+
+    public void showDownloads(List<BrowserState.DownloadItem> items, OnDownloadClick onOpen) {
         titleView.setText("Descargas");
         actionBtn.setVisibility(GONE);
         onHeaderAction = null;
@@ -188,7 +192,7 @@ public final class ModalListSheetView extends FrameLayout {
                 BrowserState.DownloadItem d = items.get(i);
                 addPageRow(card, d.filename, d.status + " · " + GLCore.displayHost(d.url), () -> {
                     hide();
-                    onOpen.onOpen(d.url);
+                    onOpen.onOpen(d);
                 });
                 if (i < items.size() - 1) addDivider(card);
             }

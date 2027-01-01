@@ -82,12 +82,18 @@ public final class BrowserState {
 
     public static final class DownloadItem {
         public long id;
+        public long dmId = -1L;
         public String url;
         public String filename;
         public String status;
 
         public DownloadItem(long id, String url, String filename, String status) {
+            this(id, -1L, url, filename, status);
+        }
+
+        public DownloadItem(long id, long dmId, String url, String filename, String status) {
             this.id = id;
+            this.dmId = dmId;
             this.url = url;
             this.filename = filename;
             this.status = status;
@@ -165,10 +171,18 @@ public final class BrowserState {
                         .put("name", sp.name).put("accent", sp.accent).put("icon", sp.icon)
                         .put("folded", sp.folded).put("selected", selected).put("tabs", outTabs));
             }
+            JSONArray outDownloads = new JSONArray();
+            for (DownloadItem d : downloads) {
+                outDownloads.put(new JSONObject()
+                        .put("id", d.id).put("dmId", d.dmId)
+                        .put("url", d.url).put("filename", d.filename)
+                        .put("status", d.status));
+            }
             root.put("spaces", outSpaces).put("current", currentSpace).put("serial", serial)
                     .put("favorites", pagesToJson(favorites))
                     .put("bookmarks", pagesToJson(bookmarks))
                     .put("recent", pagesToJson(recent))
+                    .put("downloads", outDownloads)
                     .put("blocking", blocking).put("adblock", adblockLevel)
                     .put("cosmetic", cosmeticFilter).put("redirects", blockRedirects)
                     .put("clickToPlay", clickToPlay)
@@ -218,6 +232,18 @@ public final class BrowserState {
             pagesFromJson(root.optJSONArray("favorites"), s.favorites);
             pagesFromJson(root.optJSONArray("bookmarks"), s.bookmarks);
             pagesFromJson(root.optJSONArray("recent"), s.recent);
+            JSONArray inDownloads = root.optJSONArray("downloads");
+            if (inDownloads != null) {
+                for (int i = 0; i < inDownloads.length(); i++) {
+                    JSONObject dl = inDownloads.optJSONObject(i);
+                    if (dl == null) continue;
+                    long id = dl.optLong("id", s.nextId());
+                    maxId = Math.max(maxId, id);
+                    s.downloads.add(new DownloadItem(id, dl.optLong("dmId", -1L),
+                            dl.optString("url"), dl.optString("filename"), dl.optString("status", "En cola")));
+                }
+                s.serial = Math.max(s.serial, maxId + 1);
+            }
             s.blocking = root.optBoolean("blocking", true);
             s.adblockLevel = root.optInt("adblock", 2);
             s.cosmeticFilter = root.optBoolean("cosmetic", true);
@@ -364,11 +390,13 @@ public final class BrowserState {
         recent.clear();
     }
 
-    public void addDownload(String url, String filename, String status) {
+    public DownloadItem addDownload(String url, String filename, String status) {
         if (downloads.size() >= 32) {
             downloads.remove(downloads.size() - 1);
         }
-        downloads.add(0, new DownloadItem(nextId(), url, filename, status));
+        DownloadItem item = new DownloadItem(nextId(), url, filename, status);
+        downloads.add(0, item);
+        return item;
     }
 
     public Bitmap getCachedFavicon(String host) {

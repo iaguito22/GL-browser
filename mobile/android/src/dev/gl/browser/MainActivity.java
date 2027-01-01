@@ -260,6 +260,10 @@ public final class MainActivity extends Activity {
         }
         engine.loadTab(state.activeTab());
         syncChrome();
+        engine.loadSavedThumbnails(() -> {
+            syncChrome();
+            if (tabSwitcher.isOpen()) tabSwitcher.refresh();
+        });
         crossfadeSystemChrome(ThemePalette.DARK_BG, false);
         if (firstRun && !prefs.getBoolean("intro_seen", false)) {
             prefs.edit().putBoolean("intro_seen", true).apply();
@@ -310,6 +314,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (!tabSwitcher.isOpen()) snapshotCurrentTab(false);
         saveState();
     }
 
@@ -958,7 +963,8 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onDownloads() {
-            modalSheet.showDownloads(state.downloads, u -> openUrlInCurrentOrNewTab(u, false));
+            engine.refreshDownloadStatuses();
+            modalSheet.showDownloads(state.downloads, item -> engine.openDownload(item));
         }
 
         @Override public void onToggleNightShade(boolean enabled) { engine.setNightShade(enabled); }
@@ -1042,7 +1048,10 @@ public final class MainActivity extends Activity {
         }
         @Override public void onCloseTab(int spaceIdx, int tabIdx) {
             boolean wasActive = (spaceIdx == state.currentSpace && tabIdx == state.activeSpace().selected);
+            java.util.List<BrowserState.Tab> spTabs = state.spaces.get(spaceIdx).tabs;
+            long closedId = tabIdx >= 0 && tabIdx < spTabs.size() ? spTabs.get(tabIdx).id : -1L;
             state.closeTab(spaceIdx, tabIdx);
+            if (closedId >= 0) engine.deleteThumbnail(closedId);
             if (wasActive) engine.loadTab(state.activeTab());
             engine.keepTick();
             syncChrome();

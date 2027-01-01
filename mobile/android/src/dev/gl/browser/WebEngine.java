@@ -5,16 +5,21 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
@@ -36,10 +41,16 @@ import android.widget.Toast;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.net.URISyntaxException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -620,19 +631,127 @@ public final class WebEngine {
         CookieManager.getInstance().flush();
     }
 
+    private File thumbsDir() {
+        return new File(activity.getFilesDir(), "thumbs");
+    }
+
+    private void writeThumbBytes(long tabId, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return;
+        File dir = thumbsDir();
+        if (!dir.exists() && !dir.mkdirs()) return;
+        File tmp = new File(dir, tabId + ".jpg.tmp");
+        File out = new File(dir, tabId + ".jpg");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(bytes);
+        } catch (Throwable t) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(out)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+        }
+    }
+
+    public void deleteThumbnail(long tabId) {
+        images.execute(() -> {
+            File f = new File(thumbsDir(), tabId + ".jpg");
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        });
+    }
+
+    /** Restores saved last-frame snapshots for tabs from previous sessions and prunes closed ones. */
+    public void loadSavedThumbnails(Runnable onLoaded) {
+        List<BrowserState.Tab> tabs = new ArrayList<>();
+        Set<Long> liveIds = new HashSet<>();
+        for (BrowserState.Space sp : state.spaces) {
+            for (BrowserState.Tab t : sp.tabs) {
+                if (!t.incognito) {
+                    tabs.add(t);
+                    liveIds.add(t.id);
+                }
+            }
+        }
+        images.execute(() -> {
+            File dir = thumbsDir();
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    String name = f.getName();
+                    if (!name.endsWith(".jpg")) {
+                        if (name.endsWith(".tmp")) //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        continue;
+                    }
+                    try {
+                        long id = Long.parseLong(name.substring(0, name.length() - 4));
+                        if (!liveIds.contains(id)) //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                    } catch (NumberFormatException ignored) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            Map<BrowserState.Tab, Bitmap> decoded = new HashMap<>();
+            for (BrowserState.Tab t : tabs) {
+                if (t.thumbnail != null && !t.thumbnail.isRecycled()) continue;
+                File f = new File(dir, t.id + ".jpg");
+                if (!f.isFile()) continue;
+                try {
+                    Bitmap bmp = BitmapFactory.decodeFile(f.getPath(), opts);
+                    if (bmp != null) decoded.put(t, bmp);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (decoded.isEmpty()) return;
+            host.post(() -> {
+                boolean any = false;
+                for (Map.Entry<BrowserState.Tab, Bitmap> e : decoded.entrySet()) {
+                    BrowserState.Tab t = e.getKey();
+                    if (t.thumbnail == null || t.thumbnail.isRecycled()) {
+                        t.thumbnail = e.getValue();
+                        any = true;
+                    } else {
+                        e.getValue().recycle();
+                    }
+                }
+                if (any && onLoaded != null) onLoaded.run();
+            });
+        });
+    }
+
     /** Picture for the tab switcher. When the tab is being left, a larger one is also kept to open it with. */
     public Bitmap captureThumbnail(boolean leaving) {
         int vw = webView.getWidth();
         int vh = webView.getHeight();
         if (vw <= 0 || vh <= 0 || cover != null) return null;
         BrowserState.Tab tab = shown;
-        leaving = leaving && tab != null && !tab.incognito && !BrowserState.START_URL.equals(currentUrl);
+        boolean persist = tab != null && !tab.incognito && !BrowserState.START_URL.equals(currentUrl);
+        leaving = leaving && persist;
         try {
             // Limit the cost of large sessions while retaining readable recent previews.
             int tabs = state.totalTabs();
             int tw = Math.min(vw, tabs > 24 ? 240 : tabs > 8 ? 360 : 480);
             int th = Math.max(1, Math.min(1040, Math.round((float) vh * tw / vw)));
-            if (!leaving) return draw(tw, th);
+            if (!leaving) {
+                Bitmap small = draw(tw, th);
+                if (persist) {
+                    Bitmap copy = small.copy(Bitmap.Config.RGB_565, false);
+                    long tid = tab.id;
+                    images.execute(() -> {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream(32 * 1024);
+                        copy.compress(Bitmap.CompressFormat.JPEG, 78, out);
+                        copy.recycle();
+                        writeThumbBytes(tid, out.toByteArray());
+                    });
+                }
+                return small;
+            }
             Bitmap large = draw(vw / 2, vh / 2);
             Bitmap small = Bitmap.createScaledBitmap(large, tw, th, true);
             // createScaledBitmap can return its input. The compressor owns large.
@@ -640,11 +759,14 @@ public final class WebEngine {
             covered.remove(tab);
             covered.add(tab);
             if (covered.size() > COVERS_MOST) covered.remove().cover = null;
+            long tid = tab.id;
             images.execute(() -> {
                 ByteArrayOutputStream out = new ByteArrayOutputStream(64 * 1024);
                 large.compress(Bitmap.CompressFormat.JPEG, 80, out);
                 large.recycle();
-                tab.cover = out.toByteArray();
+                byte[] bytes = out.toByteArray();
+                tab.cover = bytes;
+                writeThumbBytes(tid, bytes);
             });
             return small;
         } catch (Throwable t) {
@@ -697,24 +819,147 @@ public final class WebEngine {
         images.shutdown();
     }
 
+    private static String sanitizeDownloadName(String raw) {
+        if (raw == null) return "descarga";
+        String clean = raw.replace('\\', '_').replace('/', '_').replaceAll("[\\r\\n\\t\\x00-\\x1f:*?\"<>|]", "_").trim();
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) return "descarga";
+        return clean.length() > 140 ? clean.substring(0, 140) : clean;
+    }
+
     private void handleDownload(String url, String ua, String contentDisposition, String mimeType, long contentLength) {
-        String filename = URLUtil.guessFileName(url, contentDisposition, mimeType);
-        state.addDownload(url, filename, "En cola");
+        if (url == null || url.isEmpty()) return;
+        String filename = sanitizeDownloadName(URLUtil.guessFileName(url, contentDisposition, mimeType));
+        BrowserState.DownloadItem item = state.addDownload(url, filename, "En cola");
         if (callbacks != null) callbacks.onDownloadStarted(url, filename, "En cola");
+
+        // Handle data: URLs directly (DownloadManager only accepts http/https).
+        if (url.startsWith("data:")) {
+            saveDataUrl(item, url, filename, mimeType);
+            return;
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            item.status = "No compatible";
+            Toast.makeText(activity, "Descarga no compatible: " + filename, Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-            req.setMimeType(mimeType);
+            if (mimeType != null && !mimeType.isEmpty()) req.setMimeType(mimeType);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) req.addRequestHeader("Cookie", cookie);
+            if (ua != null && !ua.isEmpty()) req.addRequestHeader("User-Agent", ua);
+            if (currentUrl != null && (currentUrl.startsWith("http://") || currentUrl.startsWith("https://"))) {
+                req.addRequestHeader("Referer", currentUrl);
+            }
             req.setTitle(filename);
-            req.setDescription("Downloading with GL-browser");
+            req.setDescription("Descargando con GL-browser");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                req.allowScanningByMediaScanner();
+            }
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename);
             DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm != null) {
-                dm.enqueue(req);
+                item.dmId = dm.enqueue(req);
+                item.status = "Descargando";
                 Toast.makeText(activity, "Descargando " + filename, Toast.LENGTH_SHORT).show();
+            } else {
+                item.status = "Error";
+                Toast.makeText(activity, "No se pudo iniciar la descarga", Toast.LENGTH_SHORT).show();
             }
-        } catch (Exception e) {
-            Toast.makeText(activity, "Enlace guardado · " + filename, Toast.LENGTH_SHORT).show();
+        } catch (Throwable e) {
+            item.status = "Error";
+            Log.w(TAG, "Download failed for " + url + ": " + e.getMessage());
+            Toast.makeText(activity, "Error al descargar " + filename, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void saveDataUrl(BrowserState.DownloadItem item, String dataUrl, String filename, String fallbackMime) {
+        images.execute(() -> {
+            try {
+                int comma = dataUrl.indexOf(',');
+                if (comma < 0) throw new IllegalArgumentException("Malformed data URL");
+                String meta = dataUrl.substring(5, comma);
+                String payload = dataUrl.substring(comma + 1);
+                boolean isBase64 = meta.contains(";base64");
+                byte[] bytes = isBase64
+                        ? Base64.decode(payload, Base64.DEFAULT)
+                        : Uri.decode(payload).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                String mime = fallbackMime != null && !fallbackMime.isEmpty() ? fallbackMime : "application/octet-stream";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                    values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri uri = activity.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) throw new IllegalStateException("MediaStore insert returned null");
+                    try (java.io.OutputStream out = activity.getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new IllegalStateException("OutputStream is null");
+                        out.write(bytes);
+                    }
+                } else {
+                    File out = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), filename);
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        fos.write(bytes);
+                    }
+                }
+                host.post(() -> {
+                    item.status = "Completado";
+                    Toast.makeText(activity, "Descargado " + filename, Toast.LENGTH_SHORT).show();
+                });
+            } catch (Throwable t) {
+                Log.w(TAG, "data: download failed: " + t.getMessage());
+                host.post(() -> {
+                    item.status = "Error";
+                    Toast.makeText(activity, "Error al guardar " + filename, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    public void refreshDownloadStatuses() {
+        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) return;
+        for (BrowserState.DownloadItem item : state.downloads) {
+            if (item.dmId < 0) continue;
+            DownloadManager.Query q = new DownloadManager.Query().setFilterById(item.dmId);
+            try (Cursor c = dm.query(q)) {
+                if (c != null && c.moveToFirst()) {
+                    int col = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                    if (col < 0) continue;
+                    int st = c.getInt(col);
+                    if (st == DownloadManager.STATUS_SUCCESSFUL) item.status = "Completado";
+                    else if (st == DownloadManager.STATUS_FAILED) item.status = "Error";
+                    else if (st == DownloadManager.STATUS_PAUSED) item.status = "En pausa";
+                    else if (st == DownloadManager.STATUS_RUNNING) item.status = "Descargando";
+                    else if (st == DownloadManager.STATUS_PENDING) item.status = "En cola";
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public void openDownload(BrowserState.DownloadItem item) {
+        if (item == null) return;
+        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm != null && item.dmId >= 0) {
+            try {
+                Uri fileUri = dm.getUriForDownloadedFile(item.dmId);
+                if (fileUri != null) {
+                    Intent view = new Intent(Intent.ACTION_VIEW);
+                    String mime = dm.getMimeTypeForDownloadedFile(item.dmId);
+                    view.setDataAndType(fileUri, mime != null ? mime : "*/*");
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(view);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            activity.startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+        } catch (Throwable ignored) {
+            Toast.makeText(activity, "No se pudo abrir la descarga", Toast.LENGTH_SHORT).show();
         }
     }
 
