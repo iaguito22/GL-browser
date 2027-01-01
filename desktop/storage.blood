@@ -44,6 +44,7 @@ priv fn valid_settings(st: Settings) -> bool {
        st.sidebar_width < 200 || st.sidebar_width > 320 ||
        st.corner_radius > 20 ||
        st.hibernate_secs > 300 ||
+       st.ram_target_mb > 8192 ||
        st.adblock_level > 2 ||
        st.search_engine > 3 ||
        st.tab_layout > 2 ||
@@ -191,6 +192,7 @@ pub fn import_sync_json(mut s: Session, text: str) -> bool {
             folders: move out_folders,
             selected: sel,
             folded: src.folded,
+            ungroup_pinned: src.ungroup_pinned,
         })
     }
 

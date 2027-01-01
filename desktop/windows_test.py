@@ -14,26 +14,28 @@ from issues_test import App, CTRL, TAB, u, until
 exe = str(pathlib.Path(__file__).with_name('GL-browser.exe'))
 
 
-def child(pid):
+def child(pid, exclude=0):
     h = 0
     while h := u.FindWindowExW(0, h, 'GLBrowser', None):
         found = ctypes.c_ulong()
         u.GetWindowThreadProcessId(h, ctypes.byref(found))
-        if found.value == pid and u.IsWindowVisible(h):
+        if h != exclude and found.value == pid and u.IsWindowVisible(h):
             return h
 
 
 @contextmanager
 def another(a):
     b = copy.copy(a)
+    b.hwnd = 0
     p = subprocess.Popen([exe], env=dict(os.environ, GL_LANG='en', GL_HOME=a.home.name))
     try:
-        b.hwnd = until(lambda: child(p.pid))
+        b.hwnd = until(lambda: child(p.pid) or child(a.process.pid, a.hwnd))
         assert b.hwnd, p.poll()
         yield b
     finally:
         if b.hwnd:
             u.PostMessageW(b.hwnd, 16, 0, 0)
+            assert until(lambda: not u.IsWindow(b.hwnd))
         try:
             assert p.wait(6) == 0
         except subprocess.TimeoutExpired:
@@ -102,6 +104,26 @@ def persistence():
         print('ok  settings open across restart, opt out and preserve favorites', flush=True)
 
 
+def default_folder():
+    with App(exe, tabs=('one',)) as a:
+        a.foreground()
+        a.size(800, 600)
+
+        def right_click(y):
+            u.PostMessageW(a.hwnd, 0x205, 0, a._mouse(47, y))
+            time.sleep(.4)
+
+        right_click(286)
+        a.click(110, 309)  # Pin tab
+        assert a.session()['spaces'][0]['tabs'][0]['pinned']
+        right_click(237)
+        a.click(110, 293)  # Delete Folder
+        saved = a.session()['spaces'][0]
+        assert saved['ungroup_pinned'] and saved['tabs'][0]['pinned']
+        assert len(saved['tabs']) == 1 and not saved['folded']
+        print('ok  ungrouped default folder and retained pinned tab', flush=True)
+
+
 def video(path):
     data = pathlib.Path(path).read_bytes()
     def page(self):
@@ -117,9 +139,10 @@ def video(path):
             return
         body = b"""<title>video</title><video src=/clip></video><script>
         const v=document.querySelector('video');
+        const token=Math.random().toString(36).slice(2);
         v.onloadedmetadata=()=>{
-          if(!localStorage.played){localStorage.played=1; v.currentTime=20; document.onkeydown=()=>v.play()}
-          setInterval(()=>document.title='video '+(v.paused?'paused':'playing')+' '+Math.round(v.currentTime),250)
+          if(!localStorage.played){localStorage.played=1; v.currentTime=20; document.onkeydown=()=>{v.volume=.35;v.play()}}
+          setInterval(()=>document.title='video '+(v.paused?'paused':'playing')+' '+Math.round(v.currentTime)+' '+token+' '+v.volume,250)
         }</script>"""
         self.send_response(200)
         self.send_header('Content-type', 'text/html')
@@ -133,16 +156,41 @@ def video(path):
         assert until(lambda: a.title().startswith('video paused 20')), a.title()
         a.key(32)  # user starts playback in the original window
         assert until(lambda: playing(a)), a.title()
+        token = a.title().split()[3:5]
+        assert len(token) == 2 and token[1] == '0.35'
+        start = int(a.title().split()[2])
         with another(a) as b:
             b.key(ord('H'), CTRL)
             assert until(lambda: visible(b) and not visible(a) and playing(b)), b.title()
             time.sleep(1)
             assert playing(b), b.title()
-            print('ok  video continued in second window at', b.title(), flush=True)
+            assert b.title().split()[3:5] == token, b.title()
+            a.key(ord('H'), CTRL)
+            assert until(lambda: visible(a) and not visible(b) and playing(a))
+            time.sleep(.6)
+            assert a.title().split()[3:5] == token, a.title()
+            assert int(a.title().split()[2]) > start
+        # The second window must be able to outlive the one that created the page.
+        a.key(ord('N'), CTRL)
+        other = copy.copy(a)
+        other.hwnd = until(lambda: child(a.process.pid, a.hwnd))
+        assert other.hwnd
+        try:
+            other.key(ord('H'), CTRL)
+            assert until(lambda: visible(other) and not visible(a))
+            u.PostMessageW(a.hwnd, 16, 0, 0)
+            assert until(lambda: not u.IsWindow(a.hwnd))
+            t0 = int(other.title().split()[2])
+            assert until(lambda: playing(other) and int(other.title().split()[2]) > t0)
+            assert other.title().split()[3:5] == token, other.title()
+            print('ok  live document, volume, return and source close', flush=True)
+        finally:
+            u.PostMessageW(other.hwnd, 16, 0, 0)
 
 
 if __name__ == '__main__':
     check()
     persistence()
+    default_folder()
     if len(sys.argv) > 1:
         video(sys.argv[1])

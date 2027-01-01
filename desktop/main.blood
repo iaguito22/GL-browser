@@ -1,7 +1,8 @@
 namespace gl
 
 extern service Desktop {
-    fn start(dir: [u8]) -> bool = "gl_start"
+    fn start(dir: [u8]) -> u64 = "gl_start"
+    fn wait_window() -> u64 = "gl_wait_window"
     fn next(mut index: u64, mut owner: u64, mut y: u64, mut text: [u8], mut title: [u8]) -> u64 = "gl_next"
     fn begin(space: u64, selected: u64, flags: u64) = "gl_begin"
     fn row(kind: u64, name: [u8], url: [u8]) = "gl_row"
@@ -27,6 +28,7 @@ const FLAG_REUSE: u64 = 16
 const FLAG_TITLE_UPDATE: u64 = 32
 const FLAG_SPLIT: u64 = 64
 const FLAG_SETUP: u64 = 128
+const FLAG_UNGROUP_PINNED: u64 = 256
 
 @export("gl_blocked")
 pub fn filter(host: [u8]) -> bool {
@@ -68,6 +70,7 @@ priv fn publish(s: Session, paused: bool, code: u64) needs { Desktop } {
     let w = s.current
     let flags: u64 = 0
     if s.setup_pending { flags += FLAG_SETUP }
+    if s.spaces[w].ungroup_pinned { flags += FLAG_UNGROUP_PINNED }
     if s.sidebar { flags += FLAG_SIDEBAR }
     if s.blocking { flags += FLAG_BLOCKING }
     if s.spaces[w].folded { flags += FLAG_FOLDED }
@@ -158,8 +161,15 @@ priv fn claim(mut s: Session, take: bool, split: bool) -> bool needs { Desktop }
     result % 2 == 1
 }
 
-priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let path = std.path.join(dir, "session.json")
+priv struct WindowSession {
+    s: Session
+    lease: Lease
+    paused: bool
+    hidden: bool
+    taken: bool
+}
+
+priv fn open_window(path: str) -> WindowSession needs { Desktop, std.sys.Env, std.sys.Fs } {
     let incoming = receive()
     let joining = incoming.is_some()
     let s = match incoming {
@@ -180,120 +190,138 @@ priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } 
     let lease = Lease {}
     let paused = s.sleeping && active(s) != 0
     let hidden = false
-    let data = Vec.filled<u8>(URL_BUF_LEN, 0)
-    let title = Vec.filled<u8>(TITLE_BUF_LEN, 0)
     publish(s, paused, 0)
     if !paused && !taken { sync_view(s, mut lease, active(s), false) }
     if !s.setup_pending && active(s) == 0 { Desktop.control(10) }
-    loop {
-        let index: u64 = 0
-        let owner: u64 = 0
-        let scroll = std.u64.MAX
-        let code = Desktop.next(mut index, mut owner, mut scroll, mut data, mut title)
-        if receive() is .Some(next) {
-            // A queued click still refers to the tab shown when the user clicked.
-            let by_tab = code == 1 || code == 2 || code == 5 || code == 28 || code == 35 ||
-                         code == 44 || code == 45 || code == 54 || code == 56
-            let old = s.spaces[s.current]
-            let id = if by_tab && index < old.tabs.len() { old.tabs[index].id } else { 0 }
-            let old_active = active(s)
-            merge_window(mut s, move next)
-            taken = claim(mut s, false, false)
-            if active(s) != old_active { paused = false }
-            publish(s, paused, 0)
-            if !hidden { sync_view(s, mut lease, if paused || taken { 0 } else { active(s) }, false) }
-            if by_tab { index = tab_index_by_id(s.spaces[s.current], id) ?? continue }
-        }
-        if code == 55 { continue }
-        if scroll != std.u64.MAX && !taken { snapshot(mut s, owner, scroll) }
-        if code == 0 {
-            if !taken { share(s) }
-            persist(path, s)
-            break
-        }
-        if code == 31 { persist(path, s); continue }
-        if code == 51 {
-            // The overlay is already drawn. Saving it must not change the live page lease.
-            apply(mut s, code, index, unpack(data))
-            share(s)
-            Desktop.control(31)
-            continue
-        }
-        if code == 30 {
-            if taken && owner == active(s) { continue }
-            if owner == lease.owner && owner != 0 {
-                let w = s.current
-                let i = s.spaces[w].selected
-                let url = unpack(data)
-                let name = unpack(title)
-                if s.spaces[w].tabs[i].page.title == name && s.spaces[w].tabs[i].page.url == url { continue }
-                page_changed(mut s, owner, Page { url: move url, title: move name })
-                share(s)
-                publish(s, paused, code)
-                Desktop.control(31)
-            } else if page_changed_behind(mut s, owner, Page { url: unpack(data), title: unpack(title) }) {
-                share(s)
-                publish(s, paused, 0)
-                Desktop.control(31)
-            }
-            continue
-        }
-        if code == 40 {
-            code = shortcut(index % 256, index >= 256)
-            if code == 0 { continue }
-            if code == 10 || code == 11 || code == 22 || code == 48 { Desktop.control(code); continue }
-            if code >= 100 { index = code - 100; code = 3 }
-        }
-        if code == 52 && s.setup_pending {
-            apply(mut s, code, index, "")
-            share(s)
-            persist(path, s)
-            publish(s, paused, code)
-            Desktop.control(10)
-            continue
-        }
-        let previous = active(s)
-        let prev_split = s.split_tab
-        if code == 32 || code == 33 {
-            hidden = code == 32
-            visibility(mut lease, hidden)
-            if hidden { continue }
-        } else if code == 34 {
-            let timeout = hibernate_timeout_ns(s)
-            if !hidden || !expired_after(lease, timeout) { continue }
-        } else if code == 15 && taken { code = 16; paused = false }
-        else if code == 15 { paused = !paused && previous != 0 }
-        else if code == 41 {
-            let dest = unpack(data)
-            if !dest.is_empty() {
-                std.sys.write_text(dest, export_sync_json(s)) catch { std.sys.IoError { .. } => Desktop.control(99) }
-            }
-            continue
-        } else if code == 42 {
-            let src = unpack(data)
-            if !src.is_empty() {
-                let raw = std.sys.Fs.read_text(src) ?? ""
-                if raw.is_empty() || !import_sync_json(mut s, raw) {
-                    Desktop.control(99)
-                }
-            }
-        } else {
-            apply(mut s, code, index, unpack(data))
-            if previous != active(s) || code == 1 || code == 4 || code == 11 || code == 16 || code == 23 { paused = false }
-        }
-        let take = code == 1 || code == 3 || code == 4 || code == 11 || code == 13 || code == 14 || code == 16
-        taken = claim(mut s, take, code == 35)
-        s.sleeping = paused
-        share(s)
-        if code == 37 && (!s.settings.restore_tabs || !s.settings.save_settings) {
-            persist(path, s)
-            persist(backup_path(path), s)
-        }
-        let pub_code = if prev_split != s.split_tab { 0u64 } else { code }
-        publish(s, paused, pub_code)
-        let target = if paused || hidden || taken { 0 } else { active(s) }
-        sync_view(s, mut lease, target, code == 11)
+    WindowSession { s: move s, lease: move lease, paused: paused, hidden: hidden, taken: taken }
+}
+
+priv fn dispatch(mut state: WindowSession, path: str, mut data: [u8], mut title: [u8]) -> bool needs { Desktop, std.sys.Fs, std.sys.Clock } {
+    let index: u64 = 0
+    let owner: u64 = 0
+    let scroll = std.u64.MAX
+    let code = Desktop.next(mut index, mut owner, mut scroll, mut data, mut title)
+    if receive() is .Some(next) {
+        // A queued click still refers to the tab shown when the user clicked.
+        let by_tab = code == 1 || code == 2 || code == 5 || code == 28 || code == 35 ||
+                     code == 44 || code == 45 || code == 54 || code == 56
+        let old = state.s.spaces[state.s.current]
+        let id = if by_tab && index < old.tabs.len() { old.tabs[index].id } else { 0 }
+        let old_active = active(state.s)
+        merge_window(mut state.s, move next)
+        state.taken = claim(mut state.s, false, false)
+        if active(state.s) != old_active { state.paused = false }
+        publish(state.s, state.paused, 0)
+        if !state.hidden { sync_view(state.s, mut state.lease, if state.paused || state.taken { 0 } else { active(state.s) }, false) }
+        if by_tab { index = tab_index_by_id(state.s.spaces[state.s.current], id) ?? return true }
+    }
+    if code == 55 { return true }
+    if scroll != std.u64.MAX && !state.taken { snapshot(mut state.s, owner, scroll) }
+    if code == 0 {
+        if !state.taken { share(state.s) }
+        persist(path, state.s)
+        return false
+    }
+    if code == 31 { persist(path, state.s); return true }
+    if code == 51 {
+        // The overlay is already drawn. Saving it must not change the live page lease.
+        apply(mut state.s, code, index, unpack(data))
+        share(state.s)
         Desktop.control(31)
+        return true
+    }
+    if code == 30 {
+        if state.taken && owner == active(state.s) { return true }
+        if owner == state.lease.owner && owner != 0 {
+            let w = state.s.current
+            let i = state.s.spaces[w].selected
+            let url = unpack(data)
+            let name = unpack(title)
+            if state.s.spaces[w].tabs[i].page.title == name && state.s.spaces[w].tabs[i].page.url == url { return true }
+            page_changed(mut state.s, owner, Page { url: move url, title: move name })
+            share(state.s)
+            publish(state.s, state.paused, code)
+            Desktop.control(31)
+        } else if page_changed_behind(mut state.s, owner, Page { url: unpack(data), title: unpack(title) }) {
+            share(state.s)
+            publish(state.s, state.paused, 0)
+            Desktop.control(31)
+        }
+        return true
+    }
+    if code == 40 {
+        code = shortcut(index % 256, index >= 256)
+        if code == 0 { return true }
+        if code == 10 || code == 11 || code == 22 || code == 48 { Desktop.control(code); return true }
+        if code >= 100 { index = code - 100; code = 3 }
+    }
+    if code == 52 && state.s.setup_pending {
+        apply(mut state.s, code, index, "")
+        share(state.s)
+        persist(path, state.s)
+        publish(state.s, state.paused, code)
+        Desktop.control(10)
+        return true
+    }
+    let previous = active(state.s)
+    let prev_split = state.s.split_tab
+    if code == 32 || code == 33 {
+        state.hidden = code == 32
+        visibility(mut state.lease, state.hidden)
+        if state.hidden { return true }
+    } else if code == 34 {
+        let timeout = hibernate_timeout_ns(state.s)
+        if !state.hidden || !expired_after(state.lease, timeout) { return true }
+    } else if code == 15 && state.taken { code = 16; state.paused = false }
+    else if code == 15 { state.paused = !state.paused && previous != 0 }
+    else if code == 41 {
+        let dest = unpack(data)
+        if !dest.is_empty() {
+            std.sys.write_text(dest, export_sync_json(state.s)) catch { std.sys.IoError { .. } => Desktop.control(99) }
+        }
+        return true
+    } else if code == 42 {
+        let src = unpack(data)
+        if !src.is_empty() {
+            let raw = std.sys.Fs.read_text(src) ?? ""
+            if raw.is_empty() || !import_sync_json(mut state.s, raw) {
+                Desktop.control(99)
+            }
+        }
+    } else {
+        apply(mut state.s, code, index, unpack(data))
+        if previous != active(state.s) || code == 1 || code == 4 || code == 11 || code == 16 || code == 23 { state.paused = false }
+    }
+    let take = code == 1 || code == 3 || code == 4 || code == 11 || code == 13 || code == 14 || code == 16
+    state.taken = claim(mut state.s, take, code == 35)
+    state.s.sleeping = state.paused
+    share(state.s)
+    if code == 37 && (!state.s.settings.restore_tabs || !state.s.settings.save_settings) {
+        persist(path, state.s)
+        persist(backup_path(path), state.s)
+    }
+    let pub_code = if prev_split != state.s.split_tab { 0u64 } else { code }
+    publish(state.s, state.paused, pub_code)
+    let target = if state.paused || state.hidden || state.taken { 0 } else { active(state.s) }
+    sync_view(state.s, mut state.lease, target, code == 11)
+    Desktop.control(31)
+    true
+}
+
+priv fn run(dir: str) needs { Desktop, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(dir, "session.json")
+    let data = Vec.filled<u8>(URL_BUF_LEN, 0)
+    let title = Vec.filled<u8>(TITLE_BUF_LEN, 0)
+    let windows = Vec.new<WindowSession>()
+    loop {
+        let i = Desktop.wait_window()
+        if i == windows.len() {
+            windows.push(open_window(path))
+        } else if !dispatch(mut windows[i], path, mut data, mut title) {
+            Desktop.finish()
+            let _ = windows.try_remove(i)
+            if windows.is_empty() { break }
+        }
     }
 }
 
@@ -304,9 +332,9 @@ pub fn main() -> u8 {
         }
         let base = std.sys.Env.var("GL_HOME") ?? std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "GL-browser")
         std.sys.Fs.make_dir_all(base) catch { std.sys.IoError { .. } => return 1 }
-        if !Desktop.start(base) { return 2 }
+        let status = Desktop.start(base)
+        if status != 0 { return if status == 1 { 0 } else { 2 } }
         run(base)
-        Desktop.finish()
         0
     }
 }

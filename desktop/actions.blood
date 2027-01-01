@@ -71,6 +71,10 @@ pub fn apply(mut s: Session, code: u64, index: u64, text: str) {
             s.spaces[w].folded = false
         },
         6 => s.spaces[w].folded = !s.spaces[w].folded,
+        57 => {
+            s.spaces[w].ungroup_pinned = index == 1
+            s.spaces[w].folded = false
+        },
         7 => add_space(mut s),
         53 => {
             // Clear only the regular rows of this space, in reverse index order.

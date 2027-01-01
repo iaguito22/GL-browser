@@ -195,6 +195,13 @@ def issue1():
             a.key(TAB, SHIFT, wait=.08)
         a.key(DOWN); a.key(DOWN); a.shot('1-settings-performance')
         assert 'Hibernate after minimizing' in [e.CurrentName for e in automation(a.hwnd)[2]], 'arrows did not change category'
+        light = next(e for e in automation(a.hwnd)[2] if e.CurrentName == 'YouTube light mode')
+        mode = light.GetCurrentPattern(U.UIA_TogglePatternId).QueryInterface(U.IUIAutomationTogglePattern)
+        assert mode.CurrentToggleState == 0
+        mode.Toggle()
+        assert a.session()['settings']['youtube_light'] and mode.CurrentToggleState == 1
+        mode.Toggle()
+        assert not a.session()['settings']['youtube_light']
         a.key(ESC, wait=1); assert a.focus().startswith('Chrome'), a.focus()
 
 

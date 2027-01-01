@@ -3,10 +3,10 @@
 
 constexpr DWORD white = 0xfff6f5fa, soft = 0xffdddbe6, muted = 0xffc3c1cf, dim = 0xffa8a6b6;
 
-static void resetModalShadow() { gpu.resetModalShadow(); }
+static void resetModalShadow() { ui->gpu.resetModalShadow(); }
 static void releaseDrawCache() {
-    gpu.formats.clear();
-    gpu.resetModalShadow();
+    ui->gpu.formats.clear();
+    ui->gpu.resetModalShadow();
 }
 
 static DWORD lerpColor(DWORD a, DWORD b, float t) {
@@ -32,11 +32,11 @@ static DWORD premultiplyARGB(DWORD rgb, float alpha) {
 }
 // Scales translucent colours with the Opacity setting. 68 leaves them unchanged.
 static DWORD glassScaled(DWORD c, float extra = 1.f) {
-    float k = (float(std::clamp(settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
+    float k = (float(std::clamp(ui->settingsState.glassOpacity, 25, 95)) / 68.f) * extra;
     return scaleAlpha(c, k);
 }
 static void drawCheckerboard(ID2D1DeviceContext *ctx, RectF r, float rad) {
-    auto *br = r.Width > 0.f && r.Height > 0.f ? gpu.ensureCheckerBrush() : nullptr;
+    auto *br = r.Width > 0.f && r.Height > 0.f ? ui->gpu.ensureCheckerBrush() : nullptr;
     if (!br)
         return;
     rad = std::min({rad, r.Width * 0.5f, r.Height * 0.5f});
@@ -45,24 +45,24 @@ static void drawCheckerboard(ID2D1DeviceContext *ctx, RectF r, float rad) {
 }
 
 static void box(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD fill, DWORD edge = 0) {
-    if (r.Width <= 0.f || r.Height <= 0.f || !gpu.solid)
+    if (r.Width <= 0.f || r.Height <= 0.f || !ui->gpu.solid)
         return;
     float rad = std::min({radius, r.Width * 0.5f, r.Height * 0.5f});
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), rad, rad);
     if (fill & 0xff000000) {
-        gpu.solid->SetColor(colorFromARGB(fill));
-        ctx->FillRoundedRectangle(rr, gpu.solid.Get());
+        ui->gpu.solid->SetColor(colorFromARGB(fill));
+        ctx->FillRoundedRectangle(rr, ui->gpu.solid.Get());
     }
     if (edge & 0xff000000) {
-        gpu.solid->SetColor(colorFromARGB(edge));
-        ctx->DrawRoundedRectangle(rr, gpu.solid.Get(), 1.f);
+        ui->gpu.solid->SetColor(colorFromARGB(edge));
+        ctx->DrawRoundedRectangle(rr, ui->gpu.solid.Get(), 1.f);
     }
 }
 static void boxGradV(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD cTop, DWORD cBot,
                      DWORD cMid = 0, float midPos = 0.5f) {
     if (r.Width <= 0.f || r.Height <= 0.f || !ctx)
         return;
-    auto *brush = gpu.verticalGradient(cTop, cMid, cBot, std::clamp(midPos, 0.01f, 0.99f));
+    auto *brush = ui->gpu.verticalGradient(cTop, cMid, cBot, std::clamp(midPos, 0.01f, 0.99f));
     if (!brush)
         return;
     brush->SetStartPoint({r.X, r.Y});
@@ -75,24 +75,24 @@ static void boxGradV(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD cTop,
     }
 }
 static void topSheen(ID2D1DeviceContext *ctx, RectF r, float radius, DWORD c = 0x1cffffff) {
-    if (r.Width <= radius * 1.5f || !(c & 0xff000000) || !gpu.solid)
+    if (r.Width <= radius * 1.5f || !(c & 0xff000000) || !ui->gpu.solid)
         return;
     float inset = std::min(radius * 0.72f, r.Width * 0.18f);
-    gpu.solid->SetColor(colorFromARGB(c));
+    ui->gpu.solid->SetColor(colorFromARGB(c));
     ctx->DrawLine(D2D1::Point2F(r.X + inset, r.Y + 0.75f),
-                  D2D1::Point2F(r.GetRight() - inset, r.Y + 0.75f), gpu.solid.Get(), 1.f,
-                  gpu.roundStroke.Get());
+                  D2D1::Point2F(r.GetRight() - inset, r.Y + 0.75f), ui->gpu.solid.Get(), 1.f,
+                  ui->gpu.roundStroke.Get());
 }
 // The bitmap may be taller than the modal: its top and bottom halves meet in the middle.
 static void drawCachedModalShadow(ID2D1DeviceContext *ctx, RectF m) {
-    if (!gpu.shadowBmp)
+    if (!ui->gpu.shadowBmp)
         return;
     constexpr float pad = 28.f;
-    const auto size = gpu.shadowBmp->GetSize();
+    const auto size = ui->gpu.shadowBmp->GetSize();
     const float left = m.X - pad, right = m.GetRight() + pad, half = m.Height * 0.5f + pad, mid = m.Y + m.Height * 0.5f;
-    ctx->DrawBitmap(gpu.shadowBmp.Get(), D2D1::RectF(left, m.Y - pad, right, mid), 1.f,
+    ctx->DrawBitmap(ui->gpu.shadowBmp.Get(), D2D1::RectF(left, m.Y - pad, right, mid), 1.f,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0.f, 0.f, size.width, half * 0.25f));
-    ctx->DrawBitmap(gpu.shadowBmp.Get(), D2D1::RectF(left, mid, right, m.GetBottom() + pad), 1.f,
+    ctx->DrawBitmap(ui->gpu.shadowBmp.Get(), D2D1::RectF(left, mid, right, m.GetBottom() + pad), 1.f,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     D2D1::RectF(0.f, size.height - half * 0.25f, size.width, size.height));
 }
@@ -126,7 +126,7 @@ static DWORD surface(float, float);
 // Modal background: blurred window with a dark tint, or a solid panel when blur is off.
 static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad, DWORD top, DWORD bottom) {
     drawCachedModalShadow(ctx, m);
-    if (!gpu.fillBlurredRounded(ctx, 0, m.toD2D(), rad, 1.f, true))
+    if (!ui->gpu.fillBlurredRounded(ctx, 0, m.toD2D(), rad, 1.f, true))
         box(ctx, m, rad, surface(.65f, .96f));
     boxGradV(ctx, m, rad, top, bottom);
     box(ctx, m, rad, 0, 0x2cffffff);
@@ -135,7 +135,7 @@ static void drawModalSurface(ID2D1DeviceContext *ctx, const RectF &m, float rad,
 static void drawFrostedSurface(ID2D1DeviceContext *ctx, RectF r, float rad, int blurSlot,
                                DWORD fallbackBg, DWORD cTop, DWORD cBot,
                                DWORD edgeCol = 0x38ffffff, DWORD sheenCol = 0x24ffffff) {
-    if (!gpu.fillBlurredRounded(ctx, blurSlot, r.toD2D(), rad, 1.f, true))
+    if (!ui->gpu.fillBlurredRounded(ctx, blurSlot, r.toD2D(), rad, 1.f, true))
         box(ctx, r, rad, fallbackBg);
     boxGradV(ctx, r, rad, cTop, cBot);
     box(ctx, r, rad, 0, edgeCol);
@@ -155,36 +155,36 @@ static void drawOverlayScrollbar(ID2D1DeviceContext *ctx, float xRight, float to
 }
 
 static void dot(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color) {
-    if (!(color & 0xff000000) || !gpu.solid)
+    if (!(color & 0xff000000) || !ui->gpu.solid)
         return;
-    gpu.solid->SetColor(colorFromARGB(color));
-    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), gpu.solid.Get());
+    ui->gpu.solid->SetColor(colorFromARGB(color));
+    ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), ui->gpu.solid.Get());
 }
 static void ring(ID2D1DeviceContext *ctx, float x, float y, float radius, DWORD color, float stroke = 1.f) {
-    if (!(color & 0xff000000) || !gpu.solid)
+    if (!(color & 0xff000000) || !ui->gpu.solid)
         return;
-    gpu.solid->SetColor(colorFromARGB(color));
-    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), gpu.solid.Get(), stroke);
+    ui->gpu.solid->SetColor(colorFromARGB(color));
+    ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), ui->gpu.solid.Get(), stroke);
 }
 static void line(ID2D1DeviceContext *ctx, float x, float y, float x2, float y2, DWORD color,
                  float size = 1.f) {
-    if (!(color & 0xff000000) || !gpu.solid)
+    if (!(color & 0xff000000) || !ui->gpu.solid)
         return;
-    gpu.solid->SetColor(colorFromARGB(color));
-    ctx->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x2, y2), gpu.solid.Get(), size, gpu.roundStroke.Get());
+    ui->gpu.solid->SetColor(colorFromARGB(color));
+    ctx->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x2, y2), ui->gpu.solid.Get(), size, ui->gpu.roundStroke.Get());
 }
 static void label(ID2D1DeviceContext *ctx, const wstring &s, RectF r, float sz, DWORD c = white,
                   bool bold = false, bool center = false, int familyId = 0, bool wrap = false,
                   bool right = false) {
-    if (s.empty() || r.Width <= 0.f || !(c & 0xff000000) || !gpu.solid)
+    if (s.empty() || r.Width <= 0.f || !(c & 0xff000000) || !ui->gpu.solid)
         return;
-    auto *fmt = gpu.getFormat(familyId, sz, bold, center, wrap);
+    auto *fmt = ui->gpu.getFormat(familyId, sz, bold, center, wrap);
     if (!fmt)
         return;
     if (right)
         fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-    gpu.solid->SetColor(colorFromARGB(c));
-    ctx->DrawTextW(s.c_str(), UINT32(s.size()), fmt, r.toD2D(), gpu.solid.Get(),
+    ui->gpu.solid->SetColor(colorFromARGB(c));
+    ctx->DrawTextW(s.c_str(), UINT32(s.size()), fmt, r.toD2D(), ui->gpu.solid.Get(),
                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
     if (right)
         fmt->SetTextAlignment(center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -222,7 +222,7 @@ static bool svgFlag(const char *&p, float &out) {
 }
 // Outline of a 24x24 SVG path centred on the origin. Knows the commands the icons below use.
 static ID2D1PathGeometry *svgPath(size_t id, const char *p) {
-    return gpu.shape(id, [p](ID2D1GeometrySink *sink) mutable {
+    return ui->gpu.shape(id, [p](ID2D1GeometrySink *sink) mutable {
         using Point = D2D1_POINT_2F;
         sink->SetFillMode(D2D1_FILL_MODE_WINDING);
         Point at{-12.f, -12.f}, start = at, control = at;
@@ -290,8 +290,8 @@ static ID2D1PathGeometry *svgPath(size_t id, const char *p) {
 static void fillPath(ID2D1DeviceContext *ctx, ID2D1Geometry *g, DWORD c) {
     if (!g)
         return;
-    gpu.solid->SetColor(colorFromARGB(c));
-    ctx->FillGeometry(g, gpu.solid.Get());
+    ui->gpu.solid->SetColor(colorFromARGB(c));
+    ctx->FillGeometry(g, ui->gpu.solid.Get());
 }
 // Draws in the 24x24 units of an icon centred on (x, y).
 struct IconSpace {
@@ -307,7 +307,7 @@ struct IconSpace {
 };
 
 static void searchEngineIcon(ID2D1DeviceContext *ctx, int engine, float x, float y, float size = 20.f) {
-    if (!gpu.d2dFactory || !gpu.solid)
+    if (!ui->gpu.d2dFactory || !ui->gpu.solid)
         return;
     IconSpace icon(ctx, x, y, size);
     if (engine == 0) {
@@ -400,7 +400,7 @@ static void searchEngineIcon(ID2D1DeviceContext *ctx, int engine, float x, float
 }
 
 static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, float size = 20.f) {
-    if (!gpu.d2dFactory || !gpu.solid)
+    if (!ui->gpu.d2dFactory || !ui->gpu.solid)
         return;
     IconSpace icon(ctx, x, y, size);
 
@@ -505,7 +505,7 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
                      "1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"),
              white);
     } else if (hostIs(h, L"blood-lang.org")) {
-        auto *drop = gpu.shape(5, [](auto *k) {
+        auto *drop = ui->gpu.shape(5, [](auto *k) {
             k->BeginFigure({0.f, -11.5f}, D2D1_FIGURE_BEGIN_FILLED);
             k->AddBezier(D2D1::BezierSegment({2.f, -7.2f}, {8.8f, -1.8f}, {8.8f, 3.2f}));
             k->AddArc(D2D1::ArcSegment({-8.8f, 3.2f}, {8.8f, 8.8f}, 0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -513,19 +513,19 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
             k->AddBezier(D2D1::BezierSegment({-8.8f, -1.8f}, {-2.f, -7.2f}, {0.f, -11.5f}));
             k->EndFigure(D2D1_FIGURE_END_CLOSED);
         });
-        if (auto *br = drop ? gpu.verticalGradient(0xffff4d6a, 0, 0xffbe1236, 0.5f) : nullptr) {
+        if (auto *br = drop ? ui->gpu.verticalGradient(0xffff4d6a, 0, 0xffbe1236, 0.5f) : nullptr) {
             br->SetStartPoint({0.f, -11.f});
             br->SetEndPoint({0.f, 12.f});
             ctx->FillGeometry(drop, br);
         }
-        auto *shine = gpu.shape(6, [](auto *k) {
+        auto *shine = ui->gpu.shape(6, [](auto *k) {
             k->BeginFigure({-3.5f, -0.5f}, D2D1_FIGURE_BEGIN_HOLLOW);
             k->AddBezier(D2D1::BezierSegment({-5.2f, 2.5f}, {-4.5f, 5.8f}, {-2.2f, 7.2f}));
             k->EndFigure(D2D1_FIGURE_END_OPEN);
         });
-        gpu.solid->SetColor(colorFromARGB(0x55ffb3c1));
+        ui->gpu.solid->SetColor(colorFromARGB(0x55ffb3c1));
         if (shine)
-            ctx->DrawGeometry(shine, gpu.solid.Get(), 1.2f, gpu.roundStroke.Get());
+            ctx->DrawGeometry(shine, ui->gpu.solid.Get(), 1.2f, ui->gpu.roundStroke.Get());
         dot(ctx, -2.2f, -2.2f, 1.1f, 0x99ffe0e6);
     } else if (hostIs(h, L"wikipedia.org")) {
         box(ctx, {-10.5f, -10.5f, 21.f, 21.f}, 5.5f, 0xfff3f2f7, 0x33000000);
@@ -535,8 +535,8 @@ static void brand(ID2D1DeviceContext *ctx, const wstring &h, float x, float y, f
         bool isLocalOrIp = h.empty() || h == L"localhost" || std::iswdigit(h[0]);
         DWORD strokeCol = isLocalOrIp ? 0xc8cfcdd8 : 0xd8dfdde8;
         ring(ctx, 0.f, 0.f, 7.6f, strokeCol, 1.15f);
-        gpu.solid->SetColor(colorFromARGB(strokeCol));
-        ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 0.f), 3.1f, 7.6f), gpu.solid.Get(), 0.95f);
+        ui->gpu.solid->SetColor(colorFromARGB(strokeCol));
+        ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(0.f, 0.f), 3.1f, 7.6f), ui->gpu.solid.Get(), 0.95f);
         line(ctx, -7.2f, -2.2f, 7.2f, -2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
         line(ctx, -7.2f, 2.2f, 7.2f, 2.2f, scaleAlpha(strokeCol, 0.80f), 0.9f);
     }
@@ -557,8 +557,8 @@ static const wchar_t *spaceIconGlyph(int iconIdx) {
     return icons[std::clamp(iconIdx, 0, 8)];
 }
 static int spaceIconIndex(int s) {
-    if (s >= 0 && s < int(spaces.size()))
-        return std::clamp(spaces[s].icon, 0, 8);
+    if (s >= 0 && s < int(ui->spaces.size()))
+        return std::clamp(ui->spaces[s].icon, 0, 8);
     return 0;
 }
 
@@ -572,7 +572,7 @@ static void drawFaviconOrBrand(ID2D1DeviceContext *ctx, const wstring &h, float 
                                float size = 20.f) {
     if (!isBuiltInBrand(h)) {
         if (auto *bmp = lookupFavicon(h)) {
-            if (auto *br = gpu.getBitmapBrush(gpu.iconBrush, bmp, 1.f)) {
+            if (auto *br = ui->gpu.getBitmapBrush(ui->gpu.iconBrush, bmp, 1.f)) {
                 float half = size * 0.5f;
                 D2D1_SIZE_U sz = bmp->GetPixelSize();
                 float sx = size / float(std::max<UINT32>(1, sz.width));
@@ -595,12 +595,12 @@ static DWORD spaceAccentColor(int i) {
     return colors[std::clamp(i, 0, 8)];
 }
 static int spaceAccentIndex(int s) {
-    if (s >= 0 && s < int(spaces.size()))
-        return std::clamp(spaces[s].accent, 0, 8);
+    if (s >= 0 && s < int(ui->spaces.size()))
+        return std::clamp(ui->spaces[s].accent, 0, 8);
     return ((s % 9) + 9) % 9;
 }
 static DWORD activeAccentColor() {
-    return spaceAccentColor(spaceAccentIndex(space));
+    return spaceAccentColor(spaceAccentIndex(ui->space));
 }
 
 struct SpacePalette {
@@ -637,9 +637,9 @@ static const SpacePalette &paletteForAccent(int acc) {
 }
 
 static SpacePalette blendedPalette() {
-    const auto &a = paletteForAccent(spaceAccentIndex(prevColorSpace));
-    const auto &b = paletteForAccent(spaceAccentIndex(space));
-    float t = std::clamp(spaceBlend, 0.f, 1.f);
+    const auto &a = paletteForAccent(spaceAccentIndex(ui->prevColorSpace));
+    const auto &b = paletteForAccent(spaceAccentIndex(ui->space));
+    float t = std::clamp(ui->spaceBlend, 0.f, 1.f);
     if (t >= 0.999f)
         return b;
     SpacePalette out{};
@@ -657,10 +657,10 @@ static SpacePalette blendedPalette() {
 // 24x18 gradient mesh (about 1.7 KB) that the GPU stretches.
 static void sky(bool modalActive) {
     constexpr int W = 24, H = 18;
-    if (wallData.w != W || wallData.h != H) {
-        wallData.w = W;
-        wallData.h = H;
-        wallData.pixels.resize(size_t(W * H));
+    if (ui->wallData.w != W || ui->wallData.h != H) {
+        ui->wallData.w = W;
+        ui->wallData.h = H;
+        ui->wallData.pixels.resize(size_t(W * H));
     }
     SpacePalette pal = blendedPalette();
     float dimK = modalActive ? 0.86f : 1.0f;
@@ -683,19 +683,19 @@ static void sky(bool modalActive) {
                               centerHaze * 14.f;
                 rgb[i] = uint32_t(std::clamp(int(std::round(value * vig * dimK)), 0, 255));
             }
-            wallData.pixels[size_t(y * W + x)] = 0xff000000u | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+            ui->wallData.pixels[size_t(y * W + x)] = 0xff000000u | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
         }
     }
-    wallDirty = true;
-    lastWallSpace = spaceAccentIndex(space);
-    lastWallPrev = spaceAccentIndex(prevColorSpace);
-    lastWallMode = modalActive;
-    lastWallBlend = spaceBlend;
+    ui->wallDirty = true;
+    ui->lastWallSpace = spaceAccentIndex(ui->space);
+    ui->lastWallPrev = spaceAccentIndex(ui->prevColorSpace);
+    ui->lastWallMode = modalActive;
+    ui->lastWallBlend = ui->spaceBlend;
 }
 
 // Gradient handles use a 0..1000 coordinate space, independent of DPI and layout.
 static D2D1_POINT_2F pointAt(size_t n, size_t i) {
-    auto &pts = settingsState.bgPoints;
+    auto &pts = ui->settingsState.bgPoints;
     if (pts.size() == n * 2 && i < n)
         return {pts[2*i] * .001f, pts[2*i+1] * .001f};
     if (n <= 1)
@@ -713,7 +713,7 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
     float bn = std::clamp(float(blendPct) / 100.f, 0.f, 1.f);
     // Low blend = sharper corner contrast; high blend = softer gradient falloff.
     float sharp = 1.15f + (1.f - bn) * 2.4f;
-    bool custom = &colors == &settingsState.bgColors && settingsState.bgPoints.size() == 2 * n;
+    bool custom = &colors == &ui->settingsState.bgColors && ui->settingsState.bgPoints.size() == 2 * n;
     if (n == 2) {
         // Explicit 2-color semantics requested by user:
         // Color 0 = Top-Left (0,0), Color 1 = Bottom-Right (1,1).
@@ -758,9 +758,9 @@ static DWORD blendedCornerRGB(float u, float v, const vector<DWORD> &colors, int
 // Sample the same mesh as the window, with a neutral dark base for text contrast.
 static DWORD surface(float depth = .5f, float opacity = 1.f) {
     DWORD tint = activeAccentColor();
-    bool custom = settingsState.bgMode && !settingsState.bgColors.empty();
+    bool custom = ui->settingsState.bgMode && !ui->settingsState.bgColors.empty();
     if (custom)
-        tint = 0xff000000u | blendedCornerRGB(.32f, depth, settingsState.bgColors, settingsState.bgBlend);
+        tint = 0xff000000u | blendedCornerRGB(.32f, depth, ui->settingsState.bgColors, ui->settingsState.bgBlend);
     DWORD base = lerpColor(0xff242526, 0xff101112, depth);
     return scaleAlpha(lerpColor(base, tint, custom ? .34f : .095f), opacity);
 }
@@ -782,26 +782,26 @@ static void buildCornerMesh(vector<uint32_t> &out, int W, int H, const vector<DW
 static vector<DWORD> meshKey(const vector<DWORD> &colors, int blendPct, float alpha) {
     vector<DWORD> key = colors;
     key.push_back(DWORD(blendPct) << 16 | DWORD(std::lround(alpha * 1000.f)));
-    if (&colors == &settingsState.bgColors)
-        key.insert(key.end(), settingsState.bgPoints.begin(), settingsState.bgPoints.end());
+    if (&colors == &ui->settingsState.bgColors)
+        key.insert(key.end(), ui->settingsState.bgPoints.begin(), ui->settingsState.bgPoints.end());
     return key;
 }
 static ID2D1BitmapBrush *meshBrush(const vector<DWORD> &colors, int blendPct, float alpha, const RectF &r) {
     constexpr int MW = 16, MH = 12;
     auto key = meshKey(colors, blendPct, alpha);
-    auto it = std::find_if(gpu.meshes.begin(), gpu.meshes.end(), [&](const MeshEntry &e) { return e.key == key; });
-    if (it == gpu.meshes.end()) {
+    auto it = std::find_if(ui->gpu.meshes.begin(), ui->gpu.meshes.end(), [&](const MeshEntry &e) { return e.key == key; });
+    if (it == ui->gpu.meshes.end()) {
         vector<uint32_t> px;
         buildCornerMesh(px, MW, MH, colors, blendPct, alpha);
         ComPtr<ID2D1Bitmap1> bmp;
         MeshEntry e{std::move(key), nullptr};
-        gpu.uploadBitmap(nullptr, MW, MH, px.data(), bmp);
-        if (!gpu.getBitmapBrush(e.brush, bmp.Get()))
+        ui->gpu.uploadBitmap(nullptr, MW, MH, px.data(), bmp);
+        if (!ui->gpu.getBitmapBrush(e.brush, bmp.Get()))
             return nullptr;
-        if (gpu.meshes.size() >= 16)
-            gpu.meshes.erase(gpu.meshes.begin());
-        gpu.meshes.push_back(std::move(e));
-        it = gpu.meshes.end() - 1;
+        if (ui->gpu.meshes.size() >= 16)
+            ui->gpu.meshes.erase(ui->gpu.meshes.begin());
+        ui->gpu.meshes.push_back(std::move(e));
+        it = ui->gpu.meshes.end() - 1;
     }
     it->brush->SetTransform(D2D1::Matrix3x2F::Scale(r.Width / float(MW), r.Height / float(MH)) *
                             D2D1::Matrix3x2F::Translation(r.X, r.Y));
@@ -821,28 +821,28 @@ static void drawCornerGradientPreview(ID2D1DeviceContext *ctx, RectF r, float ra
         box(ctx, r, rad, premultiplyARGB(0x16141d, std::min(alpha, 0.32f)));
     else if (auto *br = meshBrush(colors, blendPct, alpha, r))
         ctx->FillRoundedRectangle(shape, br);
-    if (auto *grain = gpu.ensureGrainBrush(float(std::clamp(grainPct, 0, 100)) * 0.0014f))
+    if (auto *grain = ui->gpu.ensureGrainBrush(float(std::clamp(grainPct, 0, 100)) * 0.0014f))
         ctx->FillRoundedRectangle(shape, grain);
 }
 
 static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
     constexpr int MW = 28, MH = 20;
     bool useTrans = isTransparentEnabled();
-    bool fullTrans = (settingsState.bgMode == 0);
-    bool useCustomColors = !fullTrans && !settingsState.bgColors.empty();
+    bool fullTrans = (ui->settingsState.bgMode == 0);
+    bool useCustomColors = !fullTrans && !ui->settingsState.bgColors.empty();
 
     // Opacity setting; fully transparent mode is clearer.
     float baseAlpha = 1.f;
     if (useTrans) {
         if (fullTrans) {
             // Never fully clear: light wallpapers would swallow the light text.
-            baseAlpha = 0.30f + (float(settingsState.glassOpacity - 25) / 70.f) * 0.32f;
+            baseAlpha = 0.30f + (float(ui->settingsState.glassOpacity - 25) / 70.f) * 0.32f;
         } else {
-            baseAlpha = std::clamp(float(settingsState.glassOpacity) / 100.f * 0.86f, 0.18f, 0.90f);
+            baseAlpha = std::clamp(float(ui->settingsState.glassOpacity) / 100.f * 0.86f, 0.18f, 0.90f);
         }
     }
     // Contrast scrim for bright corners or clear glass.
-    float contrastMix = float(std::clamp(settingsState.glassContrast, 0, 100) - 50) / 50.f; // -1..+1
+    float contrastMix = float(std::clamp(ui->settingsState.glassContrast, 0, 100) - 50) / 50.f; // -1..+1
     float scrimAlpha = useTrans ? std::clamp(0.06f + contrastMix * 0.16f, 0.f, 0.32f)
                                 : std::clamp(0.02f + contrastMix * 0.10f, 0.f, 0.18f);
 
@@ -859,37 +859,37 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     } else if (useCustomColors) {
         constexpr size_t N = size_t(MW * MH);
-        bool upload = !gpu.bgMeshBmp;
-        auto key = meshKey(settingsState.bgColors, settingsState.bgBlend, baseAlpha);
-        if (key != lastBgKey || targetBgPixels.size() != N) {
-            bgFade = targetBgPixels.size() == N && effectiveAnim() && !draggingPoint && IsWindowVisible(win) ? 0.f : 1.f;
-            if (bgFade < 1.f) {
-                prevBgPixels = blendBgPixels; // what is on screen now
+        bool upload = !ui->gpu.bgMeshBmp;
+        auto key = meshKey(ui->settingsState.bgColors, ui->settingsState.bgBlend, baseAlpha);
+        if (key != ui->lastBgKey || ui->targetBgPixels.size() != N) {
+            ui->bgFade = ui->targetBgPixels.size() == N && effectiveAnim() && !ui->draggingPoint && IsWindowVisible(ui->win) ? 0.f : 1.f;
+            if (ui->bgFade < 1.f) {
+                ui->prevBgPixels = ui->blendBgPixels; // what is on screen now
                 kickAnim();
             }
-            buildCornerMesh(targetBgPixels, MW, MH, settingsState.bgColors, settingsState.bgBlend, baseAlpha);
-            lastBgKey = std::move(key);
+            buildCornerMesh(ui->targetBgPixels, MW, MH, ui->settingsState.bgColors, ui->settingsState.bgBlend, baseAlpha);
+            ui->lastBgKey = std::move(key);
         }
-        if (bgFade < 1.f && prevBgPixels.size() == N) {
-            const float ease = bgFade * bgFade * (3.f - 2.f * bgFade);
+        if (ui->bgFade < 1.f && ui->prevBgPixels.size() == N) {
+            const float ease = ui->bgFade * ui->bgFade * (3.f - 2.f * ui->bgFade);
             for (size_t i = 0; i < N; i++)
-                blendBgPixels[i] = lerpColor(prevBgPixels[i], targetBgPixels[i], ease);
+                ui->blendBgPixels[i] = lerpColor(ui->prevBgPixels[i], ui->targetBgPixels[i], ease);
             upload = true;
-        } else if (blendBgPixels != targetBgPixels) {
-            blendBgPixels = targetBgPixels;
+        } else if (ui->blendBgPixels != ui->targetBgPixels) {
+            ui->blendBgPixels = ui->targetBgPixels;
             upload = true;
         }
         if (upload)
-            gpu.uploadBitmap(gpu.bgMeshBmp.Get(), MW, MH, blendBgPixels.data(), gpu.bgMeshBmp);
+            ui->gpu.uploadBitmap(ui->gpu.bgMeshBmp.Get(), MW, MH, ui->blendBgPixels.data(), ui->gpu.bgMeshBmp);
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-        if (auto *br = gpu.getBitmapBrush(gpu.bgMeshBrush, gpu.bgMeshBmp.Get(), 1.f)) {
+        if (auto *br = ui->gpu.getBitmapBrush(ui->gpu.bgMeshBrush, ui->gpu.bgMeshBmp.Get(), 1.f)) {
             br->SetTransform(D2D1::Matrix3x2F::Scale(w / float(MW), h / float(MH)));
             ctx->FillRectangle(D2D1::RectF(0.f, 0.f, w, h), br);
         }
         ctx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     } else {
         // Default: vertical gradient from the active Space palette.
-        SpacePalette pal = settingsState.bgPerSpace ? blendedPalette() : paletteForAccent(0);
+        SpacePalette pal = ui->settingsState.bgPerSpace ? blendedPalette() : paletteForAccent(0);
         auto sStop = [&](int idx) -> DWORD {
             DWORD c = pal.sideStops[idx];
             return useTrans ? glassScaled(c) : (0xff000000u | (c & 0x00ffffffu));
@@ -902,8 +902,8 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
     if (scrimAlpha > 0.004f) {
         box(ctx, {0.f, 0.f, w, h}, 0.f, premultiplyARGB(0x0a090e, scrimAlpha));
     }
-    if (settingsState.bgGrain > 0) {
-        if (auto *gb = gpu.ensureGrainBrush(float(std::clamp(settingsState.bgGrain, 0, 100)) * 0.0014f)) {
+    if (ui->settingsState.bgGrain > 0) {
+        if (auto *gb = ui->gpu.ensureGrainBrush(float(std::clamp(ui->settingsState.bgGrain, 0, 100)) * 0.0014f)) {
             ctx->FillRectangle(D2D1::RectF(0.f, 0.f, w, h), gb);
         }
     }
@@ -911,7 +911,7 @@ static void drawWindowBackdrop(ID2D1DeviceContext *ctx, float w, float h) {
 
 // Brush fill instead of PushLayer: a layer here costs 4.7 MiB and 1.4 ms at p95.
 static void fillBitmap(ID2D1DeviceContext *ctx, const RectF &r, float rad, ID2D1Bitmap1 *bmp, float opacity) {
-    auto *br = gpu.getBitmapBrush(gpu.cardBrush, bmp, opacity);
+    auto *br = ui->gpu.getBitmapBrush(ui->gpu.cardBrush, bmp, opacity);
     if (!br)
         return;
     D2D1_SIZE_U sz = bmp->GetPixelSize();
@@ -924,81 +924,81 @@ static void fillBitmap(ID2D1DeviceContext *ctx, const RectF &r, float rad, ID2D1
 // The picture of a page that is opening again, as wide as the page itself.
 static bool drawCover(ID2D1DeviceContext *ctx, const RectF &bounds, float rad) {
     const auto r = pixelAligned(bounds);
-    if (!coverData.empty()) {
-        gpu.uploadBitmap(gpu.coverBmp.Get(), coverData.w, coverData.h, coverData.pixels.data(), gpu.coverBmp);
-        coverData.reset();
-        coverData.pixels.shrink_to_fit();
+    if (!ui->coverData.empty()) {
+        ui->gpu.uploadBitmap(ui->gpu.coverBmp.Get(), ui->coverData.w, ui->coverData.h, ui->coverData.pixels.data(), ui->gpu.coverBmp);
+        ui->coverData.reset();
+        ui->coverData.pixels.shrink_to_fit();
     }
-    auto *br = gpu.coverBmp ? gpu.getBitmapBrush(gpu.cardBrush, gpu.coverBmp.Get(), 1.f) : nullptr;
+    auto *br = ui->gpu.coverBmp ? ui->gpu.getBitmapBrush(ui->gpu.cardBrush, ui->gpu.coverBmp.Get(), 1.f) : nullptr;
     if (!br)
         return false;
     // At fractional DPI the WebView capture can include an extra column.
     // Clip that rounding difference instead of resampling every glyph.
-    const int pixels = int(gpu.coverBmp->GetPixelSize().width);
-    const bool native = std::abs(px(r.Width) - pixels) <= std::ceil(dpi);
-    const float scale = native ? 1.f / dpi : r.Width / float(std::max(1, pixels));
+    const int pixels = int(ui->gpu.coverBmp->GetPixelSize().width);
+    const bool native = std::abs(px(r.Width) - pixels) <= std::ceil(ui->dpi);
+    const float scale = native ? 1.f / ui->dpi : r.Width / float(std::max(1, pixels));
     br->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(r.X, r.Y));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(r.toD2D(), rad, rad), br);
     return true;
 }
 
 static void backdrop(ID2D1DeviceContext *ctx, RectF r) {
-    bool modalActive = mode != 0 || modalSpring.pos > 0.01f;
+    bool modalActive = ui->mode != 0 || ui->modalSpring.pos > 0.01f;
     float rad = activeCornerRadius();
     D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r.toD2D(), rad, rad);
 
-    const bool usePreview = !previewData[0].empty();
+    const bool usePreview = !ui->previewData[0].empty();
     ID2D1Bitmap1 *bmp = nullptr;
     float opacity = 1.f;
     bool useTrans = isTransparentEnabled();
 
     if (usePreview) {
         RectF panes[2] = {r, r};
-        bool both = splitActive() && !previewData[1].empty();
+        bool both = splitActive() && !ui->previewData[1].empty();
         if (both)
             splitPanes(r, panes[0], panes[1]);
         for (int i = 0; i < (both ? 2 : 1); i++) {
-            auto &d = previewData[i];
-            if (!gpu.previewBmp[i] || previewDirty)
-                gpu.uploadBitmap(gpu.previewBmp[i].Get(), d.w, d.h, d.pixels.data(), gpu.previewBmp[i]);
-            fillBitmap(ctx, panes[i], rad, gpu.previewBmp[i].Get(), 1.f);
+            auto &d = ui->previewData[i];
+            if (!ui->gpu.previewBmp[i] || ui->previewDirty)
+                ui->gpu.uploadBitmap(ui->gpu.previewBmp[i].Get(), d.w, d.h, d.pixels.data(), ui->gpu.previewBmp[i]);
+            fillBitmap(ctx, panes[i], rad, ui->gpu.previewBmp[i].Get(), 1.f);
         }
-        previewDirty = false;
-    } else if (settingsState.bgMode == 0 && useTrans) {
-        if (gpu.solid) {
-            gpu.solid->SetColor(colorFromARGB(premultiplyARGB(0x100e16, 0.14f)));
-            ctx->FillRoundedRectangle(rr, gpu.solid.Get());
+        ui->previewDirty = false;
+    } else if (ui->settingsState.bgMode == 0 && useTrans) {
+        if (ui->gpu.solid) {
+            ui->gpu.solid->SetColor(colorFromARGB(premultiplyARGB(0x100e16, 0.14f)));
+            ctx->FillRoundedRectangle(rr, ui->gpu.solid.Get());
         }
-    } else if (settingsState.bgMode == 1 && !settingsState.bgColors.empty()) {
-        float cardOp = useTrans ? std::clamp(0.24f * (float(settingsState.glassOpacity) / 68.f), 0.10f, 0.56f) : 0.92f;
-        drawCornerGradientPreview(ctx, r, rad, settingsState.bgColors, settingsState.bgBlend, cardOp, false,
-                                  settingsState.bgGrain);
+    } else if (ui->settingsState.bgMode == 1 && !ui->settingsState.bgColors.empty()) {
+        float cardOp = useTrans ? std::clamp(0.24f * (float(ui->settingsState.glassOpacity) / 68.f), 0.10f, 0.56f) : 0.92f;
+        drawCornerGradientPreview(ctx, r, rad, ui->settingsState.bgColors, ui->settingsState.bgBlend, cardOp, false,
+                                  ui->settingsState.bgGrain);
     } else {
-        int curAcc = spaceAccentIndex(space), prevAcc = spaceAccentIndex(prevColorSpace);
-        if (wallData.empty() || lastWallSpace != curAcc || lastWallPrev != prevAcc ||
-            lastWallMode != modalActive || std::abs(lastWallBlend - spaceBlend) > 0.005f) {
+        int curAcc = spaceAccentIndex(ui->space), prevAcc = spaceAccentIndex(ui->prevColorSpace);
+        if (ui->wallData.empty() || ui->lastWallSpace != curAcc || ui->lastWallPrev != prevAcc ||
+            ui->lastWallMode != modalActive || std::abs(ui->lastWallBlend - ui->spaceBlend) > 0.005f) {
             sky(modalActive);
         }
-        if (!gpu.wallBmp || wallDirty) {
-            gpu.uploadBitmap(gpu.wallBmp.Get(), wallData.w, wallData.h, wallData.pixels.data(), gpu.wallBmp);
-            wallDirty = false;
+        if (!ui->gpu.wallBmp || ui->wallDirty) {
+            ui->gpu.uploadBitmap(ui->gpu.wallBmp.Get(), ui->wallData.w, ui->wallData.h, ui->wallData.pixels.data(), ui->gpu.wallBmp);
+            ui->wallDirty = false;
         }
-        bmp = gpu.wallBmp.Get();
+        bmp = ui->gpu.wallBmp.Get();
         if (useTrans)
-            opacity = std::clamp(0.36f * (float(settingsState.glassOpacity) / 68.f), 0.14f, 0.78f);
+            opacity = std::clamp(0.36f * (float(ui->settingsState.glassOpacity) / 68.f), 0.14f, 0.78f);
     }
 
     if (bmp)
         fillBitmap(ctx, r, rad, bmp, opacity);
-    if (modalActive && gpu.solid) {
-        float k = std::clamp(modalSpring.pos, 0.f, 1.f);
+    if (modalActive && ui->gpu.solid) {
+        float k = std::clamp(ui->modalSpring.pos, 0.f, 1.f);
         DWORD tint = scaleAlpha(usePreview ? 0x300e0d16 : (useTrans ? 0x1c100e14 : 0x2614121b), k);
-        gpu.solid->SetColor(colorFromARGB(tint));
-        ctx->FillRoundedRectangle(rr, gpu.solid.Get());
+        ui->gpu.solid->SetColor(colorFromARGB(tint));
+        ctx->FillRoundedRectangle(rr, ui->gpu.solid.Get());
     }
     float rimA = activeRimAlpha();
-    if (gpu.solid && rimA > 0.01f) {
-        gpu.solid->SetColor(colorFromARGB(scaleAlpha(0x38ffffff, rimA)));
-        ctx->DrawRoundedRectangle(rr, gpu.solid.Get(), 1.f);
+    if (ui->gpu.solid && rimA > 0.01f) {
+        ui->gpu.solid->SetColor(colorFromARGB(scaleAlpha(0x38ffffff, rimA)));
+        ctx->DrawRoundedRectangle(rr, ui->gpu.solid.Get(), 1.f);
     }
 }

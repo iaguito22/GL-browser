@@ -5,18 +5,21 @@
 namespace downloads {
 
 struct Item {
-    uint64_t id = 0;
+    int id = 0;
     wstring filename;
     wstring url;
     wstring path;
     int64_t received = 0;
     int64_t total = -1;
     int state = 0; // 0=in progress, 1=interrupted, 2=completed
+    bool resumable = false, cancelled = false;
+    const wchar_t *error = nullptr;
     ComPtr<ICoreWebView2DownloadOperation> op;
+    bool finished() const { return state != 0 && !resumable; }
 };
 
 static vector<Item> items;
-static uint64_t nextId = 1;
+static int nextId = 1;
 static ULONGLONG lastRedrawTick = 0;
 
 static wstring baseName(const wstring &p) {
@@ -43,15 +46,25 @@ static void maybeRedraw(bool force = false) {
     ULONGLONG now = GetTickCount64();
     if (force || now - lastRedrawTick >= 80) {
         lastRedrawTick = now;
-        redraw();
+        for (auto &w : windows) {
+            WindowScope scope(w.get());
+            redraw();
+        }
     }
 }
 
-static int findIndex(uint64_t id) {
+static int findIndex(int id) {
     for (int i = 0; i < int(items.size()); i++)
         if (items[i].id == id)
             return i;
     return -1;
+}
+
+static bool anyActive() {
+    for (const auto &it : items)
+        if (it.state == 0)
+            return true;
+    return false;
 }
 
 static float aggregateProgress() {
@@ -76,6 +89,53 @@ static float aggregateProgress() {
     return std::clamp(float(double(rec) / double(tot)), 0.02f, 1.f);
 }
 
+static void pulse(int id) {
+    ui->downloadClicked = id;
+    if (effectiveAnim()) {
+        ui->downloadPulse.snap(0);
+        ui->downloadPulse.vel = 38.f;
+        kickAnim();
+    }
+}
+
+static void refresh(int id, ICoreWebView2DownloadOperation *op, bool stateChanged) {
+    int index = findIndex(id);
+    if (index < 0)
+        return;
+    auto &item = items[index];
+    INT64 bytes = 0;
+    if (SUCCEEDED(op->get_BytesReceived(&bytes)))
+        item.received = bytes;
+    if (SUCCEEDED(op->get_TotalBytesToReceive(&bytes)))
+        item.total = bytes;
+    COREWEBVIEW2_DOWNLOAD_STATE state{};
+    if (stateChanged && SUCCEEDED(op->get_State(&state))) {
+        item.state = int(state);
+        BOOL canResume = FALSE;
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason{};
+        if (state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+            op->get_InterruptReason(&reason);
+            op->get_CanResume(&canResume);
+        }
+        item.cancelled = reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+        item.resumable = canResume && !item.cancelled;
+        LPWSTR path = nullptr;
+        if (SUCCEEDED(op->get_ResultFilePath(&path)) && path && *path) {
+            item.path = path;
+            item.filename = baseName(item.path);
+        }
+        CoTaskMemFree(path);
+        if (item.finished())
+            item.op.Reset();
+        if (state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED)
+            for (auto &w : windows) {
+                WindowScope scope(w.get());
+                pulse(id);
+            }
+    }
+    maybeRedraw(stateChanged);
+}
+
 static void attach(ICoreWebView2 *v) {
     if (!v)
         return;
@@ -84,7 +144,7 @@ static void attach(ICoreWebView2 *v) {
         return;
     EventRegistrationToken tok{};
     v4->add_DownloadStarting(
-        Callback<ICoreWebView2DownloadStartingEventHandler>(
+        routed<ICoreWebView2DownloadStartingEventHandler>(
             [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
                 ComPtr<ICoreWebView2DownloadOperation> op;
                 if (FAILED(args->get_DownloadOperation(&op)) || !op)
@@ -112,92 +172,74 @@ static void attach(ICoreWebView2 *v) {
                     if (it.filename.empty())
                         it.filename = L"Download";
                 }
-                INT64 tot = 0, rec = 0;
-                if (SUCCEEDED(op->get_TotalBytesToReceive(&tot)) && tot > 0)
-                    it.total = tot;
-                if (SUCCEEDED(op->get_BytesReceived(&rec)))
-                    it.received = rec;
-
-                uint64_t id = it.id;
+                const int id = it.id;
                 items.insert(items.begin(), std::move(it));
-                if (items.size() > 32)
-                    items.pop_back();
-
+                // Cap history without ever evicting an active or paused transfer.
+                if (items.size() > 32) {
+                    auto oldest = std::find_if(items.rbegin(), items.rend(), [](auto &i) { return i.finished(); });
+                    if (oldest != items.rend())
+                        items.erase(std::prev(oldest.base()));
+                }
                 EventRegistrationToken bt{}, st{};
-                op->add_BytesReceivedChanged(
-                    Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
-                        [id](ICoreWebView2DownloadOperation *sender, IUnknown *) -> HRESULT {
-                            int idx = findIndex(id);
-                            if (idx < 0)
-                                return S_OK;
-                            INT64 r = 0, t = 0;
-                            if (SUCCEEDED(sender->get_BytesReceived(&r)))
-                                items[idx].received = r;
-                            if (SUCCEEDED(sender->get_TotalBytesToReceive(&t)) && t > 0)
-                                items[idx].total = t;
-                            maybeRedraw(false);
-                            return S_OK;
-                        })
-                        .Get(),
-                    &bt);
-                op->add_StateChanged(
-                    Callback<ICoreWebView2StateChangedEventHandler>(
-                        [id](ICoreWebView2DownloadOperation *sender, IUnknown *) -> HRESULT {
-                            int idx = findIndex(id);
-                            if (idx < 0)
-                                return S_OK;
-                            COREWEBVIEW2_DOWNLOAD_STATE ds{};
-                            if (SUCCEEDED(sender->get_State(&ds))) {
-                                items[idx].state = ds == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED     ? 2
-                                                   : ds == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED ? 1
-                                                                                                   : 0;
-                                if (items[idx].state != 0)
-                                    items[idx].op.Reset();
-                            }
-                            LPWSTR rp = nullptr;
-                            if (SUCCEEDED(sender->get_ResultFilePath(&rp)) && rp) {
-                                items[idx].path = rp;
-                                items[idx].filename = baseName(items[idx].path);
-                                CoTaskMemFree(rp);
-                            }
-                            maybeRedraw(true);
-                            return S_OK;
-                        })
-                        .Get(),
-                    &st);
-                maybeRedraw(true);
+                op->add_BytesReceivedChanged(Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
+                    [id](auto *sender, IUnknown *) -> HRESULT {
+                        refresh(id, sender, false);
+                        return S_OK;
+                    }).Get(), &bt);
+                op->add_StateChanged(Callback<ICoreWebView2StateChangedEventHandler>(
+                    [id](auto *sender, IUnknown *) -> HRESULT {
+                        refresh(id, sender, true);
+                        return S_OK;
+                    }).Get(), &st);
+                ui->dlFirst = 0;
+                pulse(id);
+                refresh(id, op.Get(), true);
                 return S_OK;
             })
             .Get(),
         &tok);
 }
 
-static void openFile(int idx) {
-    if (idx < 0 || idx >= int(items.size()) || items[idx].path.empty())
+// Hits carry stable IDs. New downloads can arrive before the next paint.
+static void open(int id, bool reveal) {
+    int idx = findIndex(id);
+    if (idx < 0 || items[idx].state != 2)
         return;
-    ShellExecuteW(win, L"open", items[idx].path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-}
-
-static void showInFolder(int idx) {
-    if (idx < 0 || idx >= int(items.size()) || items[idx].path.empty())
-        return;
-    wstring arg = L"/select,\"" + items[idx].path + L"\"";
-    ShellExecuteW(win, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
-}
-
-static void cancel(int idx) {
-    if (idx < 0 || idx >= int(items.size()))
-        return;
-    if (items[idx].op) {
-        items[idx].op->Cancel();
-        items[idx].op.Reset();
+    const auto path = items[idx].path;
+    const wchar_t *error = nullptr;
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        error = L"File not found";
+    } else {
+        const auto args = L"/select,\"" + path + L"\"";
+        auto result = ShellExecuteW(ui->win, nullptr, reveal ? L"explorer.exe" : path.c_str(),
+                                    reveal ? args.c_str() : nullptr, nullptr, SW_SHOWNORMAL);
+        if (INT_PTR(result) <= 32)
+            error = L"Cannot open file";
     }
-    items[idx].state = 1;
+    idx = findIndex(id);
+    if (idx >= 0)
+        items[idx].error = error;
+    pulse(id);
     maybeRedraw(true);
 }
 
+static void control(int id, bool cancel) {
+    int idx = findIndex(id);
+    if (idx < 0 || !items[idx].op)
+        return;
+    auto op = items[idx].op;
+    if (cancel)
+        op->Cancel();
+    else if (items[idx].resumable)
+        op->Resume();
+    else
+        op->Pause();
+    pulse(id);
+    refresh(id, op.Get(), true);
+}
+
 static void clearFinished() {
-    items.erase(std::remove_if(items.begin(), items.end(), [](const Item &it) { return it.state != 0; }),
+    items.erase(std::remove_if(items.begin(), items.end(), [](const Item &it) { return it.finished(); }),
                 items.end());
     maybeRedraw(true);
 }

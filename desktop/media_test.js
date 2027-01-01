@@ -1,10 +1,11 @@
-// Local checks for both injected scripts. Run with node media_test.js.
+// Local checks for injected scripts. Run with node media_test.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const youtube = fs.readFileSync(path.join(__dirname, '../shared/youtube.js'), 'utf8');
+const light = fs.readFileSync(path.join(__dirname, 'youtube_light.js'), 'utf8');
 const links = fs.readFileSync(path.join(__dirname, 'webview.hpp'), 'utf8')
     .split('auto linkScript = LR"JS(')[1].split(')JS"')[0];
 
@@ -24,6 +25,7 @@ function page(url) {
         location: new URL(url),
         document: {querySelectorAll: () => [video], querySelector: () => null},
         addEventListener(name, fn) { (handlers[name] ??= []).push(fn); },
+        removeEventListener(name, fn) { handlers[name] = handlers[name].filter(f => f !== fn); },
         open(target) { context.opened = target; },
     };
     context.top = context.window = context;
@@ -79,3 +81,50 @@ assert.ok(play());
 video.preview = true;
 assert.ok(!play());
 console.log('ok  YouTube autoplay, manual play, previews, navigation, handoff and Glance');
+
+// YouTube reuses the same watch document when selecting another playlist entry.
+function enable(p) {
+    vm.runInNewContext(light, p.context)('Show', 'Hide');
+}
+enable(ordinary);
+assert.equal(ordinary.context.__glStopYouTubeLight, undefined);
+const watch = page('https://www.youtube.com/');
+const doc = watch.context.document;
+const below = {before(b) { this.previousElementSibling = b; }};
+let hidden = false;
+doc.documentElement = {
+    toggleAttribute(_, on) { hidden = on; },
+    removeAttribute() { hidden = false; },
+};
+doc.adoptedStyleSheets = [];
+doc.createElement = () => ({
+    setAttribute(k, v) { this[k] = v; },
+    getAttribute(k) { return this[k]; },
+    remove() { below.previousElementSibling = null; },
+});
+doc.querySelector = s => s.endsWith('#below') ? below : null;
+watch.context.CSSStyleSheet = class { replaceSync() {} };
+watch.context.ResizeObserver = class { disconnect() {} };
+enable(watch);
+assert.ok(!hidden && !below.previousElementSibling);
+function navigate(path) {
+    watch.context.location = new URL(path, 'https://www.youtube.com');
+    watch.fire('yt-navigate-finish');
+}
+navigate('/watch?v=one&list=test');
+const toggle = below.previousElementSibling;
+assert.ok(hidden && toggle.textContent === 'Show');
+toggle.onclick();
+watch.fire('yt-page-data-updated');
+enable(watch);
+assert.equal(doc.adoptedStyleSheets.length, 1);
+assert.ok(!hidden && toggle.textContent === 'Hide');
+navigate('/watch?v=two&list=test');
+assert.ok(hidden && toggle['aria-expanded'] === 'false');
+navigate('/results?search_query=test');
+assert.ok(!hidden && !below.previousElementSibling);
+navigate('/watch?v=three');
+watch.context.__glStopYouTubeLight();
+watch.fire('yt-navigate-finish');
+assert.ok(!hidden && !below.previousElementSibling && !doc.adoptedStyleSheets.length);
+console.log('ok  YouTube light mode, per-video reveal and cleanup');

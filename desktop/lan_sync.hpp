@@ -70,6 +70,8 @@ static Api api;
 static std::atomic<bool> running{false};
 static std::atomic<SocketT> listenSock{INVALID_SOCK};
 static HANDLE serverThread = nullptr;
+// Only the STA touches WindowState. The LAN worker posts to a live top-level HWND.
+static std::atomic<HWND> receiver{nullptr};
 static SRWLOCK lock = SRWLOCK_INIT;
 static int port = 0;
 static wstring authToken, localUrl, exportPath, importPath;
@@ -241,7 +243,7 @@ static DWORD WINAPI serverProc(LPVOID) {
             const char *body = req.data() + headerEnd + 4;
             size_t bodyLen = req.size() - (headerEnd + 4);
             if (bodyLen > 2 && body[0] == '{' && writeFileBytes(importPath, body, bodyLen)) {
-                PostMessageW(win, WM_GL_LAN_IMPORT, 0, 0);
+                PostMessageW(receiver.load(), WM_GL_LAN_IMPORT, 0, 0);
                 static constexpr char kOk[] = "{\"ok\":true}";
                 sendJson(c, "200 OK", kOk, sizeof(kOk) - 1);
             } else {

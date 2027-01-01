@@ -20,15 +20,15 @@ static float age() { return effectiveAnim() ? float(nowSec() - started) : 2.f; }
 
 static wstring addressHint() {
     if (active && page >= 2)
-        return wstring(T(L"Search with ")) + engNames[settingsState.searchEngine];
+        return wstring(T(L"Search with ")) + engNames[ui->settingsState.searchEngine];
     return T(L"Search or enter address");
 }
 
 static void previewFavorites() {
-    favs.clear();
+    ui->favs.clear();
     for (size_t i = 0; i < suggestions.size(); ++i)
         if (!(excluded & (U(1) << i)))
-            favs.push_back(suggestions[i]);
+            ui->favs.push_back(suggestions[i]);
 }
 
 static bool tick(double now) {
@@ -37,7 +37,7 @@ static bool tick(double now) {
     if (leaving && (!effectiveAnim() || now - leaving >= .22)) {
         leaving = 0;
         active = false;
-        selectedCornerIdx = -1;
+        ui->selectedCornerIdx = -1;
         enqueue(Event(52, excluded));
         return true;
     }
@@ -56,7 +56,7 @@ static void navigate(int action, int index) {
     } else {
         page = std::clamp(page + (action == Back ? -1 : 1), 0, 3);
         scroll = limit = 0.f;
-        focus = selectedCornerIdx = -1;
+        focus = ui->selectedCornerIdx = -1;
     }
     redraw();
     kickAnim();
@@ -77,11 +77,11 @@ static void logo(ID2D1DeviceContext *ctx, float x, float y, float r, float time)
     constexpr float pi = 3.14159265f;
     const float sweep = smooth(time / .70f);
     const float meridian = smooth((time - .25f) / .49f);
-    if (!gpu.d2dFactory || !gpu.solid || sweep <= 0.f)
+    if (!ui->gpu.d2dFactory || !ui->gpu.solid || sweep <= 0.f)
         return;
     ComPtr<ID2D1PathGeometry> path;
     ComPtr<ID2D1GeometrySink> pen;
-    if (FAILED(gpu.d2dFactory->CreatePathGeometry(&path)) || FAILED(path->Open(&pen)))
+    if (FAILED(ui->gpu.d2dFactory->CreatePathGeometry(&path)) || FAILED(path->Open(&pen)))
         return;
     auto arc = [&](float angle, float length, float rx) {
         for (int i = 0; i <= 80; ++i) {
@@ -104,17 +104,17 @@ static void logo(ID2D1DeviceContext *ctx, float x, float y, float r, float time)
     }
     if (FAILED(pen->Close()))
         return;
-    auto *brush = gpu.verticalGradient(0xfff6f1ff, 0, 0xffbba6ff, .5f);
+    auto *brush = ui->gpu.verticalGradient(0xfff6f1ff, 0, 0xffbba6ff, .5f);
     if (brush) {
         brush->SetStartPoint({x - r, y - r});
         brush->SetEndPoint({x + r, y + r});
-        ctx->DrawGeometry(path.Get(), brush, r * 8.f / 29.f, gpu.roundStroke.Get());
+        ctx->DrawGeometry(path.Get(), brush, r * 8.f / 29.f, ui->gpu.roundStroke.Get());
     }
 }
 
 static float hoverAmount(RectF r, int a, int i = 0) {
-    hits.push_back({r, a, i});
-    return glide(Ease::RowHover, 0x700000 + U(a) * 16 + U(i), r.Contains(mx / dpi, my / dpi) ? 1.f : 0.f);
+    ui->hits.push_back({r, a, i});
+    return glide(Ease::RowHover, 0x700000 + U(a) * 16 + U(i), r.Contains(ui->mx / ui->dpi, ui->my / ui->dpi) ? 1.f : 0.f);
 }
 static void check(ID2D1DeviceContext *ctx, float x, float y, bool on) {
     dot(ctx, x, y, 9.f, on ? lilac : 0x18ffffff);
@@ -136,7 +136,7 @@ static void layouts(ID2D1DeviceContext *ctx, RectF area) {
     const wchar_t *names[] = {T(L"Left"), T(L"Right"), T(L"Top")};
     float w = (area.Width - 24.f) / 3.f;
     for (int i = 0; i < 3; ++i) {
-        bool on = settingsState.tabLayout == i;
+        bool on = ui->settingsState.tabLayout == i;
         RectF r{area.X + (w + 12.f) * i, area.Y, w, 156.f};
         tile(ctx, r, ACT_SET_TAB_LAYOUT, i, on);
         float x = r.X + 14, y = r.Y + 16, sw = w - 28;
@@ -158,7 +158,7 @@ static void engines(ID2D1DeviceContext *ctx, RectF area) {
     float w = (area.Width - 12) * .5f;
     for (int i = 0; i < 4; i++) {
         RectF r{area.X + (i % 2) * (w + 12), area.Y + (i / 2) * 83, w, 71};
-        bool on = settingsState.searchEngine == i;
+        bool on = ui->settingsState.searchEngine == i;
         tile(ctx, r, ACT_SET_ENGINE, i, on);
         dot(ctx, r.X + 32, r.Y + 35, 17, 0x16ffffff);
         searchEngineIcon(ctx, i, r.X + 32, r.Y + 35, 22);
@@ -188,19 +188,19 @@ static float appearance(ID2D1DeviceContext *ctx, RectF area, RectF clip) {
     RectF trans{x, y, w, 34};
     hoverAmount(trans, ACT_SET_TRANSPARENCY);
     label(ctx, T(L"Window transparency"), trans, 14, white, true);
-    drawToggleSwitch(ctx, {x + w - 40, y + 7, 40, 21}, settingsState.transparency, ACT_SET_TRANSPARENCY);
+    drawToggleSwitch(ctx, {x + w - 40, y + 7, 40, 21}, ui->settingsState.transparency, ACT_SET_TRANSPARENCY);
     y += 46;
     box(ctx, {x, y, w, 38}, 11, 0x50000000);
     for (int i = 0; i < 2; ++i) {
         RectF r{x + 3 + i * w * .5f, y + 3, w * .5f - 6, 32};
-        bool on = settingsState.bgMode == i;
+        bool on = ui->settingsState.bgMode == i;
         float hot = hoverAmount(r, ACT_SET_BG_MODE, i);
         box(ctx, r, 9, on ? 0x32d4caff : scaleAlpha(0x10ffffff, hot));
         label(ctx, i ? T(L"Colors") : T(L"Transparent"), r, 13, on ? white : secondary, on, true);
     }
     y += 57;
     for (int i : {4, 0, 5, 6}) {
-        if (i == 4 && !settingsState.bgMode)
+        if (i == 4 && !ui->settingsState.bgMode)
             continue;
         auto &def = kSliders[i];
         int value = sliderValue(i);
@@ -208,43 +208,43 @@ static float appearance(ID2D1DeviceContext *ctx, RectF area, RectF clip) {
         label(ctx, std::to_wstring(value) + L"%", {x + w - 60, y, 60, 18}, 12.5f, lilac, true, false, 0,
               false, true);
         RectF slider{x + 5, y + 20, w - 10, 23};
-        settingsSliderRects[i] = slider;
+        ui->settingsSliderRects[i] = slider;
         drawSlider(ctx, slider, float(value - def.lo) / (def.hi - def.lo), i);
-        hits.push_back({{x, y + 18, w, 29}, ACT_SET_SLIDER, i});
+        ui->hits.push_back({{x, y + 18, w, 29}, ACT_SET_SLIDER, i});
         y += 56;
     }
     return std::max(y - area.Y, designerH);
 }
 
 static void paint(ID2D1DeviceContext *ctx, RectF card) {
-    if (width < 100 || height < 100)
+    if (ui->width < 100 || ui->height < 100)
         return;
-    hits.erase(
-        std::remove_if(hits.begin(), hits.end(), [](const Hit &h) { return h.action < 50 || h.action > 52; }),
-        hits.end());
-    size_t start = hits.size();
+    ui->hits.erase(
+        std::remove_if(ui->hits.begin(), ui->hits.end(), [](const Hit &h) { return h.action < 50 || h.action > 52; }),
+        ui->hits.end());
+    size_t start = ui->hits.size();
     float t = age(), reveal = smooth((t - .86f) / .56f);
     float opacity = leaving ? 1.f - smooth(float(nowSec() - leaving) / .22f) : reveal;
-    RectF window{0, 0, width, height};
+    RectF window{0, 0, ui->width, ui->height};
     if (reveal < 1.f) {
         box(ctx, window, 0, scaleAlpha(0xff100f19, 1.f - reveal));
-        glow(ctx, width * .5f, height * .5f, 370, scaleAlpha(0x535e49b1, 1.f - reveal));
+        glow(ctx, ui->width * .5f, ui->height * .5f, 370, scaleAlpha(0x535e49b1, 1.f - reveal));
     }
     // Soft light behind the first panel recedes when the live color editor opens.
     float light = glide(Ease::Page, 505, page == 0 ? 1.f : 0.f) * opacity;
     if (light > .002f) {
-        glow(ctx, width * .38f, height * .18f, height * .72f, scaleAlpha(0x66493796, light));
-        glow(ctx, width * .89f, height * .82f, height * .67f, scaleAlpha(0x5848378e, light));
-        glow(ctx, width * .84f, height * .14f, height * .48f, scaleAlpha(0x2933a6c9, light));
+        glow(ctx, ui->width * .38f, ui->height * .18f, ui->height * .72f, scaleAlpha(0x66493796, light));
+        glow(ctx, ui->width * .89f, ui->height * .82f, ui->height * .67f, scaleAlpha(0x5848378e, light));
+        glow(ctx, ui->width * .84f, ui->height * .14f, ui->height * .48f, scaleAlpha(0x2933a6c9, light));
     }
     float desiredW = page == 1 ? 740.f : 644.f;
     float desiredH = page == 1 ? 664.f : 408.f;
-    float w = std::min(width - 32, glide(Ease::Page, 501, desiredW));
-    float h = std::min(height - 48, glide(Ease::Page, 502, desiredH));
+    float w = std::min(ui->width - 32, glide(Ease::Page, 501, desiredW));
+    float h = std::min(ui->height - 48, glide(Ease::Page, 502, desiredH));
     float cx =
-        glide(Ease::Page, 503, std::clamp(card.X + card.Width * .5f, w * .5f + 16, width - w * .5f - 16));
-    float cy = std::clamp(card.Y + card.Height * .5f, h * .5f + 24, height - h * .5f - 24);
-    cx = std::clamp(cx, w * .5f + 16, width - w * .5f - 16);
+        glide(Ease::Page, 503, std::clamp(card.X + card.Width * .5f, w * .5f + 16, ui->width - w * .5f - 16));
+    float cy = std::clamp(card.Y + card.Height * .5f, h * .5f + 24, ui->height - h * .5f - 24);
+    cx = std::clamp(cx, w * .5f + 16, ui->width - w * .5f - 16);
     RectF panel{cx - w * .5f, cy - h * .5f, w, h};
     float pad = w < 540 ? 20.f : 34.f;
     float x = panel.X + pad, right = panel.GetRight() - pad, y = panel.Y, inner = right - x;
@@ -287,7 +287,7 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
             if (!shortPanel)
                 label(ctx, hint[page], {x, y + 105, inner, 24}, 14, secondary);
             ctx->PushAxisAlignedClip(clip.toD2D(), D2D1_ANTIALIAS_MODE_ALIASED);
-            size_t first = hits.size();
+            size_t first = ui->hits.size();
             float offset = glide(Ease::Page, 530 + page, scroll);
             RectF area{x, top - offset, inner, bottom - top};
             float used = 156;
@@ -299,8 +299,8 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
                 engines(ctx, area);
             if (page == 3)
                 favorites(ctx, area);
-            for (size_t j = first; j < hits.size(); j++)
-                hits[j].rect.Intersect(clip);
+            for (size_t j = first; j < ui->hits.size(); j++)
+                ui->hits[j].rect.Intersect(clip);
             ctx->PopAxisAlignedClip();
             limit = std::max(0.f, used - area.Height);
             scroll = std::min(scroll, limit);
@@ -323,18 +323,18 @@ static void paint(ID2D1DeviceContext *ctx, RectF card) {
         label(ctx, page == 3 ? T(L"Start browsing") : T(L"Continue"), {next.X + 4, fy, 119, 42}, 14, ink,
               true, true);
         glyph(ctx, L"\uE72A", right - 24 + hot * 3, fy + 21, 13, ink);
-        if (focus >= int(start) && focus < int(hits.size())) {
-            auto r = hits[focus].rect;
+        if (focus >= int(start) && focus < int(ui->hits.size())) {
+            auto r = ui->hits[focus].rect;
             box(ctx, {r.X - 3, r.Y - 3, r.Width + 6, r.Height + 6}, 10, 0, white);
         }
     }
     if (opacity < .65f || t < 1.38f || leaving)
-        hits.resize(start);
+        ui->hits.resize(start);
     float flight = smooth((t - .82f) / .52f);
     if (!leaving || opacity > .01f) {
         float r = 43.f + 4.f * smooth(t / .65f) - 37.f * flight;
-        float lx = width * .5f + (x + 11 - width * .5f) * flight,
-              ly = height * .5f + (y + 34 - height * .5f) * flight;
+        float lx = ui->width * .5f + (x + 11 - ui->width * .5f) * flight,
+              ly = ui->height * .5f + (y + 34 - ui->height * .5f) * flight;
         Fade exit(ctx, {lx - 60, ly - 60, 120, 120}, leaving ? opacity : 1.f, 18);
         logo(ctx, lx, ly, r, t);
     }

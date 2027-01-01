@@ -60,6 +60,20 @@ test "closed tabs ring stack obeys MAX_CLOSED and LIFO order" {
     assert valid(s)
 }
 
+test "removing the default folder keeps pinned tabs and can be undone" {
+    let s = fresh()
+    apply(mut s, 10, 0, "a.example")
+    apply(mut s, 5, 0, "")
+    let keep = active(s)
+    apply(mut s, 6, 0, "")
+    apply(mut s, 57, 1, "")
+    assert s.spaces[0].ungroup_pinned && !s.spaces[0].folded
+    assert s.spaces[0].tabs[0].pinned && active(s) == keep
+    assert !s.spaces[1].ungroup_pinned
+    apply(mut s, 57, 0, "")
+    assert !s.spaces[0].ungroup_pinned && valid(s)
+}
+
 test "folders CRUD and drag-and-drop preserve active tab" {
     let s = fresh()
     apply(mut s, 10, 0, "a.example")
@@ -447,6 +461,16 @@ test "subpixel text is opt-in and follows appearance reset" {
     assert s.settings.subpixel_text
     apply(mut s, 37, 0, "reset_appearance=1")
     assert !s.settings.subpixel_text && valid(s)
+}
+
+test "YouTube light mode is opt-in and independent of appearance" {
+    let s = fresh()
+    assert !s.settings.youtube_light
+    apply(mut s, 37, 0, "youtube_light=true")
+    apply(mut s, 37, 0, "reset_appearance=1")
+    assert s.settings.youtube_light
+    apply(mut s, 37, 0, "{\"youtube_light\":false}")
+    assert !s.settings.youtube_light && valid(s)
 }
 
 test "gradient positions, link preference and warm tab limit round trip" {

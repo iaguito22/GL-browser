@@ -58,13 +58,11 @@ struct RawImage {
     }
 };
 
-static GpuChrome gpu;
-
 extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.1.0";
+constexpr const wchar_t *GL_VERSION = L"0.1.2";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -81,6 +79,7 @@ constexpr UINT_PTR TIMER_EDGE = 41;
 constexpr UINT_PTR TIMER_STATS = 44;
 constexpr UINT_PTR TIMER_KEEP = 42;
 constexpr UINT_PTR TIMER_RESTORE = 43;
+constexpr UINT_PTR TIMER_FLOAT = 45;
 constexpr UINT_PTR TIMER_SCROLL_GUARD = 98;
 constexpr UINT WM_GL_LAN_IMPORT = WM_APP + 42;
 
@@ -92,6 +91,7 @@ constexpr U FLAG_REUSE = 16;
 constexpr U FLAG_TITLE_UPDATE = 32;
 constexpr U FLAG_SPLIT = 64;
 constexpr U FLAG_SETUP = 128;
+constexpr U FLAG_UNGROUP_PINNED = 256;
 
 // `mode` values. The others (10, 11, 19, 90, 92, 93) are flavours of the command bar.
 constexpr int MODE_ACTIONS = 90;
@@ -233,6 +233,7 @@ struct SettingsState {
     vector<int> bgPoints;
     int keepTabs = 1;
     bool glanceLinks = true;
+    bool youtubeLight = false;
     bool saveSettings = true;
     bool restoreTabs = true;
     bool subpixelText = false;
@@ -250,6 +251,7 @@ struct SettingsState {
     bool sidebarAutoReveal = true;
     int cornerRadius = 10;
     int hibernateSecs = 15;
+    int ramTargetMb = 900;
     int adblockLevel = 2;
     bool cosmeticFilter = true;
     bool blockRedirects = true;
@@ -290,6 +292,7 @@ static constexpr IntSetting kIntSettings[] = {
     {"sidebar_width", &SettingsState::sidebarWidth, 200, 320},
     {"corner_radius", &SettingsState::cornerRadius, 0, 20},
     {"hibernate_secs", &SettingsState::hibernateSecs, 0, 300},
+    {"ram_target_mb", &SettingsState::ramTargetMb, 0, 8192},
     {"adblock_level", &SettingsState::adblockLevel, 0, 2},
     {"search_engine", &SettingsState::searchEngine, 0, 3},
     {"tab_layout", &SettingsState::tabLayout, 0, 2},
@@ -305,6 +308,7 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"reduced_motion", &SettingsState::reducedMotion},
     {"compact_float_url", &SettingsState::compactFloatUrl},
     {"glance_links", &SettingsState::glanceLinks},
+    {"youtube_light", &SettingsState::youtubeLight},
     {"save_settings", &SettingsState::saveSettings},
     {"restore_tabs", &SettingsState::restoreTabs},
     {"subpixel_text", &SettingsState::subpixelText},
@@ -329,146 +333,7 @@ struct ContextItem {
     vector<ContextItem> children = {};
 };
 
-static HWND win = nullptr, panel = nullptr, edit = nullptr;
-static HWND splitPanel = nullptr, peekPanel = nullptr, findEdit = nullptr;
-static HFONT fieldFont = nullptr;
-static float dpi = 1.f, width = 0.f, height = 0.f, side = SIDE_W, offset = 0.f, limit = 0.f;
-static float scrollTarget = 0.f, scrollBarAlpha = 0.f, scrollThumbW = 2.5f;
-static double scrollLastSec = 0.0;
-static int space = 0, selected = -1, mode = 0, choice = 0, hover = -1, mx = -1, my = -1;
-static bool sidebar = true, blocking = true, folded = false, paused = false;
-static bool loading = false, canBack = false, canForward = false, failed = false;
-static bool glass = false, minimized = false;
-static vector<Page> tabs, favs, spaces, recent;
-static vector<FolderItem> folders;
-static vector<Hit> hits;
-static std::deque<Event> queue;
-static wstring folder, address, errorText;
-static U owner = 0, epoch = 0, blockedCount = 0;
-static bool flagSplit = false;
-static SettingsState settingsState;
-static U splitTabId = 0, splitEpoch = 0, splitScrollY = 0;
-static int splitRatio = 50, closedCount = 0;
-static wstring splitUrl;
-
-// Popover / overlay states.
-static bool shieldOpen = false;
-static bool downloadsOpen = false;
-static bool findOpen = false;
-static int findMatchCur = 0, findMatchTotal = 0;
-static wstring findLastQuery;
-static bool peekOpen = false;
-static U peekOwner = 0;
-static bool draggingPoint = false;
-static RectF pointCanvas{};
-static int pointOffsetX = 0, pointOffsetY = 0;
-static wstring peekUrl;
-static U peekEpoch = 0;
-static bool contextOpen = false;
-static RectF contextRect{};
-static vector<ContextItem> contextItems;
-static vector<vector<ContextItem>> contextParents;
-static int menuFirst = 0, menuFocus = -1, menuRows = 0;
-static bool audioPlaying = false, audioMuted = false;
-static bool taken = false, runtimeSubpixel = false;
-struct Playback {
-    U tab, url, ms;
-    bool playing, muted;
-};
-static Playback pendingPlayback{};
-static int currentZoomPct = 100;
-static float historyOffset = 0.f, historyScrollTarget = 0.f, historyScrollBarAlpha = 0.f;
-static float historyLimit = 0.f;
-static double historyScrollLastSec = 0.0;
-
-// Settings UI state.
-static int settingsCat = 0;
-static int activeSlider = -1;
-static RectF settingsRect{};
-static RectF settingsSliderRects[11] = {};
-static float settingsOffset = 0.f, settingsScrollTarget = 0.f, settingsLimit = 0.f;
-static float settingsScrollBarAlpha = 0.f;
-static double settingsScrollLastSec = 0.0;
-
-// Appearance Studio interactive Corner Color Picker state.
-static int selectedCornerIdx = -1;
-static bool draggingPickerSV = false;
-static bool draggingPickerHue = false;
-static RectF pickerSVRect{};
-static RectF pickerHueRect{};
-static float pickerH = 220.f, pickerS = 0.45f, pickerV = 0.35f;
-static vector<DWORD> lastBgKey;
-static vector<uint32_t> prevBgPixels;
-static vector<uint32_t> targetBgPixels;
-static vector<uint32_t> blendBgPixels;
-static float bgFade = 1.f;
-
-// Sidebar / top-bar auto-reveal overlay when collapsed.
-static bool autoRevealing = false;
-static bool topEdgeHover = false;
-static Spring topEdgeSpring{0.f, 0.f, 0.f, 130.f, 23.f}; // 0..1, slow enough to watch the handle open
-constexpr float TOP_GRAB = 22.f;                          // DIPs of frame to drag the window by
-static bool autoRevealTimerArmed = false;
-
-// Drag-and-drop tab reordering state.
-static bool dragPending = false, draggingTab = false;
-static int dragFromIdx = -1;
-static U dragTabId = 0;
-static float dragGrab = 0.f;
-static int dragAction = 0;
-static int dragStartX = 0, dragStartY = 0;
-static int dragDropTo = -1;
-static bool dragDropPinned = false;
-static U dragDropFolder = 0;
-static float dragInsertAt = -1.f; // DIPs along the tab strip (y in sidebars, x in the top bar)
-static wstring dragLabel, dragHost;
-
-// Split View divider dragging state.
-static bool draggingSplit = false;
-static float splitDividerX = 0.f;
-static float splitHoverAlpha = 0.f;
-
-static ComPtr<ICoreWebView2Environment> env;
-static ComPtr<ICoreWebView2Controller> controller, splitController, peekController;
-static ComPtr<ICoreWebView2> web, splitWeb, peekWeb;
-static RawImage previewData[2]; // blurred stand-ins for the primary and split pages while a modal is open
-static bool previewDirty = false;
-static RawImage wallData;
-static bool wallDirty = false;
-static bool covering = false; // a tab that is opening again shows its picture
-static RawImage coverData;
-static bool creating = false, creatingSplit = false, creatingPeek = false;
-static bool initializing = false, reveal = true;
-static int pendingCaptures = 0;
-static U blurToken = 0;
-static bool isViewSuspended = false;
-
-// High-refresh QPC animation state (0% idle CPU when settled).
-static LARGE_INTEGER qpcFreq{};
-static double lastQpcSec = 0.0;
-static bool animEnabled = true, animActive = false, animAgain = false, modalClosing = false;
-static Spring sideSpring{SIDE_W, 0.f, SIDE_W, 420.f, 40.f, 0.35f};
-static Spring topBarSpring{0.f, 0.f, 0.f, 460.f, 40.f, 0.25f};
-static Spring modalSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.004f};
-static Spring rowSpring{0.f, 0.f, 0.f, 480.f, 38.f, 0.003f};
-static Spring tabPillSpring{0.f, 0.f, 0.f, 460.f, 38.f, 0.25f};
-static Spring popSpring{0.f, 0.f, 0.f, 620.f, 44.f, 0.004f};
-static vector<Spring> hTabWidthSprings;
-static Spring settingsCatSpring{0.f, 0.f, 0.f, 520.f, 42.f, 0.004f};
-static bool tabPillValid = false;
-static int lastTabLayoutMode = 0;
-static float spaceBlend = 1.f;
-static int prevColorSpace = 0;
-static float favHover[8] = {};
-static float trafficHover = 0.f;
-static float breathPhase = 0.f;
-static int breathsLeft = 0;
-static bool caretOn = true;
-static bool systemLoop = false; // Windows is moving or resizing the window
-static bool animDirty = false; // a repaint is owed on the next animation frame
-static int lastWallSpace = -1, lastWallPrev = -1;
-static bool lastWallMode = false;
-static float lastWallBlend = -1.f;
+#include "window_state.hpp"
 
 static double nowSec() {
     if (!qpcFreq.QuadPart)
@@ -477,68 +342,51 @@ static double nowSec() {
     QueryPerformanceCounter(&c);
     return double(c.QuadPart) / double(qpcFreq.QuadPart);
 }
-static int px(float n) { return int(std::round(n * dpi)); }
-static bool current() { return selected >= 0 && selected < int(tabs.size()); }
-static bool effectiveAnim() { return animEnabled && !settingsState.reducedMotion; }
+static int px(float n) { return int(std::round(n * ui->dpi)); }
+static bool current() { return ui->selected >= 0 && ui->selected < int(ui->tabs.size()); }
+static bool effectiveAnim() { return ui->animEnabled && !ui->settingsState.reducedMotion; }
 
-// Values that ease towards a target, keyed by what they animate. One that is not asked for during a frame is
-// forgotten, so whatever appears later starts again at `from`.
-enum class Ease : U { Toggle = 1, Segment, Thumb, Group, Page, RowY, RowIn, RowHover, DragShift };
-struct Glide {
-    U key;
-    float pos, target;
-    bool used;
-};
-// Position, rounding and holes of one page window. WebView2 relayouts are expensive, so only changes are applied.
-struct PaneState {
-    RECT at{};
-    vector<int> shape;
-};
-static PaneState panelState; // of `panel`, which changes with the tab
-
-static vector<Glide> glides;
 static float glide(Ease kind, U id, float target, float from) {
     if (!effectiveAnim())
         return target;
     const U key = U(kind) << 56 ^ id;
-    for (auto &g : glides)
+    for (auto &g : ui->glides)
         if (g.key == key) {
             g.target = target;
             g.used = true;
             return g.pos;
         }
-    glides.push_back({key, from, target, true});
+    ui->glides.push_back({key, from, target, true});
     return from;
 }
 static float glide(Ease kind, U id, float target) { return glide(kind, id, target, target); }
 static bool glidesMoving() {
-    return std::any_of(glides.begin(), glides.end(), [](const Glide &g) { return g.pos != g.target; });
+    return std::any_of(ui->glides.begin(), ui->glides.end(), [](const Glide &g) { return g.pos != g.target; });
 }
 static void stepGlides(float dt) {
     const float k = 1.f - expf(-17.f * dt);
-    for (auto &g : glides) {
+    for (auto &g : ui->glides) {
         g.pos += (g.target - g.pos) * k;
         if (std::abs(g.target - g.pos) < 0.004f)
             g.pos = g.target;
     }
 }
 static void endGlideFrame() {
-    glides.erase(std::remove_if(glides.begin(), glides.end(), [](const Glide &g) { return !g.used; }), glides.end());
-    for (auto &g : glides)
+    ui->glides.erase(std::remove_if(ui->glides.begin(), ui->glides.end(), [](const Glide &g) { return !g.used; }), ui->glides.end());
+    for (auto &g : ui->glides)
         g.used = false;
 }
-static bool isHorizontal() { return settingsState.tabLayout == 2; }
-static bool isRightSidebar() { return settingsState.tabLayout == 1; }
-static bool isSidebarLayout() { return settingsState.tabLayout != 2; }
-static float activeSidebarWidth() { return float(std::clamp(settingsState.sidebarWidth, 200, 320)); }
-static float sidebarOriginX() { return isRightSidebar() ? std::max(0.f, width - side) : 0.f; }
-static float activeCornerRadius() { return float(std::clamp(settingsState.cornerRadius, 0, 20)); }
-static float activeCardPadding() { return float(std::clamp(settingsState.cardPadding, 0, 16)); }
-static float activeRimAlpha() { return float(std::clamp(settingsState.rimOpacity, 0, 100)) / 100.f; }
-static float activeBlurSigma() { return float(std::clamp(settingsState.overlayBlur, 0, 32)); }
-static bool isTransparentEnabled() { return glass && settingsState.transparency; }
-static double hexCopiedUntilSec = 0.0, urlCopiedUntilSec = 0.0;
-static U copiedTab = 0;
+static bool isHorizontal() { return ui->settingsState.tabLayout == 2; }
+static bool isRightSidebar() { return ui->settingsState.tabLayout == 1; }
+static bool isSidebarLayout() { return ui->settingsState.tabLayout != 2; }
+static float activeSidebarWidth() { return float(std::clamp(ui->settingsState.sidebarWidth, 200, 320)); }
+static float sidebarOriginX() { return isRightSidebar() ? std::max(0.f, ui->width - ui->side) : 0.f; }
+static float sidebarEdgeX() { return isRightSidebar() ? std::max(0.f, ui->width - ui->side) : ui->side; }
+static float activeCornerRadius() { return float(std::clamp(ui->settingsState.cornerRadius, 0, 20)); }
+static float activeCardPadding() { return float(std::clamp(ui->settingsState.cardPadding, 0, 16)); }
+static float activeRimAlpha() { return float(std::clamp(ui->settingsState.rimOpacity, 0, 100)) / 100.f; }
+static float activeBlurSigma() { return float(std::clamp(ui->settingsState.overlayBlur, 0, 32)); }
+static bool isTransparentEnabled() { return ui->glass && ui->settingsState.transparency; }
 
 static bool parseHexRGB(const std::string &raw, DWORD &outRgb) {
     size_t s = 0;
@@ -655,15 +503,15 @@ static bool hostInList(const wstring &rawHost, const vector<wstring> &list) {
     wstring h = normalizeHost(rawHost);
     return std::any_of(list.begin(), list.end(), [&](const wstring &e) { return hostMatchesPattern(h, e); });
 }
-static bool isAllowlisted(const wstring &rawHost) { return hostInList(rawHost, settingsState.allowlist); }
-static bool currentPageAllowlisted() { return current() && isAllowlisted(tabs[selected].host); }
-static bool isNightShadeHost(const wstring &rawHost) { return hostInList(rawHost, settingsState.nightShadeHosts); }
-static bool currentPageNightShade() { return current() && isNightShadeHost(tabs[selected].host); }
+static bool isAllowlisted(const wstring &rawHost) { return hostInList(rawHost, ui->settingsState.allowlist); }
+static bool currentPageAllowlisted() { return current() && isAllowlisted(ui->tabs[ui->selected].host); }
+static bool isNightShadeHost(const wstring &rawHost) { return hostInList(rawHost, ui->settingsState.nightShadeHosts); }
+static bool currentPageNightShade() { return current() && isNightShadeHost(ui->tabs[ui->selected].host); }
 static int zoomPctForHost(const wstring &rawHost) {
-    if (rawHost.empty() || settingsState.zooms.empty())
+    if (rawHost.empty() || ui->settingsState.zooms.empty())
         return 100;
     wstring h = normalizeHost(rawHost);
-    for (const auto &z : settingsState.zooms) {
+    for (const auto &z : ui->settingsState.zooms) {
         if (normalizeHost(z.host) == h)
             return std::clamp(z.pct, 50, 200);
     }
@@ -674,7 +522,7 @@ static void setLocalZoomPct(const wstring &rawHost, int pct) {
     if (h.empty())
         return;
     pct = std::clamp(pct, 50, 200);
-    auto &zs = settingsState.zooms;
+    auto &zs = ui->settingsState.zooms;
     zs.erase(std::remove_if(zs.begin(), zs.end(), [&](const DomainZoom &z) { return normalizeHost(z.host) == h; }),
              zs.end());
     if (pct != 100 && zs.size() < 64)
@@ -684,7 +532,7 @@ static void toggleLocalNightShade(const wstring &rawHost) {
     wstring h = normalizeHost(rawHost);
     if (h.empty())
         return;
-    auto &ns = settingsState.nightShadeHosts;
+    auto &ns = ui->settingsState.nightShadeHosts;
     auto it = std::find_if(ns.begin(), ns.end(), [&](const wstring &s) { return normalizeHost(s) == h; });
     if (it != ns.end())
         ns.erase(it);
@@ -692,62 +540,63 @@ static void toggleLocalNightShade(const wstring &rawHost) {
         ns.push_back(h);
 }
 static bool splitActive() {
-    return flagSplit && splitTabId != 0 && !splitUrl.empty() && current() && tabs[selected].id != splitTabId;
+    return ui->flagSplit && ui->splitTabId != 0 && !ui->splitUrl.empty() && current() && ui->tabs[ui->selected].id != ui->splitTabId;
 }
-static bool popoverOpen() { return shieldOpen || downloadsOpen || contextOpen; }
+static bool popoverOpen() { return ui->shieldOpen || ui->downloadsOpen || ui->contextOpen; }
 static bool isSettingsUrl(const wstring &u) { return u == L"gl://settings"; }
-static bool settingsTabActive() { return current() && isSettingsUrl(tabs[selected].url); }
+static bool settingsTabActive() { return current() && isSettingsUrl(ui->tabs[ui->selected].url); }
 // The Settings page is on screen and takes the input.
-static bool settingsOpen() { return !mode && !taken && settingsTabActive(); }
-static bool chromeShown() { return sidebar || (autoRevealing && settingsState.sidebarAutoReveal); }
+static bool settingsOpen() { return !ui->mode && !ui->taken && settingsTabActive(); }
+static bool chromeShown() { return ui->sidebar || (ui->autoRevealing && ui->settingsState.sidebarAutoReveal); }
+static bool sidebarEdgeShown() { return isSidebarLayout() && chromeShown() && !ui->mode; }
 // The native EDIT that owns the keyboard, or null when no text field is on screen.
 static HWND activeField() {
-    if (mode)
-        return edit;
-    return findOpen ? findEdit : nullptr;
+    if (ui->mode)
+        return ui->edit;
+    return ui->findOpen ? ui->findEdit : nullptr;
 }
 static bool compactFloatPillVisible() {
-    return isSidebarLayout() && settingsState.compactFloatUrl && !sidebar && !autoRevealing && !mode && !findOpen;
+    return isSidebarLayout() && ui->settingsState.compactFloatUrl && !ui->sidebar && !ui->autoRevealing && !ui->mode && !ui->findOpen;
 }
 // Neither maximised nor snapped, so Windows rounds the corners.
-static bool windowFloating() { return !IsZoomed(win) && !IsWindowArranged(win); }
+static bool windowFloating() { return !IsZoomed(ui->win) && !IsWindowArranged(ui->win); }
 static float cardRadius() { return chromeShown() ? activeCornerRadius() : windowFloating() ? 7.f : 0.f; }
 // Page area in DIPs, shared by the native panels and everything painted around them.
 static RectF cardRect(bool viewport = false) {
     float pad = activeCardPadding(), top = pad;
     // Transient chrome clips the live child HWND instead of resizing Chromium every frame.
-    if (viewport && !sidebar) {
-        if (findOpen && !mode)
+    if (viewport && !ui->sidebar) {
+        if (ui->findOpen && !ui->mode)
             top = pad + 40.f;
-        else if (!isHorizontal() && settingsState.compactFloatUrl)
+        else if (!isHorizontal() && ui->settingsState.compactFloatUrl)
             top = pad + 32.f;
-        return {pad, top, std::max(1.f, width - 2*pad), std::max(1.f, height - top - pad)};
+        return {pad, top, std::max(1.f, ui->width - 2*pad), std::max(1.f, ui->height - top - pad)};
     }
     if (isHorizontal())
-        top = findOpen && !mode ? topBarSpring.pos + 40.f + pad * 0.5f : std::max(pad, topBarSpring.pos);
-    else if (findOpen && !mode)
+        top = ui->findOpen && !ui->mode ? ui->topBarSpring.pos + 40.f + pad * 0.5f : std::max(pad, ui->topBarSpring.pos);
+    else if (ui->findOpen && !ui->mode)
         top = 40.f + pad;
     else if (compactFloatPillVisible())
         top = 32.f + pad;
     else
-        top = pad + (std::max(pad, TOP_GRAB) - pad) * topEdgeSpring.pos;
-    float left = isHorizontal() || isRightSidebar() ? pad : side;
-    float right = isRightSidebar() ? width - side : width - pad;
-    return {left, top, std::max(1.f, right - left), std::max(1.f, height - top - pad)};
+        top = pad + (std::max(pad, ui->TOP_GRAB) - pad) * ui->topEdgeSpring.pos;
+    float left = isHorizontal() || isRightSidebar() ? pad : ui->side;
+    float right = isRightSidebar() ? ui->width - ui->side : ui->width - pad;
+    return {left, top, std::max(1.f, right - left), std::max(1.f, ui->height - top - pad)};
 }
 // Splits a page area into the primary and secondary panes.
 static void splitPanes(const RectF &card, RectF &a, RectF &b) {
     float avail = std::max(2.f, card.Width - SPLIT_GAP);
     a = b = card;
-    a.Width = std::max(1.f, avail * float(std::clamp(splitRatio, 25, 75)) / 100.f);
+    a.Width = std::max(1.f, avail * float(std::clamp(ui->splitRatio, 25, 75)) / 100.f);
     b.X = a.GetRight() + SPLIT_GAP;
     b.Width = std::max(1.f, avail - a.Width);
 }
 static RectF pixelAligned(const RectF &r) {
-    return {px(r.X) / dpi, px(r.Y) / dpi, (px(r.GetRight()) - px(r.X)) / dpi, (px(r.GetBottom()) - px(r.Y)) / dpi};
+    return {px(r.X) / ui->dpi, px(r.Y) / ui->dpi, (px(r.GetRight()) - px(r.X)) / ui->dpi, (px(r.GetBottom()) - px(r.Y)) / ui->dpi};
 }
 static float peekRadius() {
-    return px(std::clamp(activeCornerRadius() + 3.f, 10.f, 18.f)) / dpi;
+    return px(std::clamp(activeCornerRadius() + 3.f, 10.f, 18.f)) / ui->dpi;
 }
 // Room at the left of the sheet for two floating controls.
 static RectF peekRect() {
@@ -759,34 +608,34 @@ static RectF peekRect() {
 static void kickAnim();
 // Repaints at the monitor's pace, however fast the mouse reports. WM_PAINT covers the loops pump() does not run.
 static void redraw() {
-    if (!win)
+    if (!ui->win)
         return;
-    if (systemLoop || minimized || !IsWindowVisible(win)) {
-        InvalidateRect(win, nullptr, FALSE);
+    if (ui->systemLoop || ui->minimized || !IsWindowVisible(ui->win)) {
+        InvalidateRect(ui->win, nullptr, FALSE);
     } else {
-        animDirty = true;
+        ui->animDirty = true;
         kickAnim();
     }
 }
-static void enqueue(Event e) { queue.push_back(std::move(e)); }
+static void enqueue(Event e) { ui->queue.push_back(std::move(e)); }
 static void sendSetting(const wstring &kv) { enqueue(Event(37, 0, kv)); }
 static void sendSetting(int SettingsState::*field) {
     for (const auto &e : kIntSettings)
         if (e.field == field)
-            sendSetting(wstring(e.key, e.key + strlen(e.key)) + L"=" + std::to_wstring(settingsState.*field));
+            sendSetting(wstring(e.key, e.key + strlen(e.key)) + L"=" + std::to_wstring(ui->settingsState.*field));
 }
 static void setSetting(int SettingsState::*field, int value) {
     for (const auto &e : kIntSettings)
         if (e.field == field)
-            settingsState.*field = std::clamp(value, e.lo, e.hi);
+            ui->settingsState.*field = std::clamp(value, e.lo, e.hi);
     sendSetting(field);
     redraw();
 }
 static void toggleSetting(bool SettingsState::*field) {
-    settingsState.*field = !(settingsState.*field);
+    ui->settingsState.*field = !(ui->settingsState.*field);
     for (const auto &e : kBoolSettings)
         if (e.field == field)
-            sendSetting(wstring(e.key, e.key + strlen(e.key)) + (settingsState.*field ? L"=true" : L"=false"));
+            sendSetting(wstring(e.key, e.key + strlen(e.key)) + (ui->settingsState.*field ? L"=true" : L"=false"));
     redraw();
 }
 static void trimWorkingSet() {
@@ -795,7 +644,7 @@ static void trimWorkingSet() {
 static void updateAnimPref() {
     BOOL b = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &b, 0);
-    animEnabled = b != FALSE;
+    ui->animEnabled = b != FALSE;
 }
 
 // Lightweight zero-dep JSON parser for Blood's Settings object (row kind 45).
@@ -932,34 +781,34 @@ static void parseSettingsJson(const std::string &j) {
         for (const auto &e : kIntSettings) {
             int v = 0;
             if (key == e.key && readJsonInt(j, i, v)) {
-                settingsState.*e.field = std::clamp(v, e.lo, e.hi);
+                ui->settingsState.*e.field = std::clamp(v, e.lo, e.hi);
                 return;
             }
         }
         for (const auto &e : kBoolSettings)
-            if (key == e.key && readJsonBool(j, i, settingsState.*e.field))
+            if (key == e.key && readJsonBool(j, i, ui->settingsState.*e.field))
                 return;
         if (key == "bg_colors") {
-            settingsState.bgColors.clear();
+            ui->settingsState.bgColors.clear();
             readJsonArray(j, i, [&] {
                 std::string item;
                 DWORD rgb = 0;
-                if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) && settingsState.bgColors.size() < 4)
-                    settingsState.bgColors.push_back(rgb);
+                if (readJsonStr(j, i, item) && parseHexRGB(item, rgb) && ui->settingsState.bgColors.size() < 4)
+                    ui->settingsState.bgColors.push_back(rgb);
             });
         } else if (key == "bg_points") {
-            settingsState.bgPoints.clear();
+            ui->settingsState.bgPoints.clear();
             readJsonArray(j, i, [&] {
                 int n;
-                if (readJsonInt(j, i, n) && settingsState.bgPoints.size() < 8)
-                    settingsState.bgPoints.push_back(std::clamp(n, 0, 1000));
+                if (readJsonInt(j, i, n) && ui->settingsState.bgPoints.size() < 8)
+                    ui->settingsState.bgPoints.push_back(std::clamp(n, 0, 1000));
             });
         } else if (key == "allowlist") {
-            readHosts(settingsState.allowlist);
+            readHosts(ui->settingsState.allowlist);
         } else if (key == "night_shade_hosts") {
-            readHosts(settingsState.nightShadeHosts);
+            readHosts(ui->settingsState.nightShadeHosts);
         } else if (key == "zooms") {
-            settingsState.zooms.clear();
+            ui->settingsState.zooms.clear();
             readJsonArray(j, i, [&] {
                 std::string host;
                 int pct = 100;
@@ -968,7 +817,7 @@ static void parseSettingsJson(const std::string &j) {
                         skipJsonVal(j, i);
                 });
                 if (!host.empty())
-                    settingsState.zooms.push_back(
+                    ui->settingsState.zooms.push_back(
                         {wide(reinterpret_cast<Bytes>(host.data()), host.size()), std::clamp(pct, 50, 200)});
             });
         } else {
@@ -1005,8 +854,7 @@ static void syncMemoryTarget();
 static void toggleAudioMute(int tab);
 static void goHistory(int dir);
 constexpr int ACT_WEB_COMMAND = 301, ACT_WEB_GLANCE = 302, ACT_SUBMENU = 303, ACT_MENU_BACK = 304;
-static ComPtr<ICoreWebView2Deferral> menuDeferral;
-static ComPtr<ICoreWebView2ContextMenuRequestedEventArgs> menuRequest;
+
 static void openContextMenu(float x, float y, vector<ContextItem> items);
 static void openSpaceContextMenu(int spaceIdx, float x, float y);
 static void closeContextMenu();
@@ -1016,10 +864,10 @@ static void keyEvent(UINT key) {
     enqueue(Event(40, key + (shift ? 256 : 0)));
 }
 static void report(const wchar_t *message) {
-    failed = true;
-    loading = false;
-    errorText = message;
-    if (panel)
-        ShowWindow(panel, SW_HIDE);
+    ui->failed = true;
+    ui->loading = false;
+    ui->errorText = message;
+    if (ui->panel)
+        ShowWindow(ui->panel, SW_HIDE);
     redraw();
 }

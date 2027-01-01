@@ -165,7 +165,7 @@ struct GpuChrome {
             D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
                 D2D1_BITMAP_OPTIONS_NONE,
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.f * curDpi, 96.f * curDpi);
+                96.f, 96.f);
             if (FAILED(d2dCtx->CreateBitmapFromDxgiSurface(surf.Get(), &bp, &blurSrcBmp)))
                 return false;
             blurSrcW = curW;
@@ -202,14 +202,17 @@ struct GpuChrome {
         slot.dipW = wDip;
         slot.dipH = hDip;
         blurEffect->SetInput(0, blurSrcBmp.Get());
-        blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma);
+        blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma * curDpi);
         d2dCtx->SetTarget(slot.outBmp.Get());
         d2dCtx->SetDpi(96.f, 96.f);
-        d2dCtx->SetTransform(D2D1::Matrix3x2F::Scale(0.5f * curDpi, 0.5f * curDpi));
+        d2dCtx->SetTransform(D2D1::Matrix3x2F::Scale(0.5f, 0.5f));
         d2dCtx->BeginDraw();
         d2dCtx->Clear(D2D1::ColorF(0, 0, 0, 0));
         d2dCtx->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        D2D1_RECT_F srcRect = D2D1::RectF(xDip, yDip, xDip + wDip, yDip + hDip);
+        // Effects read the copied swap chain in physical pixels. Keep the
+        // sampled rectangle aligned with its menu at fractional display scales.
+        D2D1_RECT_F srcRect = D2D1::RectF(xDip * curDpi, yDip * curDpi,
+                                           (xDip + wDip) * curDpi, (yDip + hDip) * curDpi);
         d2dCtx->DrawImage(blurEffect.Get(), D2D1::Point2F(0.f, 0.f), srcRect,
                           D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         HRESULT hr = d2dCtx->EndDraw();

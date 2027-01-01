@@ -49,6 +49,7 @@ pub struct Space {
     folders: Vec<Folder> = []
     selected: u64 = 0
     folded: bool = false
+    ungroup_pinned: bool = false
 }
 
 @derive(std.Json)
@@ -65,6 +66,7 @@ pub struct Settings {
     bg_colors: Vec<str> = []
     bg_points: Vec<u64> = [] // pairs of x,y in thousandths
     keep_tabs: u64 = 1
+    youtube_light: bool = false
     glance_links: bool = true
     save_settings: bool = true
     restore_tabs: bool = true
@@ -83,6 +85,7 @@ pub struct Settings {
     sidebar_auto_reveal: bool = true
     corner_radius: u64 = 10
     hibernate_secs: u64 = 15
+    ram_target_mb: u64 = 900
     adblock_level: u64 = 2
     cosmetic_filter: bool = true
     block_redirects: bool = true
@@ -494,6 +497,7 @@ pub fn clamp_settings(mut st: Settings) {
     st.sidebar_width = std.num.clamp(st.sidebar_width, 200u64, 320u64)
     st.corner_radius = std.num.clamp(st.corner_radius, 0u64, 20u64)
     st.hibernate_secs = std.num.clamp(st.hibernate_secs, 0u64, 300u64)
+    st.ram_target_mb = std.num.clamp(st.ram_target_mb, 0u64, 8192u64)
     st.adblock_level = std.num.clamp(st.adblock_level, 0u64, 2u64)
     st.search_engine = std.num.clamp(st.search_engine, 0u64, 3u64)
     st.tab_layout = std.num.clamp(st.tab_layout, 0u64, 2u64)
@@ -544,6 +548,9 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
         "keep_tabs" => {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.keep_tabs = std.num.clamp(n, 0u64, 3u64)
+        },
+        "youtube_light" => {
+            s.settings.youtube_light = parse_bool_val(v) ?? return false
         },
         "glance_links" => {
             let b = parse_bool_val(v) ?? return false
@@ -624,6 +631,10 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.hibernate_secs = std.num.clamp(n, 0u64, 300u64)
         },
+        "ram_target_mb" => {
+            let n = std.num.parse_u64(v) ?? return false
+            s.settings.ram_target_mb = std.num.clamp(n, 0u64, 8192u64)
+        },
         "adblock_level" => {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.adblock_level = std.num.clamp(n, 0u64, 2u64)
@@ -683,6 +694,7 @@ priv struct SettingsPatch {
     bg_colors: Option<Vec<str>> = .None
     bg_points: Option<Vec<u64>> = .None
     keep_tabs: Option<u64> = .None
+    youtube_light: Option<bool> = .None
     glance_links: Option<bool> = .None
     save_settings: Option<bool> = .None
     restore_tabs: Option<bool> = .None
@@ -701,6 +713,7 @@ priv struct SettingsPatch {
     sidebar_auto_reveal: Option<bool> = .None
     corner_radius: Option<u64> = .None
     hibernate_secs: Option<u64> = .None
+    ram_target_mb: Option<u64> = .None
     adblock_level: Option<u64> = .None
     cosmetic_filter: Option<bool> = .None
     block_redirects: Option<bool> = .None
@@ -761,6 +774,7 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     }
     if patch.bg_points is .Some(points) { s.settings.bg_points = move points }
     if patch.keep_tabs is .Some(v) { s.settings.keep_tabs = v }
+    if patch.youtube_light is .Some(v) { s.settings.youtube_light = v }
     if patch.glance_links is .Some(v) { s.settings.glance_links = v }
     if patch.save_settings is .Some(v) { s.settings.save_settings = v }
     if patch.restore_tabs is .Some(v) { s.settings.restore_tabs = v }
@@ -782,6 +796,7 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.sidebar_auto_reveal is .Some(v) { s.settings.sidebar_auto_reveal = v }
     if patch.corner_radius is .Some(v) { s.settings.corner_radius = v }
     if patch.hibernate_secs is .Some(v) { s.settings.hibernate_secs = v }
+    if patch.ram_target_mb is .Some(v) { s.settings.ram_target_mb = v }
     if patch.adblock_level is .Some(v) {
         s.settings.adblock_level = v
         s.blocking = std.num.clamp(v, 0u64, 2u64) > 0

@@ -17,9 +17,6 @@ static wstring cachedCosmeticScript;
 static bool cosmeticScriptLoaded = false;
 static wstring cachedNightShadeScript;
 static bool nightShadeScriptLoaded = false;
-static bool adoptNextRender = false;
-static wstring adoptHost;
-static UINT64 lastZoomHostHash = 0;
 
 static void metadata(ICoreWebView2 *v, U tab);
 static void syncMemoryTarget();
@@ -65,10 +62,10 @@ static const wstring &getCosmeticScript() {
     return cachedCosmeticScript;
 }
 
-static bool adblockOn() { return blocking && settingsState.adblockLevel > 0; }
+static bool adblockOn() { return ui->blocking && ui->settingsState.adblockLevel > 0; }
 
 static bool sourceAllowlisted(ICoreWebView2 *v) {
-    if (settingsState.allowlist.empty())
+    if (ui->settingsState.allowlist.empty())
         return false;
     LPWSTR src = nullptr;
     bool ok = SUCCEEDED(v->get_Source(&src)) && src && isAllowlisted(clean(src));
@@ -79,7 +76,7 @@ static bool sourceAllowlisted(ICoreWebView2 *v) {
 static void injectCosmeticFromSource(ICoreWebView2 *v) {
     if (!v)
         return;
-    if (adblockOn() && settingsState.cosmeticFilter && !sourceAllowlisted(v)) {
+    if (adblockOn() && ui->settingsState.cosmeticFilter && !sourceAllowlisted(v)) {
         const auto &script = getCosmeticScript();
         if (!script.empty())
             v->ExecuteScript(script.c_str(), nullptr);
@@ -122,35 +119,35 @@ static void applyNightShade(ICoreWebView2 *v, const wstring &url) {
 
 static void applyZoomForActive(int pct) {
     if (pct >= 0) {
-        currentZoomPct = std::clamp(pct, 50, 200);
+        ui->currentZoomPct = std::clamp(pct, 50, 200);
         if (current())
-            setLocalZoomPct(tabs[selected].host, currentZoomPct);
+            setLocalZoomPct(ui->tabs[ui->selected].host, ui->currentZoomPct);
     } else if (current()) {
-        currentZoomPct = zoomPctForHost(tabs[selected].host);
+        ui->currentZoomPct = zoomPctForHost(ui->tabs[ui->selected].host);
     } else {
-        currentZoomPct = 100;
+        ui->currentZoomPct = 100;
     }
-    if (controller)
-        controller->put_ZoomFactor(double(currentZoomPct) / 100.0);
+    if (ui->controller)
+        ui->controller->put_ZoomFactor(double(ui->currentZoomPct) / 100.0);
     redraw();
 }
 
 static void stepZoom(int delta) {
     if (!current())
         return;
-    int pct = delta ? std::clamp(currentZoomPct + delta, 50, 200) : 100;
+    int pct = delta ? std::clamp(ui->currentZoomPct + delta, 50, 200) : 100;
     applyZoomForActive(pct);
-    enqueue(Event(46, U(pct == 100 ? 0 : pct), tabs[selected].host));
+    enqueue(Event(46, U(pct == 100 ? 0 : pct), ui->tabs[ui->selected].host));
 }
 
 static void toggleAudioMute(int tab) {
-    auto *k = tab != selected && tab >= 0 && tab < int(tabs.size()) ? keptTab(tabs[tab].id) : nullptr;
+    auto *k = tab != ui->selected && tab >= 0 && tab < int(ui->tabs.size()) ? keptTab(ui->tabs[tab].id) : nullptr;
     ComPtr<ICoreWebView2_8> v8;
-    if (tab != selected && !k)
+    if (tab != ui->selected && !k)
         return;
-    if (auto &v = k ? k->web : web; !v || FAILED(v.As(&v8)))
+    if (auto &v = k ? k->web : ui->web; !v || FAILED(v.As(&v8)))
         return;
-    bool &muted = k ? k->muted : audioMuted;
+    bool &muted = k ? k->muted : ui->audioMuted;
     muted = !muted;
     v8->put_IsMuted(muted);
     if (k && !muted) { // it may have fallen asleep while nobody could hear it
@@ -166,14 +163,14 @@ static void toggleAudioMute(int tab) {
 static void audioChanged(ICoreWebView2 *v, U view) {
     ComPtr<ICoreWebView2_8> v8;
     auto *k = keptBy(view);
-    if ((view != epoch && !k) || FAILED(v->QueryInterface(IID_PPV_ARGS(&v8))))
+    if ((view != ui->epoch && !k) || FAILED(v->QueryInterface(IID_PPV_ARGS(&v8))))
         return;
     BOOL playing = FALSE, muted = FALSE;
     v8->get_IsDocumentPlayingAudio(&playing);
     v8->get_IsMuted(&muted);
-    (k ? k->playing : audioPlaying) = playing != FALSE;
-    (k ? k->muted : audioMuted) = muted != FALSE;
-    if (!k && minimized)
+    (k ? k->playing : ui->audioPlaying) = playing != FALSE;
+    (k ? k->muted : ui->audioMuted) = muted != FALSE;
+    if (!k && ui->minimized)
         syncMemoryTarget();
     redraw();
 }
@@ -185,7 +182,7 @@ static void attachAudio(ICoreWebView2 *v, U id) {
     audioChanged(v, id);
     EventRegistrationToken t1{}, t2{};
     v8->add_IsDocumentPlayingAudioChanged(
-        Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+        routed<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
             [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
                 audioChanged(sender, id);
                 return S_OK;
@@ -193,7 +190,7 @@ static void attachAudio(ICoreWebView2 *v, U id) {
             .Get(),
         &t1);
     v8->add_IsMutedChanged(
-        Callback<ICoreWebView2IsMutedChangedEventHandler>(
+        routed<ICoreWebView2IsMutedChangedEventHandler>(
             [id](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
                 audioChanged(sender, id);
                 return S_OK;
@@ -211,15 +208,15 @@ static void metadata(ICoreWebView2 *v, U tab) {
     Event e(30, 0, src ? src : L"");
     e.owner = tab;
     // A page opening again has no title yet, but its tab already does.
-    const bool named = tab == owner && current() && tabs[selected].url == e.text;
-    e.title = title && *title ? title : named ? tabs[selected].name : clean(e.text);
+    const bool named = tab == ui->owner && current() && ui->tabs[ui->selected].url == e.text;
+    e.title = title && *title ? title : named ? ui->tabs[ui->selected].name : clean(e.text);
     CoTaskMemFree(src);
     CoTaskMemFree(title);
     if (allowed(e.text) && e.text.size() < 32768 && (e.text.size() < 10922 || utf8(e.text).size() < 32768)) {
         if (e.title.size() > 480)
             e.title.resize(480);
-        if (!queue.empty() && queue.back().code == 30 && queue.back().owner == tab)
-            queue.back() = std::move(e);
+        if (!ui->queue.empty() && ui->queue.back().code == 30 && ui->queue.back().owner == tab)
+            ui->queue.back() = std::move(e);
         else
             enqueue(std::move(e));
     }
@@ -230,7 +227,7 @@ static void applyLeanSettings(ICoreWebView2 *v) {
     if (SUCCEEDED(v->get_Settings(&s)) && s) {
         s->put_IsStatusBarEnabled(FALSE);
         s->put_AreHostObjectsAllowed(FALSE);
-        s->put_IsWebMessageEnabled(FALSE);
+        s->put_IsWebMessageEnabled(TRUE); // only float_video.js is listened to
         s->put_IsBuiltInErrorPageEnabled(FALSE);
         s->put_AreDevToolsEnabled(FALSE);
         ComPtr<ICoreWebView2Settings3> s3;
@@ -261,35 +258,35 @@ static void applyLeanSettings(ICoreWebView2 *v) {
 }
 
 static void syncMemoryTarget() {
-    if (!web)
+    if (!ui->web)
         return;
-    bool wantLow = (minimized && (!audioPlaying || audioMuted)) || paused || !owner;
+    bool wantLow = (ui->minimized && (!ui->audioPlaying || ui->audioMuted)) || ui->paused || !ui->owner;
     ComPtr<ICoreWebView2_3> v3;
-    if (SUCCEEDED(web.As(&v3))) {
+    if (SUCCEEDED(ui->web.As(&v3))) {
         BOOL suspended = FALSE;
         v3->get_IsSuspended(&suspended);
-        isViewSuspended = suspended != FALSE;
+        ui->isViewSuspended = suspended != FALSE;
         if (wantLow) {
-            if (!isViewSuspended && !IsWindowVisible(panel)) {
-                v3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+            if (!ui->isViewSuspended && !IsWindowVisible(ui->panel)) {
+                v3->TrySuspend(routed<ICoreWebView2TrySuspendCompletedHandler>(
                                    [](HRESULT hr, BOOL ok) -> HRESULT {
                                        if (SUCCEEDED(hr) && ok)
-                                           isViewSuspended = true;
+                                           ui->isViewSuspended = true;
                                        return S_OK;
                                    })
                                    .Get());
                 return;
             }
-            if (isViewSuspended)
+            if (ui->isViewSuspended)
                 return; // Never call put_MemoryUsageTargetLevel while suspended.
-        } else if (isViewSuspended) {
+        } else if (ui->isViewSuspended) {
             v3->Resume();
-            isViewSuspended = false;
+            ui->isViewSuspended = false;
             return; // Resume restores NORMAL automatically.
         }
     }
     ComPtr<ICoreWebView2_19> v19;
-    if (SUCCEEDED(web.As(&v19)))
+    if (SUCCEEDED(ui->web.As(&v19)))
         v19->put_MemoryUsageTargetLevel(wantLow ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
                                                 : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
 }
@@ -372,7 +369,7 @@ static ComPtr<ICoreWebView2WebResourceResponse> replyWith(const char *text, size
 static bool blockedByRules(const wstring &url) {
     auto u8 = utf8(url);
     return gl_blocked_url(reinterpret_cast<Bytes>(u8.data()), u8.size(),
-                          U(std::clamp(settingsState.adblockLevel, 0, 2)), false);
+                          U(std::clamp(ui->settingsState.adblockLevel, 0, 2)), false);
 }
 
 static bool blockedRedirectHost(const wstring &url) {
@@ -413,9 +410,6 @@ static bool sameSiteHost(const wstring &a, const wstring &b) {
     return registrableDomain(a) == registrableDomain(b);
 }
 
-static ULONGLONG lastAppNavTick = 0;
-static ULONGLONG lastRealGestureTick = 0;
-
 static const wchar_t *kGestureTrackScript =
     L"(()=>{if(window.__glG)return;window.__glG=1;let t=0;"
     L"const ping=()=>{const n=Date.now();if(n-t<400)return;t=n;fetch('/__gl_gesture',{keepalive:true}).catch(()=>{});};"
@@ -423,10 +417,10 @@ static const wchar_t *kGestureTrackScript =
     L"addEventListener('keydown',e=>{if(e.isTrusted&&(e.key==='Enter'||e.key===' '))ping();},true);})();";
 
 static bool shouldBlockMainRedirect(ICoreWebView2 *sender, const wstring &destUrl, BOOL isRedir) {
-    if (!settingsState.blockRedirects || !sender)
+    if (!ui->settingsState.blockRedirects || !sender)
         return false;
     ULONGLONG now = GetTickCount64();
-    if (now - lastAppNavTick < 2500)
+    if (now - ui->lastAppNavTick < 2500)
         return false;
     if (sourceAllowlisted(sender))
         return false;
@@ -440,7 +434,7 @@ static bool shouldBlockMainRedirect(ICoreWebView2 *sender, const wstring &destUr
         return true;
     if (isRedir)
         return false;
-    return (now - lastRealGestureTick) > 2500;
+    return (now - ui->lastRealGestureTick) > 2500;
 }
 
 static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
@@ -454,8 +448,8 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
     else
         v->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     auto countBlocked = [isPrimary] {
-        ++blockedCount;
-        if (isPrimary && shieldOpen)
+        ++ui->blockedCount;
+        if (isPrimary && ui->shieldOpen)
             redraw();
     };
     // Players waiting for their facade. Requests do not say which frame they are for, so remember it here.
@@ -473,7 +467,7 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
     EventRegistrationToken t;
     // Refusing the navigation itself means the ad frame never gets a renderer process of its own.
     v->add_FrameNavigationStarting(
-        Callback<ICoreWebView2NavigationStartingEventHandler>(
+        routed<ICoreWebView2NavigationStartingEventHandler>(
             [=](ICoreWebView2 *sender, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
                 LPWSTR uri = nullptr;
                 if (!adblockOn() || FAILED(a->get_Uri(&uri)) || !uri)
@@ -485,7 +479,7 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
                 if (blockedByRules(url)) {
                     a->put_Cancel(TRUE);
                     countBlocked();
-                } else if (settingsState.clickToPlay && isPlayerEmbed(url) &&
+                } else if (ui->settingsState.clickToPlay && isPlayerEmbed(url) &&
                            !knows(*unlocked, url)) {
                     remember(*facades, url);
                 }
@@ -495,21 +489,21 @@ static void installFilterOn(ICoreWebView2 *v, bool isPrimary) {
         &t);
     v->AddScriptToExecuteOnDocumentCreated(kGestureTrackScript, nullptr);
     v->add_WebResourceRequested(
-        Callback<ICoreWebView2WebResourceRequestedEventHandler>([=](auto *sender, auto *a) -> HRESULT {
+        routed<ICoreWebView2WebResourceRequestedEventHandler>([=](auto *sender, auto *a) -> HRESULT {
             if (!env)
                 return S_OK;
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT type;
             a->get_ResourceContext(&type);
             if ((type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH ||
                  type == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) &&
-                settingsState.blockRedirects) {
+                ui->settingsState.blockRedirects) {
                 ComPtr<ICoreWebView2WebResourceRequest> greq;
                 LPWSTR guri = nullptr;
                 if (SUCCEEDED(a->get_Request(&greq)) && SUCCEEDED(greq->get_Uri(&guri)) && guri) {
                     bool isPing = wcsstr(guri, L"/__gl_gesture") != nullptr;
                     CoTaskMemFree(guri);
                     if (isPing) {
-                        lastRealGestureTick = GetTickCount64();
+                        ui->lastRealGestureTick = GetTickCount64();
                         ComPtr<ICoreWebView2WebResourceResponse> ok;
                         if (SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &ok)))
                             a->put_Response(ok.Get());
@@ -603,7 +597,7 @@ static void attachEarlyCosmetic(ICoreWebView2 *v) {
         ComPtr<ICoreWebView2> keep(view);
         view->AddScriptToExecuteOnDocumentCreated(
             getCosmeticScript().c_str(),
-            Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+            routed<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
                 [st, keep](HRESULT hr, LPCWSTR id) -> HRESULT {
                     if (FAILED(hr) || !id)
                         return S_OK;
@@ -616,12 +610,12 @@ static void attachEarlyCosmetic(ICoreWebView2 *v) {
                 .Get());
     };
     auto wantFor = [](const wstring &url) {
-        return adblockOn() && settingsState.cosmeticFilter && !isAllowlisted(clean(url));
+        return adblockOn() && ui->settingsState.cosmeticFilter && !isAllowlisted(clean(url));
     };
-    if (adblockOn() && settingsState.cosmeticFilter)
+    if (adblockOn() && ui->settingsState.cosmeticFilter)
         sync(v, true);
     EventRegistrationToken t;
-    v->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+    v->add_NavigationStarting(routed<ICoreWebView2NavigationStartingEventHandler>(
                                   [sync, wantFor](ICoreWebView2 *view, auto *a) -> HRESULT {
                                       LPWSTR uri = nullptr;
                                       if (SUCCEEDED(a->get_Uri(&uri)) && uri)
@@ -639,7 +633,7 @@ static void attachFavicon(ICoreWebView2 *v) {
         return;
     EventRegistrationToken t;
     v15->add_FaviconChanged(
-        Callback<ICoreWebView2FaviconChangedEventHandler>([](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+        routed<ICoreWebView2FaviconChangedEventHandler>([](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
             LPWSTR src = nullptr;
             if (FAILED(sender->get_Source(&src)) || !src)
                 return S_OK;
@@ -649,7 +643,7 @@ static void attachFavicon(ICoreWebView2 *v) {
             if (host.empty() || isBuiltInBrand(host) || FAILED(sender->QueryInterface(IID_PPV_ARGS(&s15))))
                 return S_OK;
             s15->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-                            Callback<ICoreWebView2GetFaviconCompletedHandler>(
+                            routed<ICoreWebView2GetFaviconCompletedHandler>(
                                 [host](HRESULT hr, IStream *stream) -> HRESULT {
                                     if (SUCCEEDED(hr) && stream)
                                         cacheFaviconStream(host, stream);
@@ -699,9 +693,9 @@ static void attachPageMenu(ICoreWebView2 *v) {
     if (FAILED(v->QueryInterface(IID_PPV_ARGS(&v11))))
         return;
     EventRegistrationToken t;
-    v11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+    v11->add_ContextMenuRequested(routed<ICoreWebView2ContextMenuRequestedEventHandler>(
         [](auto *sender, auto *a) -> HRESULT {
-            if (mode || (sender != web.Get() && sender != splitWeb.Get() && sender != peekWeb.Get()))
+            if (ui->mode || (sender != ui->web.Get() && sender != ui->splitWeb.Get() && sender != ui->peekWeb.Get()))
                 return S_OK;
             ComPtr<ICoreWebView2ContextMenuItemCollection> list;
             ComPtr<ICoreWebView2ContextMenuTarget> target;
@@ -709,24 +703,45 @@ static void attachPageMenu(ICoreWebView2 *v) {
                 return S_OK;
             vector<ContextItem> items;
             LPWSTR link = nullptr;
-            if (sender == web.Get() && SUCCEEDED(target->get_LinkUri(&link)) && link && allowed(link))
+            if (sender == ui->web.Get() && SUCCEEDED(target->get_LinkUri(&link)) && link && allowed(link))
                 items.push_back({ACT_WEB_GLANCE, 0, T(L"Open link in Glance"), link, L"\uE8A7"});
             CoTaskMemFree(link);
             readPageMenu(list.Get(), items);
             if (items.empty())
                 return S_OK;
             closeContextMenu();
-            if (FAILED(a->GetDeferral(&menuDeferral)))
+            if (FAILED(a->GetDeferral(&ui->menuDeferral)))
                 return S_OK;
-            menuRequest = a;
+            ui->menuRequest = a;
             a->put_Handled(TRUE);
             POINT pt{};
             a->get_Location(&pt);
-            MapWindowPoints(sender == web.Get() ? panel : sender == splitWeb.Get() ? splitPanel : peekPanel, win, &pt, 1);
-            openContextMenu(pt.x / dpi, pt.y / dpi, std::move(items));
-            SetCapture(win);
+            MapWindowPoints(sender == ui->web.Get() ? ui->panel : sender == ui->splitWeb.Get() ? ui->splitPanel : ui->peekPanel, ui->win, &pt, 1);
+            openContextMenu(pt.x / ui->dpi, pt.y / ui->dpi, std::move(items));
+            SetCapture(ui->win);
             return S_OK;
         }).Get(), &t);
+}
+
+#include "floating.hpp"
+
+static void applyYouTubeLight(ICoreWebView2 *v) {
+    if (!v || clean(sourceOf(v)) != L"youtube.com")
+        return;
+    if (!ui->settingsState.youtubeLight) {
+        v->ExecuteScript(L"window.__glStopYouTubeLight?.()", nullptr);
+        return;
+    }
+    static const wstring script = wstring(youtubeLightScript) + L"('" +
+        jsEscape(T(L"Show comments and recommendations")) + L"','" +
+        jsEscape(T(L"Hide comments and recommendations")) + L"')";
+    v->ExecuteScript(script.c_str(), nullptr);
+}
+
+static void refreshYouTubeLight() {
+    applyYouTubeLight(ui->web.Get());
+    applyYouTubeLight(ui->splitWeb.Get());
+    applyYouTubeLight(ui->peekWeb.Get());
 }
 
 static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool isPrimary, bool wantFavicon,
@@ -735,6 +750,13 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
         return;
     applyLeanSettings(v);
     v->AddScriptToExecuteOnDocumentCreated(youtubeScript, nullptr);
+    v->AddScriptToExecuteOnDocumentCreated(floatScript, nullptr);
+    EventRegistrationToken t;
+    v->add_ContentLoading(routed<ICoreWebView2ContentLoadingEventHandler>([](auto *view, auto *) -> HRESULT {
+        if (ui->settingsState.youtubeLight)
+            applyYouTubeLight(view);
+        return S_OK;
+    }).Get(), &t);
     attachPageMenu(v);
     ComPtr<ICoreWebView2Controller2> c2;
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c2))))
@@ -746,11 +768,11 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
         attachFavicon(v);
 }
 
-static void attachCosmeticOnComplete(ICoreWebView2 *v, U *epochPtr, U id, U scrollY = 0) {
+static void attachCosmeticOnComplete(ICoreWebView2 *v, U scrollY = 0) {
     EventRegistrationToken t;
     v->add_NavigationCompleted(
-        Callback<ICoreWebView2NavigationCompletedEventHandler>([epochPtr, id, scrollY](auto *s, auto *a) -> HRESULT {
-            if (id != *epochPtr)
+        routed<ICoreWebView2NavigationCompletedEventHandler>([scrollY](auto *s, auto *a) -> HRESULT {
+            if (s != ui->splitWeb.Get() && s != ui->peekWeb.Get())
                 return S_OK;
             BOOL ok = FALSE;
             a->get_IsSuccess(&ok);
@@ -784,24 +806,26 @@ static void resetController(U &ep, bool &creatingFlag, ComPtr<ICoreWebView2Contr
 }
 
 // GL-browser shortcuts work the same whichever page has the keyboard.
-static void attachAccelerators(ICoreWebView2Controller *c, const U *epochPtr) {
+static void attachAccelerators(ICoreWebView2Controller *c) {
     EventRegistrationToken t;
     c->add_AcceleratorKeyPressed(
-        Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([epochPtr, id = *epochPtr](auto *, auto *a) -> HRESULT {
+        routed<ICoreWebView2AcceleratorKeyPressedEventHandler>([](auto *sender, auto *a) -> HRESULT {
             COREWEBVIEW2_KEY_EVENT_KIND kind;
             UINT k;
             a->get_KeyEventKind(&kind);
             a->get_VirtualKey(&k);
             bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
-            if (id == *epochPtr && down && (k == VK_ESCAPE ? closeTopOverlay() : runAccelerator(k)))
+            const bool visible = sender == ui->controller.Get() || sender == ui->splitController.Get() ||
+                                 sender == ui->peekController.Get();
+            if (visible && down && (k == VK_ESCAPE ? closeTopOverlay() : runAccelerator(k)))
                 a->put_Handled(TRUE);
             return S_OK;
         }).Get(),
         &t);
     // Clicking the page dismisses whatever popover is open above it.
-    c->add_GotFocus(Callback<ICoreWebView2FocusChangedEventHandler>([](auto *, auto *) -> HRESULT {
+    c->add_GotFocus(routed<ICoreWebView2FocusChangedEventHandler>([](auto *, auto *) -> HRESULT {
                         if (popoverOpen()) {
-                            shieldOpen = downloadsOpen = false;
+                            ui->shieldOpen = ui->downloadsOpen = false;
                             closeContextMenu();
                             redraw();
                         }
@@ -812,33 +836,33 @@ static void attachAccelerators(ICoreWebView2Controller *c, const U *epochPtr) {
 
 static void syncHistory() {
     BOOL b = FALSE, f = FALSE;
-    web->get_CanGoBack(&b);
-    web->get_CanGoForward(&f);
+    ui->web->get_CanGoBack(&b);
+    ui->web->get_CanGoForward(&f);
     if (b) // a new page follows the restored one, so nothing is ahead any more
-        pastForward.clear();
-    canBack = b || !pastBack.empty();
-    canForward = f || !pastForward.empty();
+        ui->pastForward.clear();
+    ui->canBack = b || !ui->pastBack.empty();
+    ui->canForward = f || !ui->pastForward.empty();
 }
 
 // dir: -1 back, 1 forward.
 static void goHistory(int dir) {
-    if (!web)
+    if (!ui->web)
         return;
     BOOL real = FALSE;
     if (dir < 0)
-        web->get_CanGoBack(&real);
-    auto &from = dir < 0 ? pastBack : pastForward;
-    auto &to = dir < 0 ? pastForward : pastBack;
+        ui->web->get_CanGoBack(&real);
+    auto &from = dir < 0 ? ui->pastBack : ui->pastForward;
+    auto &to = dir < 0 ? ui->pastForward : ui->pastBack;
     if (real || from.empty()) {
-        lastAppNavTick = GetTickCount64();
-        dir < 0 ? web->GoBack() : web->GoForward();
+        ui->lastAppNavTick = GetTickCount64();
+        dir < 0 ? ui->web->GoBack() : ui->web->GoForward();
         return;
     }
     // Both lists run in reading order, so the nearest page is last in one and first in the other.
-    wstring url = dir < 0 ? from.back() : from.front(), here = sourceOf(web.Get());
+    wstring url = dir < 0 ? from.back() : from.front(), here = sourceOf(ui->web.Get());
     from.erase(dir < 0 ? from.end() - 1 : from.begin());
     to.insert(dir < 0 ? to.begin() : to.end(), here);
-    web->ExecuteScript((L"location.replace('" + jsEscape(url) + L"')").c_str(), nullptr);
+    ui->web->ExecuteScript((L"location.replace('" + jsEscape(url) + L"')").c_str(), nullptr);
 }
 
 // Only real anchor activations enter Glance. Forms, downloads, fragment jumps,
@@ -867,7 +891,7 @@ addEventListener('click',e=>{
 },true);
 })())JS";
 static void setLinkMode(ICoreWebView2 *v) {
-    v->ExecuteScript(settingsState.glanceLinks ? L"window.__glLinks=true" : L"window.__glLinks=false", nullptr);
+    v->ExecuteScript(ui->settingsState.glanceLinks ? L"window.__glLinks=true" : L"window.__glLinks=false", nullptr);
 }
 static bool glanceRequest(ICoreWebView2NewWindowRequestedEventArgs *a) {
     ComPtr<ICoreWebView2NewWindowRequestedEventArgs2> a2;
@@ -878,71 +902,49 @@ static bool glanceRequest(ICoreWebView2NewWindowRequestedEventArgs *a) {
     return match;
 }
 
-// A handoff carries numeric playback state only. It never shares page scripts or form fields.
-static void applyPlayback(ICoreWebView2 *v) {
-    auto p = std::exchange(pendingPlayback, Playback{});
-    if (!p.tab || p.tab != owner || p.url != fnv1a64(utf8(sourceOf(v))))
-        return;
-    ComPtr<ICoreWebView2_8> audio;
-    if (SUCCEEDED(v->QueryInterface(IID_PPV_ARGS(&audio))))
-        audio->put_IsMuted(p.muted);
-    auto script = LR"JS((([ms,play])=>{
-let tries=0,stop=false;
-const cancel=e=>{if(e.isTrusted)stop=true};
-for(const k of ['pointerdown','keydown'])addEventListener(k,cancel,true);
-const tick=()=>{
- const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
- if(!stop && (!v||!v.readyState) && ++tries<80){setTimeout(tick,125);return}
- for(const k of ['pointerdown','keydown'])removeEventListener(k,cancel,true);
- if(stop||!v)return;
- if(isFinite(v.duration)&&ms/1000<v.duration)v.currentTime=ms/1000;
- if(play){window.__glResumeVideo?.(v);v.play().catch(()=>{})}else v.pause();
-};tick();
-})([)JS" + std::to_wstring(p.ms) + (p.playing ? L",true])" : L",false])");
-    v->ExecuteScript(script.c_str(), nullptr);
-}
-
 static void attachPrimaryHandlers(bool runConfig) {
     EventRegistrationToken t;
-    const auto id = epoch;
+    const auto id = ui->epoch;
     if (runConfig)
-        configureWebView(web.Get(), controller.Get(), true, true, {255, 28, 28, 36});
-    web->AddScriptToExecuteOnDocumentCreated(linkScript, nullptr);
+        configureWebView(ui->web.Get(), ui->controller.Get(), true, true, {255, 28, 28, 36});
+    ui->web->AddScriptToExecuteOnDocumentCreated(linkScript, nullptr);
+    attachFloat(ui->web.Get());
     if (!runConfig) {
-        web->ExecuteScript(linkScript, nullptr);
-        setLinkMode(web.Get());
+        floatArm(ui->web.Get());
+        ui->web->ExecuteScript(linkScript, nullptr);
+        setLinkMode(ui->web.Get());
     }
-    attachAudio(web.Get(), id);
+    attachAudio(ui->web.Get(), id);
     syncMemoryTarget();
     applyZoomForActive(-1);
-    attachAccelerators(controller.Get(), &epoch);
-    web->add_NavigationStarting(
-        Callback<ICoreWebView2NavigationStartingEventHandler>([id](auto *sender, auto *a) -> HRESULT {
+    attachAccelerators(ui->controller.Get());
+    ui->web->add_NavigationStarting(
+        routed<ICoreWebView2NavigationStartingEventHandler>([id](auto *sender, auto *a) -> HRESULT {
             LPWSTR uri = nullptr;
             a->get_Uri(&uri);
             BOOL isRedir = FALSE;
             a->get_IsRedirected(&isRedir);
             auto *k = keptBy(id);
-            if ((id != epoch && !k) || !uri || !allowed(uri))
+            if ((id != ui->epoch && !k) || !uri || !allowed(uri))
                 a->put_Cancel(TRUE);
-            else if (id == epoch && shouldBlockMainRedirect(sender, uri, isRedir)) {
+            else if (id == ui->epoch && shouldBlockMainRedirect(sender, uri, isRedir)) {
                 a->put_Cancel(TRUE);
-                ++blockedCount;
-                if (shieldOpen)
+                ++ui->blockedCount;
+                if (ui->shieldOpen)
                     redraw();
             } else if (k)
                 k->loading = true;
             else {
-                if (restoreReady) // the page is already going somewhere else
+                if (ui->restoreReady) // the page is already going somewhere else
                     stopRestore();
-                loading = true;
-                failed = false;
+                ui->loading = true;
+                ui->failed = false;
                 UINT64 h = fnv1a64(utf8(clean(uri)));
-                if (h != lastZoomHostHash) {
-                    lastZoomHostHash = h;
-                    currentZoomPct = zoomPctForHost(clean(uri));
-                    if (controller)
-                        controller->put_ZoomFactor(double(currentZoomPct) / 100.0);
+                if (h != ui->lastZoomHostHash) {
+                    ui->lastZoomHostHash = h;
+                    ui->currentZoomPct = zoomPctForHost(clean(uri));
+                    if (ui->controller)
+                        ui->controller->put_ZoomFactor(double(ui->currentZoomPct) / 100.0);
                 }
                 redraw();
             }
@@ -950,44 +952,44 @@ static void attachPrimaryHandlers(bool runConfig) {
             return S_OK;
         }).Get(),
         &t);
-    web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>([id](auto *v, auto *) -> HRESULT {
-                                if (id == epoch)
+    ui->web->add_ContentLoading(routed<ICoreWebView2ContentLoadingEventHandler>([id](auto *v, auto *) -> HRESULT {
+                                if (id == ui->epoch)
                                     setLinkMode(v);
-                                if (id == epoch && restoring && !restoreReady) {
-                                    restoreReady = true;
-                                    restoreSince = GetTickCount64();
+                                if (id == ui->epoch && ui->restoring && !ui->restoreReady) {
+                                    ui->restoreReady = true;
+                                    ui->restoreSince = GetTickCount64();
                                 }
                                 return S_OK;
                             }).Get(),
                             &t);
-    web->add_HistoryChanged(
-        Callback<ICoreWebView2HistoryChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
+    ui->web->add_HistoryChanged(
+        routed<ICoreWebView2HistoryChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
             if (auto *k = keptBy(id))
                 metadata(v, k->tab);
-            if (id != epoch)
+            if (id != ui->epoch)
                 return S_OK;
             syncHistory();
-            metadata(v, owner);
+            metadata(v, ui->owner);
             redraw();
             return S_OK;
         }).Get(),
         &t);
-    web->add_DocumentTitleChanged(
-        Callback<ICoreWebView2DocumentTitleChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
+    ui->web->add_DocumentTitleChanged(
+        routed<ICoreWebView2DocumentTitleChangedEventHandler>([id](auto *v, auto *) -> HRESULT {
             if (auto *k = keptBy(id))
                 metadata(v, k->tab);
-            else if (id == epoch)
-                metadata(v, owner);
+            else if (id == ui->epoch)
+                metadata(v, ui->owner);
             return S_OK;
         }).Get(),
         &t);
-    web->add_NavigationCompleted(
-        Callback<ICoreWebView2NavigationCompletedEventHandler>([id](auto *v, auto *a) -> HRESULT {
+    ui->web->add_NavigationCompleted(
+        routed<ICoreWebView2NavigationCompletedEventHandler>([id](auto *v, auto *a) -> HRESULT {
             if (auto *k = keptBy(id))
                 k->loading = false;
-            if (id != epoch)
+            if (id != ui->epoch)
                 return S_OK;
-            loading = false;
+            ui->loading = false;
             BOOL ok = FALSE;
             a->get_IsSuccess(&ok);
             if (ok) {
@@ -996,36 +998,36 @@ static void attachPrimaryHandlers(bool runConfig) {
                 if (SUCCEEDED(v->get_Source(&src)) && src) {
                     applyNightShade(v, src);
                     int zp = zoomPctForHost(clean(src));
-                    currentZoomPct = zp;
-                    if (controller)
-                        controller->put_ZoomFactor(double(zp) / 100.0);
+                    ui->currentZoomPct = zp;
+                    if (ui->controller)
+                        ui->controller->put_ZoomFactor(double(zp) / 100.0);
                     CoTaskMemFree(src);
                 }
-            } else if (restoring) {
+            } else if (ui->restoring) {
                 stopRestore();
             }
-            applyPlayback(v);
-            metadata(v, owner);
-            if (peekOpen && previewData[0].empty())
+
+            metadata(v, ui->owner);
+            if (ui->peekOpen && ui->previewData[0].empty())
                 blurPage();
-            if (findOpen)
+            if (ui->findOpen)
                 runFind(true, true);
             redraw();
             return S_OK;
         }).Get(),
         &t);
-    web->add_NewWindowRequested(
-        Callback<ICoreWebView2NewWindowRequestedEventHandler>([id](auto *sender, auto *a) -> HRESULT {
+    ui->web->add_NewWindowRequested(
+        routed<ICoreWebView2NewWindowRequestedEventHandler>([id](auto *sender, auto *a) -> HRESULT {
             a->put_Handled(TRUE);
             LPWSTR uri = nullptr;
             BOOL gesture = FALSE;
             a->get_IsUserInitiated(&gesture);
             a->get_Uri(&uri);
-            if (id == epoch && gesture && uri && allowed(uri)) {
-                if (settingsState.blockRedirects && adblockOn() && !sourceAllowlisted(sender) &&
+            if (id == ui->epoch && gesture && uri && allowed(uri)) {
+                if (ui->settingsState.blockRedirects && adblockOn() && !sourceAllowlisted(sender) &&
                     !isAllowlisted(clean(uri)) && blockedRedirectHost(uri)) {
-                    ++blockedCount;
-                    if (shieldOpen)
+                    ++ui->blockedCount;
+                    if (ui->shieldOpen)
                         redraw();
                 } else if (glanceRequest(a) || (GetKeyState(VK_SHIFT) < 0) || (GetKeyState(VK_MENU) < 0))
                     openPeek(uri);
@@ -1036,8 +1038,8 @@ static void attachPrimaryHandlers(bool runConfig) {
             return S_OK;
         }).Get(),
         &t);
-    web->add_ProcessFailed(
-        Callback<ICoreWebView2ProcessFailedEventHandler>([id](auto *, auto *a) -> HRESULT {
+    ui->web->add_ProcessFailed(
+        routed<ICoreWebView2ProcessFailedEventHandler>([id](auto *, auto *a) -> HRESULT {
             COREWEBVIEW2_PROCESS_FAILED_KIND k;
             a->get_ProcessFailedKind(&k);
             if (k != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED &&
@@ -1045,7 +1047,7 @@ static void attachPrimaryHandlers(bool runConfig) {
                 return S_OK;
             if (auto *asleep = keptBy(id))
                 asleep->dead = true;
-            else if (id == epoch)
+            else if (id == ui->epoch)
                 report(L"Web process stopped");
             return S_OK;
         }).Get(),
@@ -1053,69 +1055,68 @@ static void attachPrimaryHandlers(bool runConfig) {
 }
 
 static void releaseSplitView() {
-    resetController(splitEpoch, creatingSplit, splitController, splitWeb, splitPanel);
+    resetController(ui->splitEpoch, ui->creatingSplit, ui->splitController, ui->splitWeb, ui->splitPanel);
 }
 
 static void targetSplitView() {
-    if (!splitActive() || !env || !splitPanel || creatingSplit || splitController)
+    if (!splitActive() || !env || !ui->splitPanel || ui->creatingSplit || ui->splitController)
         return;
-    for (size_t i = kept.size(); i-- > 0;)
-        if (kept[i].tab == splitTabId)
+    for (size_t i = ui->kept.size(); i-- > 0;)
+        if (ui->kept[i].tab == ui->splitTabId)
             closeKept(i);
-    creatingSplit = true;
-    U curSplitId = splitTabId, y = splitScrollY;
-    wstring target = splitUrl;
+    ui->creatingSplit = true;
+    U curSplitId = ui->splitTabId, y = ui->splitScrollY;
+    wstring target = ui->splitUrl;
     auto hr = env->CreateCoreWebView2Controller(
-        splitPanel, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+        ui->splitPanel, routed<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                         [curSplitId, target, y](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
-                            creatingSplit = false;
+                            ui->creatingSplit = false;
                             if (FAILED(hr) || !c)
                                 return S_OK;
-                            if (!splitActive() || splitTabId != curSplitId || !owner) {
+                            if (!splitActive() || ui->splitTabId != curSplitId || !ui->owner) {
                                 c->Close();
                                 return S_OK;
                             }
-                            splitController = c;
-                            splitController->get_CoreWebView2(&splitWeb);
-                            configureWebView(splitWeb.Get(), splitController.Get(), false, true, {255, 28, 28, 36});
-                            U id = ++splitEpoch;
-                            attachCosmeticOnComplete(splitWeb.Get(), &splitEpoch, id, y);
-                            attachAccelerators(splitController.Get(), &splitEpoch);
+                            ui->splitController = c;
+                            ui->splitController->get_CoreWebView2(&ui->splitWeb);
+                            configureWebView(ui->splitWeb.Get(), ui->splitController.Get(), false, true, {255, 28, 28, 36});
+                            ++ui->splitEpoch;
+                            attachCosmeticOnComplete(ui->splitWeb.Get(), y);
+                            attachAccelerators(ui->splitController.Get());
                             updateView();
-                            splitWeb->Navigate(target.c_str());
+                            ui->splitWeb->Navigate(target.c_str());
                             return S_OK;
                         })
                         .Get());
     if (FAILED(hr))
-        creatingSplit = false;
+        ui->creatingSplit = false;
 }
 
-static int peekSpace = 0;
 static void dropPreviews();
 static void savePeek(const wstring &url) {
-    if (!peekOwner)
+    if (!ui->peekOwner)
         return;
-    for (auto &tab : tabs)
-        if (tab.id == peekOwner) {
+    for (auto &tab : ui->tabs)
+        if (tab.id == ui->peekOwner) {
             if (tab.glance == url)
                 return;
             tab.glance = url;
         }
-    enqueue(Event(51, peekOwner, url));
+    enqueue(Event(51, ui->peekOwner, url));
 }
 static void releasePeek() {
-    if (peekOpen && !mode) {
-        ++blurToken;
-        pendingCaptures = 0;
-        KillTimer(win, TIMER_BLUR);
+    if (ui->peekOpen && !ui->mode) {
+        ++ui->blurToken;
+        ui->pendingCaptures = 0;
+        KillTimer(ui->win, TIMER_BLUR);
         dropPreviews();
     }
-    peekOpen = false;
-    peekOwner = 0;
-    resetController(peekEpoch, creatingPeek, peekController, peekWeb, peekPanel);
-    if (!mode)
+    ui->peekOpen = false;
+    ui->peekOwner = 0;
+    resetController(ui->peekEpoch, ui->creatingPeek, ui->peekController, ui->peekWeb, ui->peekPanel);
+    if (!ui->mode)
         resetModalShadow();
-    peekUrl.clear();
+    ui->peekUrl.clear();
 }
 static void closePeek() {
     savePeek(L"");
@@ -1126,21 +1127,21 @@ static void closePeek() {
 }
 
 static void expandPeekToTab() {
-    wstring u = peekUrl;
+    wstring u = ui->peekUrl;
     if (u.empty()) {
         closePeek();
         return;
     }
-    if (peekController && peekWeb && panel) {
+    if (ui->peekController && ui->peekWeb && ui->panel) {
         // Move the live Glance page into the main panel, so it keeps its state.
-        ++peekEpoch;
-        creatingPeek = false;
-        peekOpen = false;
+        ++ui->peekEpoch;
+        ui->creatingPeek = false;
+        ui->peekOpen = false;
         savePeek(L"");
-        peekOwner = 0;
-        adoptNextRender = true; // gl_render() takes it once the page behind has been put away
-        adoptHost = clean(u);
-        peekUrl.clear();
+        ui->peekOwner = 0;
+        ui->adoptNextRender = true; // gl_render() takes it once the page behind has been put away
+        ui->adoptHost = clean(u);
+        ui->peekUrl.clear();
 
         enqueue(Event(10, 0, u));
         return;
@@ -1150,56 +1151,56 @@ static void expandPeekToTab() {
 }
 
 static void openPeek(const wstring &url) {
-    if (!owner || !allowed(url) || !env || !peekPanel || settingsTabActive())
+    if (!ui->owner || !allowed(url) || !env || !ui->peekPanel || settingsTabActive())
         return;
     releasePeek();
-    peekOpen = true;
-    peekOwner = owner;
-    peekSpace = space;
-    peekUrl = url;
-    if (!loading)
+    ui->peekOpen = true;
+    ui->peekOwner = ui->owner;
+    ui->peekSpace = ui->space;
+    ui->peekUrl = url;
+    if (!ui->loading)
         blurPage();
     savePeek(url);
     layoutPanelOnly();
-    creatingPeek = true;
-    U id = ++peekEpoch;
+    ui->creatingPeek = true;
+    U id = ++ui->peekEpoch;
     auto hr = env->CreateCoreWebView2Controller(
-        peekPanel, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+        ui->peekPanel, routed<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                        [id, url](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
-                           if (id == peekEpoch)
-                               creatingPeek = false;
+                           if (id == ui->peekEpoch)
+                               ui->creatingPeek = false;
                            if (FAILED(hr) || !c) {
-                               if (id == peekEpoch)
+                               if (id == ui->peekEpoch)
                                    closePeek();
                                return S_OK;
                            }
-                           if (id != peekEpoch) {
+                           if (id != ui->peekEpoch) {
                                c->Close();
                                return S_OK;
                            }
-                           peekController = c;
-                           peekController->get_CoreWebView2(&peekWeb);
-                           configureWebView(peekWeb.Get(), peekController.Get(), false, false, {255, 24, 24, 32});
-                           attachCosmeticOnComplete(peekWeb.Get(), &peekEpoch, id);
-                           attachAccelerators(peekController.Get(), &peekEpoch);
+                           ui->peekController = c;
+                           ui->peekController->get_CoreWebView2(&ui->peekWeb);
+                           configureWebView(ui->peekWeb.Get(), ui->peekController.Get(), false, false, {255, 24, 24, 32});
+                           attachCosmeticOnComplete(ui->peekWeb.Get());
+                           attachAccelerators(ui->peekController.Get());
                            EventRegistrationToken t;
-                           peekWeb->add_HistoryChanged(
-                               Callback<ICoreWebView2HistoryChangedEventHandler>(
+                           ui->peekWeb->add_HistoryChanged(
+                               routed<ICoreWebView2HistoryChangedEventHandler>(
                                    [id](auto *v, auto *) -> HRESULT {
-                                       if (id != peekEpoch)
+                                       if (id != ui->peekEpoch)
                                            return S_OK;
                                        auto src = sourceOf(v);
-                                       if (allowed(src) && src != peekUrl) {
-                                           peekUrl = src;
+                                       if (allowed(src) && src != ui->peekUrl) {
+                                           ui->peekUrl = src;
                                            savePeek(src);
                                            redraw();
                                        }
                                        return S_OK;
                                    }).Get(), &t);
-                           peekWeb->add_NewWindowRequested(
-                               Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                           ui->peekWeb->add_NewWindowRequested(
+                               routed<ICoreWebView2NewWindowRequestedEventHandler>(
                                    [id](auto *v, auto *args) -> HRESULT {
-                                       if (id != peekEpoch)
+                                       if (id != ui->peekEpoch)
                                            return S_OK;
                                        args->put_Handled(TRUE);
                                        BOOL gesture = FALSE;
@@ -1213,9 +1214,9 @@ static void openPeek(const wstring &url) {
                                    }).Get(), &t);
                            layoutPanelOnly();
                            updateView();
-                           if (peekOpen)
+                           if (ui->peekOpen)
                                restoreFocus();
-                           peekWeb->Navigate(url.c_str());
+                           ui->peekWeb->Navigate(url.c_str());
                            return S_OK;
                        })
                        .Get());
@@ -1227,15 +1228,15 @@ static void openPeek(const wstring &url) {
 // Keep the last reading position live while visiting another tab. Only one
 // extra view is retained. Other tabs can rebuild their sheet from the session.
 static void syncPeek() {
-    if (adoptNextRender || !owner || !current() || tabs[selected].id != owner)
+    if (ui->adoptNextRender || !ui->owner || !current() || ui->tabs[ui->selected].id != ui->owner)
         return;
-    const auto &saved = tabs[selected].glance;
-    if (peekOwner == owner && !saved.empty()) {
-        peekOpen = true;
-        if (!loading)
+    const auto &saved = ui->tabs[ui->selected].glance;
+    if (ui->peekOwner == ui->owner && !saved.empty()) {
+        ui->peekOpen = true;
+        if (!ui->loading)
             blurPage();
         ComPtr<ICoreWebView2_3> v3;
-        if (peekWeb && SUCCEEDED(peekWeb.As(&v3)))
+        if (ui->peekWeb && SUCCEEDED(ui->peekWeb.As(&v3)))
             v3->Resume();
         layoutPanelOnly();
         updateView();
@@ -1243,90 +1244,90 @@ static void syncPeek() {
         openPeek(saved);
 }
 static void parkPeek(U next) {
-    if (adoptNextRender || !peekOwner)
+    if (ui->adoptNextRender || !ui->peekOwner)
         return;
-    bool removed = ownerSpace == space && std::none_of(tabs.begin(), tabs.end(),
-        [](const Page &p) { return p.id == peekOwner; });
-    if (!next || (removed && peekOwner == owner)) {
+    bool removed = ui->ownerSpace == ui->space && std::none_of(ui->tabs.begin(), ui->tabs.end(),
+        [](const Page &p) { return p.id == ui->peekOwner; });
+    if (!next || (removed && ui->peekOwner == ui->owner)) {
         releasePeek();
-    } else if (peekOpen && peekOwner != next) {
-        peekOpen = false;
+    } else if (ui->peekOpen && ui->peekOwner != next) {
+        ui->peekOpen = false;
         updateView();
         ComPtr<ICoreWebView2_3> v3;
-        if (peekWeb && SUCCEEDED(peekWeb.As(&v3)))
-            v3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+        if (ui->peekWeb && SUCCEEDED(ui->peekWeb.As(&v3)))
+            v3->TrySuspend(routed<ICoreWebView2TrySuspendCompletedHandler>(
                 [](HRESULT, BOOL) -> HRESULT { return S_OK; }).Get());
     }
 }
 
 // Native find: Chromium paints readable highlights on any page and keeps the count.
-static ComPtr<ICoreWebView2Find> finder;
+
 static void stopFind() {
-    if (finder)
-        finder->Stop();
-    finder.Reset();
-    findLastQuery.clear();
-    findMatchCur = findMatchTotal = 0;
+    if (ui->finder)
+        ui->finder->Stop();
+    ui->finder.Reset();
+    ui->findLastQuery.clear();
+    ui->findMatchCur = ui->findMatchTotal = 0;
 }
 static HRESULT findCountChanged(ICoreWebView2Find *f, IUnknown *) {
-    if (f == finder.Get()) {
+    if (f == ui->finder.Get()) {
         INT32 at = 0, total = 0;
         f->get_ActiveMatchIndex(&at);
         f->get_MatchCount(&total);
-        findMatchTotal = std::max<INT32>(0, total);
-        findMatchCur = findMatchTotal ? std::clamp<INT32>(at, 0, total) : 0;
+        ui->findMatchTotal = std::max<INT32>(0, total);
+        ui->findMatchCur = ui->findMatchTotal ? std::clamp<INT32>(at, 0, total) : 0;
         redraw();
     }
     return S_OK;
 }
 static void runFind(bool forward, bool reset) {
-    wstring q = fieldText(findEdit);
+    wstring q = fieldText(ui->findEdit);
     ComPtr<ICoreWebView2_28> v28;
     ComPtr<ICoreWebView2Environment15> env15;
-    if (q.empty() || !web || FAILED(web.As(&v28)) || FAILED(env.As(&env15))) {
+    if (q.empty() || !ui->web || FAILED(ui->web.As(&v28)) || FAILED(env.As(&env15))) {
         stopFind();
         redraw();
         return;
     }
-    if (!reset && finder && q == findLastQuery) {
+    if (!reset && ui->finder && q == ui->findLastQuery) {
         if (forward)
-            finder->FindNext();
+            ui->finder->FindNext();
         else
-            finder->FindPrevious();
+            ui->finder->FindPrevious();
         return;
     }
-    if (finder)
-        finder->Stop();
-    else if (SUCCEEDED(v28->get_Find(&finder)) && finder) {
+    if (ui->finder)
+        ui->finder->Stop();
+    else if (SUCCEEDED(v28->get_Find(&ui->finder)) && ui->finder) {
         EventRegistrationToken t;
-        finder->add_ActiveMatchIndexChanged(
-            Callback<ICoreWebView2FindActiveMatchIndexChangedEventHandler>(findCountChanged).Get(), &t);
-        finder->add_MatchCountChanged(Callback<ICoreWebView2FindMatchCountChangedEventHandler>(findCountChanged).Get(),
+        ui->finder->add_ActiveMatchIndexChanged(
+            routed<ICoreWebView2FindActiveMatchIndexChangedEventHandler>(findCountChanged).Get(), &t);
+        ui->finder->add_MatchCountChanged(routed<ICoreWebView2FindMatchCountChangedEventHandler>(findCountChanged).Get(),
                                       &t);
     }
     ComPtr<ICoreWebView2FindOptions> options;
-    if (!finder || FAILED(env15->CreateFindOptions(&options)))
+    if (!ui->finder || FAILED(env15->CreateFindOptions(&options)))
         return;
-    findLastQuery = q;
+    ui->findLastQuery = q;
     options->put_FindTerm(q.c_str());
     options->put_ShouldHighlightAllMatches(TRUE);
     options->put_SuppressDefaultFindDialog(TRUE);
-    finder->Start(options.Get(), nullptr);
+    ui->finder->Start(options.Get(), nullptr);
 }
 
 static void updateView() {
     // Keep the live page on screen until its blurred stand-in is ready.
-    if (pendingCaptures && mode && !IsIconic(win))
+    if (ui->pendingCaptures && ui->mode && !IsIconic(ui->win))
         return;
-    bool hideForOverlay = mode || modalClosing || (peekOpen && !previewData[0].empty()) || settingsTabActive() || failed || !owner || paused || IsIconic(win);
-    bool show = controller && !hideForOverlay && !covering;
+    bool hideForOverlay = ui->mode || ui->modalClosing || (ui->peekOpen && !ui->previewData[0].empty()) || settingsTabActive() || ui->failed || !ui->owner || ui->paused || IsIconic(ui->win);
+    bool show = ui->controller && !hideForOverlay && !ui->covering;
     if (show) {
-        wallData.reset();
-        gpu.releaseWall();
+        ui->wallData.reset();
+        ui->gpu.releaseWall();
     }
     auto syncPane = [hideForOverlay](ICoreWebView2Controller *c, HWND h, bool visible) {
         if (c)
-            c->put_IsVisible(visible || (c == controller.Get() && covering && !hideForOverlay));
+            c->put_IsVisible(visible || (c == ui->controller.Get() && ui->covering && !hideForOverlay));
         if (h)
             ShowWindow(h, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
         if (visible && c && h) {
@@ -1335,81 +1336,90 @@ static void updateView() {
             c->put_Bounds(r);
         }
     };
-    syncPane(controller.Get(), panel, show);
-    if (covering && controller && !hideForOverlay) {
+    syncPane(ui->controller.Get(), ui->panel, show);
+    if (ui->covering && ui->controller && !hideForOverlay) {
         // Lay out at the final viewport before restoring scroll, not at the
         // controller's initial size followed by a resize on reveal.
         RECT bounds{};
-        GetClientRect(panel, &bounds);
-        controller->put_Bounds(bounds);
+        GetClientRect(ui->panel, &bounds);
+        ui->controller->put_Bounds(bounds);
     }
-    syncPane(splitController.Get(), splitPanel, splitController && splitActive() && !hideForOverlay);
-    syncPane(peekController.Get(), peekPanel, peekController && peekOpen && !mode && !modalClosing && !IsIconic(win));
+    syncPane(ui->splitController.Get(), ui->splitPanel, ui->splitController && splitActive() && !hideForOverlay);
+    syncPane(ui->peekController.Get(), ui->peekPanel, ui->peekController && ui->peekOpen && !ui->mode && !ui->modalClosing && !IsIconic(ui->win));
 }
 
 static void dropPreviews() {
-    for (auto &d : previewData)
+    for (auto &d : ui->previewData)
         d.reset();
-    previewDirty = true;
-    gpu.releasePreview();
+    ui->previewDirty = true;
+    ui->gpu.releasePreview();
 }
 
 static void releaseView() {
-    epoch = ++lastEpoch;
+    ++ui->menuCapture;
+    ui->menuBackground.Reset();
+    ui->epoch = ++lastEpoch;
     stopRestore();
-    pastBack.clear();
-    pastForward.clear();
-    pendingCaptures = 0;
-    ++blurToken;
-    finder.Reset();
-    isViewSuspended = false;
-    if (controller)
-        controller->Close();
-    web.Reset();
-    controller.Reset();
-    canBack = canForward = loading = failed = false;
-    audioPlaying = audioMuted = false;
-    lastZoomHostHash = 0;
+    ui->pastBack.clear();
+    ui->pastForward.clear();
+    ui->pendingCaptures = 0;
+    ++ui->blurToken;
+    if (ui->controller && ui->floater.tab == ui->owner)
+        floatDrop(); // the page is closing; a tab only being put away has already handed its view over
+    ui->finder.Reset();
+    ui->isViewSuspended = false;
+    if (ui->controller)
+        ui->controller->Close();
+    ui->web.Reset();
+    ui->controller.Reset();
+    ui->canBack = ui->canForward = ui->loading = ui->failed = false;
+    ui->audioPlaying = ui->audioMuted = false;
+    ui->lastZoomHostHash = 0;
     dropPreviews();
-    if (panel)
-        ShowWindow(panel, SW_HIDE);
+    if (ui->panel)
+        ShowWindow(ui->panel, SW_HIDE);
 }
 
 // Puts the live page to sleep, or closes it when nobody can come back to it.
-static void leaveView() {
-    const bool listed = ownerSpace != space || std::any_of(tabs.begin(), tabs.end(), [](const Page &t) { return t.id == owner; });
-    if (!web || !controller || failed || !listed) {
+static void leaveView(bool transfer = false) {
+    const bool listed = ui->ownerSpace != ui->space || std::any_of(ui->tabs.begin(), ui->tabs.end(), [](const Page &t) { return t.id == ui->owner; });
+    if (!ui->web || !ui->controller || ui->failed || !listed) {
         if (!listed)
-            forgetTab(owner);
+            forgetTab(ui->owner);
         releaseView();
         return;
     }
     stopFind();
-    const bool described = !leftState.empty();
-    rememberPage();
+    const bool described = !ui->leftState.empty();
+    if (!transfer)
+        rememberPage();
     KeptView k;
-    k.controller = std::move(controller);
-    k.web = std::move(web);
-    k.pane = panel;
-    k.view = epoch;
-    k.tab = owner;
-    k.space = ownerSpace;
-    k.hold = described ? leftHold : HOLD_NONE;
+    k.controller = std::move(ui->controller);
+    k.web = std::move(ui->web);
+    k.pane = ui->panel;
+    k.view = ui->epoch;
+    k.tab = ui->owner;
+    k.space = ui->ownerSpace;
+    k.hold = described ? ui->leftHold : HOLD_NONE;
     k.quiet = GetTickCount64();
-    k.loading = loading;
-    k.playing = audioPlaying;
-    k.muted = audioMuted;
-    k.back = pastBack;
-    k.forward = pastForward;
+    k.loading = ui->loading;
+    k.playing = ui->audioPlaying;
+    k.muted = ui->audioMuted;
+    k.back = ui->pastBack;
+    k.forward = ui->pastForward;
     releaseView(); // the page is no longer in reach, so this only clears what the window knew about it
-    panel = sparePane ? std::exchange(sparePane, nullptr) : makePane();
-    panelState = {};
-    kept.push_back(std::move(k));
-    if (described && !loading)
-        shootKept(kept.back());
+    ui->panel = ui->sparePane ? std::exchange(ui->sparePane, nullptr) : makePane();
+    ui->panelState = {};
+    ui->kept.push_back(std::move(k));
+    if (transfer)
+        return;
+    if (ui->kept.back().tab == ui->floater.tab)
+        floatOut(ui->kept.back());
+    else if (described && !ui->loading)
+        shootKept(ui->kept.back());
     else
-        kept.back().controller->put_IsVisible(FALSE);
-    SetTimer(win, TIMER_KEEP, 1500, nullptr);
+        ui->kept.back().controller->put_IsVisible(FALSE);
+    SetTimer(ui->win, TIMER_KEEP, 1500, nullptr);
 }
 
 // Brings back a tab that was asleep, exactly as it was left.
@@ -1418,30 +1428,33 @@ static bool wakeView(U tab) {
     if (!found || found->dead)
         return false;
     auto k = std::move(*found);
-    kept.erase(kept.begin() + (found - kept.data()));
-    freePane(std::exchange(panel, k.pane));
-    panelState = {};
-    controller = std::move(k.controller);
-    web = std::move(k.web);
-    epoch = k.view;
-    owner = tab;
-    ownerSpace = space;
-    loading = k.loading;
-    failed = false;
-    audioPlaying = k.playing;
-    audioMuted = k.muted;
-    pastBack = std::move(k.back);
-    pastForward = std::move(k.forward);
+    ui->kept.erase(ui->kept.begin() + (found - ui->kept.data()));
+    freePane(std::exchange(ui->panel, k.pane));
+    ui->panelState = {};
+    ui->controller = std::move(k.controller);
+    ui->web = std::move(k.web);
+    ui->epoch = k.view;
+    ui->owner = tab;
+    ui->ownerSpace = ui->space;
+    ui->loading = k.loading;
+    ui->failed = false;
+    ui->audioPlaying = k.playing;
+    ui->audioMuted = k.muted;
+    ui->pastBack = std::move(k.back);
+    ui->pastForward = std::move(k.forward);
     syncMemoryTarget();
     syncHistory();
     applyZoomForActive(-1);
-    setLinkMode(web.Get());
-    applyNightShade(web.Get(), sourceOf(web.Get()));
+    setLinkMode(ui->web.Get());
+    if (ui->floater.tab == tab)
+        floatIn();
+    applyYouTubeLight(ui->web.Get());
+    applyNightShade(ui->web.Get(), sourceOf(ui->web.Get()));
     layoutPanelOnly();
     updateView();
-    controller->NotifyParentWindowPositionChanged();
-    metadata(web.Get(), owner);
-    if (findOpen)
+    ui->controller->NotifyParentWindowPositionChanged();
+    metadata(ui->web.Get(), ui->owner);
+    if (ui->findOpen)
         runFind(true, true);
     restoreFocus();
     redraw();
@@ -1449,10 +1462,10 @@ static bool wakeView(U tab) {
 }
 
 static void targetView() {
-    if (!owner || creating || initializing || controller)
+    if (!ui->owner || ui->creating || ui->initializing || ui->controller)
         return;
     if (!env) {
-        initializing = true;
+        ui->initializing = true;
         auto options = Make<CoreWebView2EnvironmentOptions>();
         if (options) {
             // Keep default V8 pipeline (Sparkplug/Maglev/TurboFan) & HW GPU raster ON.
@@ -1474,12 +1487,12 @@ static void targetView() {
         }
         auto hr = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, (folder + L"\\WebView").c_str(), options.Get(),
-            Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            routed<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [](HRESULT hr, ICoreWebView2Environment *e) -> HRESULT {
-                    initializing = false;
+                    ui->initializing = false;
                     if (FAILED(hr) || !e)
                         report(L"WebView2 runtime unavailable");
-                    else if (owner && !settingsTabActive()) {
+                    else if (ui->owner && !settingsTabActive()) {
                         env = e;
                         targetView();
                         targetSplitView();
@@ -1488,41 +1501,41 @@ static void targetView() {
                 })
                 .Get());
         if (FAILED(hr)) {
-            initializing = false;
+            ui->initializing = false;
             report(L"Unable to start WebView2");
         }
         return;
     }
-    creating = true;
+    ui->creating = true;
     auto hr = env->CreateCoreWebView2Controller(
-        panel, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+        ui->panel, routed<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                    [](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
-                       creating = false;
+                       ui->creating = false;
                        if (FAILED(hr) || !c) {
                            report(L"Unable to create WebView2");
                            return S_OK;
                        }
-                       if (!owner || controller || settingsTabActive()) { // the user has moved on
+                       if (!ui->owner || ui->controller || settingsTabActive()) { // the user has moved on
                            c->Close();
-                           if (!owner)
+                           if (!ui->owner && windows.size() == 1)
                                env.Reset();
                            return S_OK;
                        }
-                       controller = c;
+                       ui->controller = c;
                        {
                            ComPtr<ICoreWebView2Controller2> c2;
-                           if (SUCCEEDED(controller.As(&c2))) {
+                           if (SUCCEEDED(ui->controller.As(&c2))) {
                                COREWEBVIEW2_COLOR darkBg{255, 17, 17, 22};
                                c2->put_DefaultBackgroundColor(darkBg);
                            }
                        }
-                       controller->get_CoreWebView2(&web);
+                       ui->controller->get_CoreWebView2(&ui->web);
                        layoutPanelOnly();
                        attachPrimaryHandlers(true);
                        updateView();
                        syncPeek();
-                       lastAppNavTick = GetTickCount64();
-                       if (FAILED(web->Navigate(address.c_str())))
+                       ui->lastAppNavTick = GetTickCount64();
+                       if (FAILED(ui->web->Navigate(ui->address.c_str())))
                            report(L"Invalid address");
                        restoreFocus();
                        targetSplitView();
@@ -1530,99 +1543,105 @@ static void targetView() {
                    })
                    .Get());
     if (FAILED(hr)) {
-        creating = false;
+        ui->creating = false;
         report(L"Unable to open WebView2");
     }
 }
 
+namespace live { static void transfer(U tab); }
+
 extern "C" void gl_render(U id, Bytes u, size_t n, U y) {
     closeContextMenu();
+    if (U wanted = std::exchange(ui->floater.select, 0); wanted && wanted != id)
+        floatSelect(wanted);
     parkPeek(id);
-    address = wide(u, n);
+    ui->address = wide(u, n);
     auto syncSplit = []() {
         if (splitActive())
             targetSplitView();
         else
             releaseSplitView();
     };
-    if (isSettingsUrl(address)) {
-        adoptNextRender = false;
+    if (isSettingsUrl(ui->address)) {
+        ui->adoptNextRender = false;
         leaveView();
-        owner = id;
-        ownerSpace = space;
-        loading = false;
-        failed = false;
+        ui->owner = id;
+        ui->ownerSpace = ui->space;
+        ui->loading = false;
+        ui->failed = false;
         updateView();
         redraw();
         return;
     }
-    if (adoptNextRender && peekController && peekWeb && clean(address) == adoptHost) {
-        adoptNextRender = false;
-        adoptHost.clear();
+    if (ui->adoptNextRender && ui->peekController && ui->peekWeb && clean(ui->address) == ui->adoptHost) {
+        ui->adoptNextRender = false;
+        ui->adoptHost.clear();
         leaveView();
-        controller = std::move(peekController);
-        web = std::move(peekWeb);
-        ShowWindow(peekPanel, SW_HIDE);
-        controller->put_ParentWindow(panel);
+        ui->controller = std::move(ui->peekController);
+        ui->web = std::move(ui->peekWeb);
+        ShowWindow(ui->peekPanel, SW_HIDE);
+        ui->controller->put_ParentWindow(ui->panel);
         ComPtr<ICoreWebView2Controller2> c2;
-        if (SUCCEEDED(controller.As(&c2)))
+        if (SUCCEEDED(ui->controller.As(&c2)))
             c2->put_DefaultBackgroundColor({255, 28, 28, 36});
-        attachFavicon(web.Get());
-        owner = id;
-        ownerSpace = space;
+        attachFavicon(ui->web.Get());
+        ui->owner = id;
+        ui->ownerSpace = ui->space;
         attachPrimaryHandlers(false);
         syncHistory();
         layoutPanelOnly();
         updateView();
         syncSplit();
-        metadata(web.Get(), owner);
+        metadata(ui->web.Get(), ui->owner);
         restoreFocus();
         redraw();
         return;
     }
-    adoptNextRender = false;
-    if (owner == id && web && !failed) {
+    ui->adoptNextRender = false;
+    if (ui->owner == id && ui->web && !ui->failed) {
         stopRestore();
-        lastAppNavTick = GetTickCount64();
-        web->Navigate(address.c_str());
+        ui->lastAppNavTick = GetTickCount64();
+        ui->web->Navigate(ui->address.c_str());
         syncSplit();
         return;
     }
-    if (id && id != owner) {
+    if (id && id != ui->owner) {
         leaveView();
     } else {
-        if (!failed)
+        if (!ui->failed)
             rememberPage();
         releaseView();
     }
+    live::transfer(id);
     if (id && wakeView(id)) {
         syncPeek();
         restoreFocus();
         syncSplit();
         return;
     }
-    owner = id;
-    ownerSpace = space;
-    if (owner) {
-        loading = true;
-        beginRestore(id, address, y);
+    ui->owner = id;
+    ui->ownerSpace = ui->space;
+    if (ui->owner) {
+        ui->loading = true;
+        beginRestore(id, ui->address, y);
         targetView();
         syncSplit();
-    } else if (!creating && !taken) {
+    } else if (!ui->creating && !ui->taken) {
         closeAllKept();
         releaseSplitView();
         releasePeek();
-        env.Reset();
+        if (windows.size() == 1)
+            env.Reset();
         releaseDrawCache();
-        gpu.trim();
+        ui->gpu.trim();
         trimWorkingSet();
     }
     redraw();
 }
 
 static void endBlurCapture() {
-    pendingCaptures = 0;
-    KillTimer(win, TIMER_BLUR);
+    ui->pendingCaptures = 0;
+    KillTimer(ui->win, TIMER_BLUR);
     updateView();
     kickAnim(); // the opening animation waits for this
     redraw();
@@ -1633,15 +1652,15 @@ static void capturePreview(ICoreWebView2 *v, int slot) {
     if (!v || FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
         return;
     auto hr = v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, stream.Get(),
-                                Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-                                    [stream, slot, id = blurToken](HRESULT hr) -> HRESULT {
-                                        if (id != blurToken || (!mode && !peekOpen))
+                                routed<ICoreWebView2CapturePreviewCompletedHandler>(
+                                    [stream, slot, id = ui->blurToken](HRESULT hr) -> HRESULT {
+                                        if (id != ui->blurToken || (!ui->mode && !ui->peekOpen))
                                             return S_OK;
-                                        auto &d = previewData[slot];
-                                        if (SUCCEEDED(hr) && decodeStreamPBGRA(gpu.wicFactory(), stream.Get(), peekOpen ? 960 : 48, peekOpen ? 640 : 32,
+                                        auto &d = ui->previewData[slot];
+                                        if (SUCCEEDED(hr) && decodeStreamPBGRA(ui->gpu.wicFactory(), stream.Get(), ui->peekOpen ? 960 : 48, ui->peekOpen ? 640 : 32,
                                                                                true, d.w, d.h, d.pixels))
-                                            previewDirty = true;
-                                        if (pendingCaptures && --pendingCaptures == 0)
+                                            ui->previewDirty = true;
+                                        if (ui->pendingCaptures && --ui->pendingCaptures == 0)
                                             endBlurCapture();
                                         else
                                             redraw();
@@ -1649,17 +1668,17 @@ static void capturePreview(ICoreWebView2 *v, int slot) {
                                     })
                                     .Get());
     if (SUCCEEDED(hr))
-        ++pendingCaptures;
+        ++ui->pendingCaptures;
 }
 
 static void blurPage() {
-    if (!web || failed || !IsWindowVisible(panel))
+    if (!ui->web || ui->failed || !IsWindowVisible(ui->panel))
         return;
-    ++blurToken;
-    pendingCaptures = 0;
-    capturePreview(web.Get(), 0);
+    ++ui->blurToken;
+    ui->pendingCaptures = 0;
+    capturePreview(ui->web.Get(), 0);
     if (splitActive())
-        capturePreview(splitWeb.Get(), 1);
-    if (pendingCaptures)
-        SetTimer(win, TIMER_BLUR, 140, nullptr);
+        capturePreview(ui->splitWeb.Get(), 1);
+    if (ui->pendingCaptures)
+        SetTimer(ui->win, TIMER_BLUR, 140, nullptr);
 }

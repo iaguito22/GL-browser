@@ -4,53 +4,15 @@
 // show meanwhile, scroll, typed text, the minute of the video and the back/forward list. All of it lives in memory.
 #include "drawing.hpp"
 
-constexpr int KEEP_MOST = 3;                      // counting those with unfinished work
-constexpr ULONGLONG KEEP_MS = 5 * 60 * 1000;      // how long an ordinary page stays asleep
-constexpr ULONGLONG KEEP_BUSY_MS = 30 * 60 * 1000; // the same for one with unfinished work
+constexpr int KEEP_MOST = 12;                     // allow more suspended tabs before closing
+constexpr ULONGLONG KEEP_MS = 30 * 60 * 1000;     // how long an ordinary page stays suspended
+constexpr ULONGLONG KEEP_BUSY_MS = 60 * 60 * 1000; // the same for one with unfinished work
 constexpr ULONGLONG SETTLE_MS = 3000;             // time to finish what it was doing before sleeping
 constexpr ULONGLONG COVER_MS = 2500;              // the picture never hides the page for longer
-constexpr size_t SHOT_BYTES = 12 << 20;           // shared budget for lossless page snapshots
+constexpr size_t SHOT_BYTES = 24 << 20;           // shared budget for lossless page snapshots
 constexpr size_t HISTORY_MOST = 20;
 
-enum Hold { HOLD_NONE = 0, HOLD_WRITING, HOLD_FILES }; // text being written; files chosen, perhaps uploading
-
-struct KeptView {
-    ComPtr<ICoreWebView2Controller> controller;
-    ComPtr<ICoreWebView2> web;
-    HWND pane = nullptr;
-    U view = 0, tab = 0; // epoch of its handlers, and the tab it belongs to
-    int space = 0, hold = HOLD_NONE;
-    ULONGLONG quiet = 0, nextTry = 0; // last time it was left or heard; when to try to sleep
-    bool loading = false, suspended = false, playing = false, muted = false, dead = false;
-    bool shot = false, shooting = false;
-    vector<wstring> back, forward;
-    bool audible() const { return playing && !muted; }
-};
-struct PageMemory {
-    U tab = 0;
-    int space = 0;
-    wstring url, state; // state is a JavaScript literal, see kStateScript
-    ComPtr<IStream> shot;
-    size_t shotBytes = 0;
-    vector<wstring> back, forward;
-};
-static vector<KeptView> kept;       // oldest first
-static vector<PageMemory> memories; // oldest first
-static HWND sparePane = nullptr;
 static U lastEpoch = 0;
-static int ownerSpace = 0;
-static vector<wstring> pastBack, pastForward; // history the live page had before it was closed
-
-// What captureState() last read from the live page.
-static wstring leftState;
-static int leftHold = HOLD_NONE;
-
-// The page being opened again.
-static wstring restoreState;
-static bool restoring = false, restoreReady = false;
-static ULONGLONG restoreSince = 0;
-static bool restoreInFlight = false;
-static U restoreGeneration = 0;
 
 // Returns [scrollY, hold, state]. Passwords, card numbers and one-time codes are never read.
 static constexpr const wchar_t *kStateScript = LR"JS((()=>{
@@ -109,25 +71,25 @@ return(g.user||g.revealed?1:0)+(full&&(g.revealed||g.user||late>4000)&&(!S.v||la
 )JS";
 
 static KeptView *keptBy(U view) {
-    for (auto &k : kept)
+    for (auto &k : ui->kept)
         if (k.view == view)
             return &k;
     return nullptr;
 }
 static KeptView *keptTab(U tab) {
-    for (auto &k : kept)
+    for (auto &k : ui->kept)
         if (k.tab == tab)
             return &k;
     return nullptr;
 }
 static PageMemory *memoryOf(U tab) {
-    for (auto &m : memories)
+    for (auto &m : ui->memories)
         if (m.tab == tab)
             return &m;
     return nullptr;
 }
 template <typename F> static void dropMemories(F which) {
-    memories.erase(std::remove_if(memories.begin(), memories.end(), which), memories.end());
+    ui->memories.erase(std::remove_if(ui->memories.begin(), ui->memories.end(), which), ui->memories.end());
 }
 static void forgetTab(U tab) {
     dropMemories([&](const PageMemory &m) { return m.tab == tab; });
@@ -138,77 +100,83 @@ struct TabAudio {
     explicit operator bool() const { return playing || muted; }
 };
 static TabAudio tabAudio(int i) {
-    if (i < 0 || i >= int(tabs.size()))
+    if (i < 0 || i >= int(ui->tabs.size()))
         return {};
-    if (i == selected)
-        return {audioPlaying, audioMuted};
-    auto *k = keptTab(tabs[i].id);
+    if (i == ui->selected)
+        return {ui->audioPlaying, ui->audioMuted};
+    auto *k = keptTab(ui->tabs[i].id);
     return k ? TabAudio{k->playing, k->muted} : TabAudio{};
 }
 
 // Something here would be missed if the window were put to sleep.
+namespace downloads { static bool anyActive(); }
 static bool pagesBusy() {
-    if (audioPlaying && !audioMuted)
+    if (ui->floater.tab || downloads::anyActive())
         return true;
-    return std::any_of(kept.begin(), kept.end(),
+    if (ui->audioPlaying && !ui->audioMuted)
+        return true;
+    return std::any_of(ui->kept.begin(), ui->kept.end(),
                        [](const KeptView &k) { return k.audible() || (k.hold == HOLD_FILES && !k.dead); });
 }
 
 static HWND makePane() {
-    return CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, win, nullptr,
+    return CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, ui->win, nullptr,
                            GetModuleHandleW(nullptr), nullptr);
 }
 static void freePane(HWND pane) {
     if (!pane)
         return;
     ShowWindow(pane, SW_HIDE);
-    if (sparePane)
+    if (ui->sparePane)
         DestroyWindow(pane);
     else
-        sparePane = pane;
+        ui->sparePane = pane;
 }
 
+static void floatDrop();
 static void closeKept(size_t i) {
-    auto k = std::move(kept[i]);
-    kept.erase(kept.begin() + ptrdiff_t(i));
+    if (ui->floater.tab == ui->kept[i].tab)
+        floatDrop();
+    auto k = std::move(ui->kept[i]);
+    ui->kept.erase(ui->kept.begin() + ptrdiff_t(i));
     k.controller->Close();
     freePane(k.pane);
 }
 static void closeAllKept() {
-    while (!kept.empty())
-        closeKept(kept.size() - 1);
-    KillTimer(win, TIMER_KEEP);
+    while (!ui->kept.empty())
+        closeKept(ui->kept.size() - 1);
+    KillTimer(ui->win, TIMER_KEEP);
 }
 
 // Tabs of this space that are gone take everything they left with them.
 static void pruneKept() {
-    static size_t spaceCount = 0;
-    if (spaces.size() < spaceCount) { // spaces were renumbered
+    auto &spaceCount = ui->spaceCount;
+    if (ui->spaces.size() < spaceCount) { // spaces were renumbered
         closeAllKept();
-        memories.clear();
+        ui->memories.clear();
     }
-    spaceCount = spaces.size();
+    spaceCount = ui->spaces.size();
     auto gone = [](U tab, int in) {
-        return in == space && std::none_of(tabs.begin(), tabs.end(), [&](const Page &t) { return t.id == tab; });
+        return in == ui->space && std::none_of(ui->tabs.begin(), ui->tabs.end(), [&](const Page &t) { return t.id == tab; });
     };
-    for (size_t i = kept.size(); i-- > 0;)
-        if (gone(kept[i].tab, kept[i].space))
+    for (size_t i = ui->kept.size(); i-- > 0;)
+        if (gone(ui->kept[i].tab, ui->kept[i].space))
             closeKept(i);
     dropMemories([&](const PageMemory &m) { return gone(m.tab, m.space); });
 }
 
 static void trimMemories() {
     size_t bytes = 0;
-    for (size_t i = memories.size(); i-- > 0;) {
-        if (memories[i].shotBytes <= SHOT_BYTES - bytes) {
-            bytes += memories[i].shotBytes;
+    for (size_t i = ui->memories.size(); i-- > 0;) {
+        if (ui->memories[i].shotBytes <= SHOT_BYTES - bytes) {
+            bytes += ui->memories[i].shotBytes;
         } else {
-            memories[i].shot.Reset();
-            memories[i].shotBytes = 0;
+            ui->memories[i].shot.Reset();
+            ui->memories[i].shotBytes = 0;
         }
     }
-    if (memories.size() > 40)
-        memories.erase(memories.begin());
+    if (ui->memories.size() > 40)
+        ui->memories.erase(ui->memories.begin());
 }
 
 // Takes the picture of a page whose pane may be hidden already; `done` always runs, unless this returns false.
@@ -218,7 +186,7 @@ template <typename F> static bool takeShot(ICoreWebView2 *v, ICoreWebView2Contro
         return false;
     c->put_IsVisible(TRUE);
     return SUCCEEDED(v->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(),
-                                       Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                                       routed<ICoreWebView2CapturePreviewCompletedHandler>(
                                            [stream, tab, done](HRESULT hr) -> HRESULT {
                                                STATSTG info{};
                                                auto *m = memoryOf(tab);
@@ -254,7 +222,7 @@ static void trimProcessOf(ICoreWebView2 *v) {
     if (!env || FAILED(v->QueryInterface(IID_PPV_ARGS(&v20))) || FAILED(v20->get_FrameId(&frame)) || FAILED(env.As(&env13)))
         return;
     env13->GetProcessExtendedInfos(
-        Callback<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(
+        routed<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(
             [frame](HRESULT hr, ICoreWebView2ProcessExtendedInfoCollection *all) -> HRESULT {
                 UINT32 n = 0;
                 if (FAILED(hr) || !all)
@@ -296,10 +264,13 @@ static void trimProcessOf(ICoreWebView2 *v) {
 static void sleepKept(KeptView &k, ULONGLONG now) {
     k.nextTry = now + 20000;
     k.controller->put_IsVisible(FALSE);
+    ComPtr<ICoreWebView2_19> v19;
+    if (SUCCEEDED(k.web.As(&v19)))
+        v19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
     ComPtr<ICoreWebView2_3> v3;
     if (FAILED(k.web.As(&v3)))
         return;
-    v3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>([view = k.view](HRESULT hr, BOOL ok) -> HRESULT {
+    v3->TrySuspend(routed<ICoreWebView2TrySuspendCompletedHandler>([view = k.view](HRESULT hr, BOOL ok) -> HRESULT {
                        if (auto *k = keptBy(view); k && SUCCEEDED(hr) && ok) {
                            k->suspended = true;
                            trimProcessOf(k->web.Get());
@@ -308,21 +279,29 @@ static void sleepKept(KeptView &k, ULONGLONG now) {
                    }).Get());
 }
 
-static void keepTick() {
-    const ULONGLONG now = GetTickCount64();
+constexpr DWORD RAM_TIGHT_LOAD = 88;
+static DWORD systemMemoryLoad() {
     MEMORYSTATUSEX ram{};
     ram.dwLength = sizeof(ram);
-    const bool scarce = GlobalMemoryStatusEx(&ram) && ram.dwMemoryLoad >= 92;
-    int plain = 0, all = 0;
-    for (size_t i = kept.size(); i-- > 0;) { // newest first, so the oldest are the ones in excess
-        auto &k = kept[i];
-        if (k.audible() && !k.dead) {
+    return GlobalMemoryStatusEx(&ram) ? ram.dwMemoryLoad : 0;
+}
+
+static void keepTick() {
+    const ULONGLONG now = GetTickCount64();
+    const DWORD load = systemMemoryLoad();
+    // keep_tabs == 0 disables keeping background tabs explicitly.
+    // Otherwise, scale the suspended tab cap with system RAM pressure.
+    const int softCap = ui->settingsState.keepTabs <= 0 ? 0 : load >= RAM_TIGHT_LOAD ? 1 : load >= 80 ? 4 : KEEP_MOST;
+    int all = 0;
+    for (size_t i = ui->kept.size(); i-- > 0;) { // newest first, so the oldest are the ones in excess
+        auto &k = ui->kept[i];
+        if ((k.audible() || k.tab == ui->floater.tab) && !k.dead) { // on screen in the floating window
             k.quiet = now;
             continue;
         }
         const ULONGLONG age = now - k.quiet;
-        const bool extra = ++all > KEEP_MOST || (!k.hold && ++plain > settingsState.keepTabs);
-        if (k.dead || age > (k.hold ? KEEP_BUSY_MS : KEEP_MS) || (!k.hold && scarce) || (extra && !k.shooting)) {
+        const bool extra = ++all > softCap;
+        if (k.dead || age > (k.hold ? KEEP_BUSY_MS : KEEP_MS) || (extra && !k.hold && !k.shooting)) {
             closeKept(i);
             continue;
         }
@@ -333,15 +312,15 @@ static void keepTick() {
         else
             sleepKept(k, now);
     }
-    if (kept.empty())
-        KillTimer(win, TIMER_KEEP);
+    if (ui->kept.empty())
+        KillTimer(ui->win, TIMER_KEEP);
 }
 
 // Back and forward lists cannot be handed to a new page, so the browser walks the old one itself.
 static void readHistory(ICoreWebView2 *v, U tab, const vector<wstring> &back, const vector<wstring> &forward) {
     v->CallDevToolsProtocolMethod(
         L"Page.getNavigationHistory", L"{}",
-        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+        routed<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
             [tab, back, forward](HRESULT hr, LPCWSTR json) -> HRESULT {
                 auto *m = memoryOf(tab);
                 if (FAILED(hr) || !json || !m)
@@ -388,60 +367,60 @@ static wstring sourceOf(ICoreWebView2 *v) {
 
 // Writes down how the live page is, as last read by captureState().
 static void rememberPage() {
-    if (!web || !owner || failed || leftState.empty())
+    if (!ui->web || !ui->owner || ui->failed || ui->leftState.empty())
         return;
     PageMemory m;
-    if (auto *old = memoryOf(owner))
+    if (auto *old = memoryOf(ui->owner))
         m = std::move(*old);
-    forgetTab(owner);
-    wstring url = sourceOf(web.Get());
+    forgetTab(ui->owner);
+    wstring url = sourceOf(ui->web.Get());
     if (m.url != url)
         m = {};
-    m.tab = owner;
-    m.space = ownerSpace;
+    m.tab = ui->owner;
+    m.space = ui->ownerSpace;
     m.url = std::move(url);
-    m.state = std::move(leftState);
-    leftState.clear();
-    memories.push_back(std::move(m));
+    m.state = std::move(ui->leftState);
+    ui->leftState.clear();
+    ui->memories.push_back(std::move(m));
     trimMemories();
-    readHistory(web.Get(), owner, pastBack, pastForward);
+    readHistory(ui->web.Get(), ui->owner, ui->pastBack, ui->pastForward);
 }
 
 static void endCover() {
-    if (!covering)
+    if (!ui->covering)
         return;
-    covering = false;
-    coverData.reset();
+    ui->covering = false;
+    ui->coverData.reset();
     updateView();
     restoreFocus();
-    gpu.coverBmp.Reset();
+    ui->gpu.coverBmp.Reset();
     redraw();
 }
 static void stopRestore() {
-    if (restoring)
-        KillTimer(win, TIMER_RESTORE);
-    ++restoreGeneration;
-    restoring = restoreReady = restoreInFlight = false;
-    restoreState.clear();
+    if (ui->restoring)
+        KillTimer(ui->win, TIMER_RESTORE);
+    ++ui->restoreGeneration;
+    ui->restoring = ui->restoreReady = ui->restoreInFlight = false;
+    ui->restoreState.clear();
     endCover();
 }
 static void restoreTick() {
-    if (!restoring)
+    if (!ui->restoring)
         return stopRestore();
-    const ULONGLONG age = GetTickCount64() - restoreSince;
-    if (age > (restoreReady ? COVER_MS : 6000)) // the web process itself may still be starting
+    const ULONGLONG age = GetTickCount64() - ui->restoreSince;
+    if (age > (ui->restoreReady ? COVER_MS : 6000)) // the web process itself may still be starting
         endCover();
     if (age > 15000)
         return stopRestore();
-    if (!web || !restoreReady || restoreInFlight)
+    if (!ui->web || !ui->restoreReady || ui->restoreInFlight)
         return;
-    restoreInFlight = true;
-    auto hr = web->ExecuteScript((kRestoreScript + restoreState + L")").c_str(),
-                       Callback<ICoreWebView2ExecuteScriptCompletedHandler>([view = epoch, generation = restoreGeneration](HRESULT hr, LPCWSTR json) -> HRESULT {
-                           if (view != epoch || generation != restoreGeneration)
+    ui->restoreInFlight = true;
+    auto hr = ui->web->ExecuteScript((kRestoreScript + ui->restoreState + L")").c_str(),
+                       routed<ICoreWebView2ExecuteScriptCompletedHandler>([view = ui->epoch, generation = ui->restoreGeneration](HRESULT hr, LPCWSTR json) -> HRESULT {
+                           if (view != ui->epoch || generation != ui->restoreGeneration)
                                return S_OK;
-                           restoreInFlight = false;
-                           if (!restoring || FAILED(hr) || !json)
+                           ui->restoreInFlight = false;
+                           if (!ui->restoring || FAILED(hr) || !json)
                                return S_OK;
                            const int done = _wtoi(json);
                            if (done & 2)
@@ -451,7 +430,7 @@ static void restoreTick() {
                            return S_OK;
                        }).Get());
     if (FAILED(hr))
-        restoreInFlight = false;
+        ui->restoreInFlight = false;
 }
 // Called before the tab is opened from scratch.
 static void beginRestore(U tab, const wstring &url, U y) {
@@ -461,20 +440,20 @@ static void beginRestore(U tab, const wstring &url, U y) {
         m = nullptr;
     }
     if (m) {
-        pastBack = m->back;
-        pastForward = m->forward;
-        restoreState = m->state;
-        if (m->shot && decodeStreamPBGRA(gpu.wicFactory(), m->shot.Get(), 4096, 4096, false, coverData.w, coverData.h,
-                                         coverData.pixels))
-            covering = true;
+        ui->pastBack = m->back;
+        ui->pastForward = m->forward;
+        ui->restoreState = m->state;
+        if (m->shot && decodeStreamPBGRA(ui->gpu.wicFactory(), m->shot.Get(), 4096, 4096, false, ui->coverData.w, ui->coverData.h,
+                                         ui->coverData.pixels))
+            ui->covering = true;
     } else if (y) {
-        restoreState = L"{y:" + std::to_wstring(std::min<U>(y, 100000000)) + L"}";
+        ui->restoreState = L"{y:" + std::to_wstring(std::min<U>(y, 100000000)) + L"}";
     }
-    canBack = !pastBack.empty();
-    canForward = !pastForward.empty();
-    if (restoreState.empty())
+    ui->canBack = !ui->pastBack.empty();
+    ui->canForward = !ui->pastForward.empty();
+    if (ui->restoreState.empty())
         return;
-    restoring = true;
-    restoreSince = GetTickCount64();
-    SetTimer(win, TIMER_RESTORE, 65, nullptr);
+    ui->restoring = true;
+    ui->restoreSince = GetTickCount64();
+    SetTimer(ui->win, TIMER_RESTORE, 65, nullptr);
 }

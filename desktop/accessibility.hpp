@@ -4,10 +4,10 @@
 
 // 1 = on or selected, 0 = off, -1 = the control has no state.
 static int controlState(int action, int i) {
-    const auto &s = settingsState;
+    const auto &s = ui->settingsState;
     switch (action) {
     case ACT_SET_CAT:
-        return settingsCat == i;
+        return ui->settingsCat == i;
     case ACT_SET_ADBLOCK:
         return s.adblockLevel == i;
     case ACT_SET_ENGINE:
@@ -23,11 +23,11 @@ static int controlState(int action, int i) {
     case ACT_SET_FAV_LAYOUT:
         return s.favLayout == i;
     case ACT_SET_SPACE_ICON:
-        return spaceIconIndex(space) == i;
+        return spaceIconIndex(ui->space) == i;
     case 29:
-        return spaceAccentIndex(space) == i;
+        return spaceAccentIndex(ui->space) == i;
     case ACT_SET_CORNER_NODE:
-        return selectedCornerIdx == i;
+        return ui->selectedCornerIdx == i;
     case ACT_SET_TRANSPARENCY:
         return s.transparency;
     case ACT_SET_BG_PER_SPACE:
@@ -44,6 +44,8 @@ static int controlState(int action, int i) {
         return s.subpixelText;
     case ACT_GLANCE_LINKS:
         return s.glanceLinks;
+    case ACT_YOUTUBE_LIGHT:
+        return s.youtubeLight;
     case ACT_SET_TAB_DOCK:
         return s.tabDock;
     case ACT_SET_REDUCED:
@@ -107,7 +109,7 @@ static wstring nameOf(const Control &c) {
     case ACT_SET_RESET_APPEARANCE:
         return T(L"Reset appearance");
     case ACT_SET_ALLOW_DEL:
-        return c.index < int(settingsState.allowlist.size()) ? T(L"Remove ") + settingsState.allowlist[size_t(c.index)]
+        return c.index < int(ui->settingsState.allowlist.size()) ? T(L"Remove ") + ui->settingsState.allowlist[size_t(c.index)]
                                                              : wstring{};
     case ACT_RELEASE_IDLE:
         return T(L"Release idle tabs");
@@ -137,10 +139,12 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
                                           IRawElementProviderFragmentRoot, IInvokeProvider, IToggleProvider,
                                           ISelectionItemProvider, IRangeValueProvider> {
     int action, index;
+    WindowState *window = ui;
+    std::weak_ptr<WindowState::Lifetime> alive = ui->lifetime;
 
     int find() const {
-        for (size_t i = 0; settingsOpen() && i < controls.size(); i++)
-            if (controls[i].action == action && controls[i].index == index)
+        for (size_t i = 0; settingsOpen() && i < ui->controls.size(); i++)
+            if (ui->controls[i].action == action && ui->controls[i].index == index)
                 return int(i);
         return -1;
     }
@@ -159,7 +163,7 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
     }
     template <typename T> static HRESULT giveControl(int i, T **out) {
         *out = nullptr;
-        return i >= 0 && i < int(controls.size()) ? give(controls[size_t(i)].action, controls[size_t(i)].index, out)
+        return i >= 0 && i < int(ui->controls.size()) ? give(ui->controls[size_t(i)].action, ui->controls[size_t(i)].index, out)
                                                   : S_OK;
     }
 
@@ -168,6 +172,9 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         return S_OK;
     }
     IFACEMETHODIMP GetPatternProvider(PATTERNID id, IUnknown **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = nullptr;
         if (action < 0)
             return S_OK;
@@ -185,6 +192,9 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         return S_OK;
     }
     IFACEMETHODIMP GetPropertyValue(PROPERTYID id, VARIANT *v) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         VariantInit(v);
         auto flag = [v](bool on) {
             v->vt = VT_BOOL;
@@ -199,7 +209,7 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         const int at = find();
         switch (id) {
         case UIA_NamePropertyId:
-            str(action == -1 ? T(L"Settings") : at < 0 ? L"" : nameOf(controls[size_t(at)]));
+            str(action == -1 ? T(L"Settings") : at < 0 ? L"" : nameOf(ui->controls[size_t(at)]));
             break;
         case UIA_AutomationIdPropertyId:
             str(action == -1 ? L"settings" : L"settings-" + std::to_wstring(action) + L"-" + std::to_wstring(index));
@@ -220,23 +230,29 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
             flag(action >= 0);
             break;
         case UIA_HasKeyboardFocusPropertyId:
-            flag(action >= 0 && kbFocus.action == action && kbFocus.index == index);
+            flag(action >= 0 && ui->kbFocus.action == action && ui->kbFocus.index == index);
             break;
         case UIA_IsOffscreenPropertyId:
             flag(at >= 0 && action != ACT_SET_CAT && action != ACT_SET_CLOSE &&
-                 (controls[size_t(at)].rect.GetBottom() < settingsPaneTop || controls[size_t(at)].rect.Y > settingsPaneBottom));
+                 (ui->controls[size_t(at)].rect.GetBottom() < ui->settingsPaneTop || ui->controls[size_t(at)].rect.Y > ui->settingsPaneBottom));
             break;
         }
         return S_OK;
     }
     IFACEMETHODIMP get_HostRawElementProvider(IRawElementProviderSimple **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = nullptr;
-        return action == -2 ? hostProvider(win, out) : S_OK;
+        return action == -2 ? hostProvider(ui->win, out) : S_OK;
     }
 
     IFACEMETHODIMP Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = nullptr;
-        const int n = int(controls.size());
+        const int n = int(ui->controls.size());
         if (!settingsOpen())
             return S_OK;
         if (action == -2)
@@ -263,14 +279,17 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         return S_OK;
     }
     IFACEMETHODIMP get_BoundingRectangle(UiaRect *out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = {};
         const int at = find();
         if (action == -2 || (action >= 0 && at < 0))
             return S_OK;
-        const RectF r = action == -1 ? settingsRect : controls[size_t(at)].rect;
+        const RectF r = action == -1 ? ui->settingsRect : ui->controls[size_t(at)].rect;
         POINT p{};
-        ClientToScreen(win, &p);
-        *out = {double(p.x) + r.X * dpi, double(p.y) + r.Y * dpi, double(r.Width) * dpi, double(r.Height) * dpi};
+        ClientToScreen(ui->win, &p);
+        *out = {double(p.x) + r.X * ui->dpi, double(p.y) + r.Y * ui->dpi, double(r.Width) * ui->dpi, double(r.Height) * ui->dpi};
         return S_OK;
     }
     IFACEMETHODIMP GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
@@ -278,57 +297,103 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
         return S_OK;
     }
     IFACEMETHODIMP SetFocus() override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         const int at = find();
         if (at >= 0)
             focusControl(at);
         return S_OK;
     }
-    IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot **out) override { return give(-2, 0, out); }
+    IFACEMETHODIMP get_FragmentRoot(IRawElementProviderFragmentRoot **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        return give(-2, 0, out);
+    }
     IFACEMETHODIMP ElementProviderFromPoint(double x, double y, IRawElementProviderFragment **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = nullptr;
         POINT p{LONG(x), LONG(y)};
-        ScreenToClient(win, &p);
-        if (!settingsOpen() || !settingsRect.Contains(float(p.x) / dpi, float(p.y) / dpi))
+        ScreenToClient(ui->win, &p);
+        if (!settingsOpen() || !ui->settingsRect.Contains(float(p.x) / ui->dpi, float(p.y) / ui->dpi))
             return S_OK;
         const int i = atPoint(p.x, p.y);
-        return i >= 0 ? give(hits[size_t(i)].action, hits[size_t(i)].index, out) : give(-1, 0, out);
+        return i >= 0 ? give(ui->hits[size_t(i)].action, ui->hits[size_t(i)].index, out) : give(-1, 0, out);
     }
     IFACEMETHODIMP GetFocus(IRawElementProviderFragment **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *out = nullptr;
-        return settingsOpen() && kbFocus.action ? give(kbFocus.action, kbFocus.index, out) : S_OK;
+        return settingsOpen() && ui->kbFocus.action ? give(ui->kbFocus.action, ui->kbFocus.index, out) : S_OK;
     }
 
-    IFACEMETHODIMP Invoke() override { return activate(); }
-    IFACEMETHODIMP Toggle() override { return activate(); }
+    IFACEMETHODIMP Invoke() override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        return activate();
+    }
+    IFACEMETHODIMP Toggle() override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        return activate();
+    }
     IFACEMETHODIMP get_ToggleState(ToggleState *s) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *s = controlState(action, index) == 1 ? ToggleState_On : ToggleState_Off;
         return S_OK;
     }
-    IFACEMETHODIMP Select() override { return controlState(action, index) == 1 ? S_OK : activate(); }
+    IFACEMETHODIMP Select() override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        return controlState(action, index) == 1 ? S_OK : activate();
+    }
     IFACEMETHODIMP AddToSelection() override { return Select(); }
     IFACEMETHODIMP RemoveFromSelection() override { return UIA_E_INVALIDOPERATION; }
     IFACEMETHODIMP get_IsSelected(BOOL *on) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         *on = controlState(action, index) == 1;
         return S_OK;
     }
-    IFACEMETHODIMP get_SelectionContainer(IRawElementProviderSimple **out) override { return give(-1, 0, out); }
+    IFACEMETHODIMP get_SelectionContainer(IRawElementProviderSimple **out) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        return give(-1, 0, out);
+    }
 
     const SliderDef *slider() const { return action == ACT_SET_SLIDER ? &kSliders[index] : nullptr; }
     IFACEMETHODIMP SetValue(double v) override {
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
         if (find() < 0)
             return UIA_E_ELEMENTNOTAVAILABLE;
         if (auto *d = slider()) {
             setSliderValue(index, int(std::lround(v)));
             sendSetting(d->field);
         } else {
-            pickerH = std::clamp(float(v), 0.f, 359.5f);
+            ui->pickerH = std::clamp(float(v), 0.f, 359.5f);
             setPickedColor();
             commitBgColors();
         }
         return S_OK;
     }
     IFACEMETHODIMP get_Value(double *v) override {
-        *v = slider() ? sliderValue(index) : double(pickerH);
+        if (alive.expired())
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        WindowScope scope(window);
+        *v = slider() ? sliderValue(index) : double(ui->pickerH);
         return S_OK;
     }
     IFACEMETHODIMP get_IsReadOnly(BOOL *v) override {
@@ -356,11 +421,11 @@ class Element final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IRawEle
 static LRESULT getObject(WPARAM w, LPARAM l) {
     if (long(l) != long(UiaRootObjectId) || !load())
         return 0;
-    return returnProvider(win, w, l, Make<Element>(-2, 0).Get());
+    return returnProvider(ui->win, w, l, Make<Element>(-2, 0).Get());
 }
 static void raise(EVENTID id) {
-    if (raiseEvent && kbFocus.action)
-        raiseEvent(Make<Element>(kbFocus.action, kbFocus.index).Get(), id);
+    if (raiseEvent && ui->kbFocus.action)
+        raiseEvent(Make<Element>(ui->kbFocus.action, ui->kbFocus.index).Get(), id);
 }
 static void focusChanged() { raise(UIA_AutomationFocusChangedEventId); }
 static void dialogOpened() {
