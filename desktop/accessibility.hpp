@@ -44,6 +44,10 @@ static int controlState(int action, int i) {
         return s.subpixelText;
     case ACT_GLANCE_LINKS:
         return s.glanceLinks;
+    case ACT_YOUTUBE_ADS:
+        return s.youtubeAds;
+    case ACT_TWITCH_ADS:
+        return s.twitchAds;
     case ACT_YOUTUBE_LIGHT:
         return s.youtubeLight;
     case ACT_SET_TAB_DOCK:

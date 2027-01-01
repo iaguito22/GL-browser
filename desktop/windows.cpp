@@ -1023,6 +1023,15 @@ static void click(int a, int i) {
     case ACT_SET_ADBLOCK:
         setSetting(&SettingsState::adblockLevel, i);
         ui->blocking = ui->settingsState.adblockLevel > 0;
+        refreshVideoAds();
+        break;
+    case ACT_YOUTUBE_ADS:
+        toggleSetting(&SettingsState::youtubeAds);
+        refreshVideoAds();
+        break;
+    case ACT_TWITCH_ADS:
+        toggleSetting(&SettingsState::twitchAds);
+        refreshVideoAds();
         break;
     case ACT_SHIELD_COSMETIC:
     case ACT_SET_COSMETIC:
@@ -1437,6 +1446,8 @@ static void click(int a, int i) {
         fresh.ramTargetMb = ui->settingsState.ramTargetMb;
         fresh.keepTabs = ui->settingsState.keepTabs;
         fresh.youtubeLight = ui->settingsState.youtubeLight;
+        fresh.youtubeAds = ui->settingsState.youtubeAds;
+        fresh.twitchAds = ui->settingsState.twitchAds;
         fresh.blockRedirects = ui->settingsState.blockRedirects;
         fresh.clickToPlay = ui->settingsState.clickToPlay;
         fresh.adblockLevel = ui->settingsState.adblockLevel;
@@ -2582,7 +2593,10 @@ extern "C" void gl_begin(U w, U i, U flags) {
         ui->downloadsOpen = false;
     if (ui->sidebar)
         ui->autoRevealing = false;
-    ui->blocking = (flags & FLAG_BLOCKING) != 0;
+    if (ui->blocking != ((flags & FLAG_BLOCKING) != 0)) {
+        ui->blocking = (flags & FLAG_BLOCKING) != 0;
+        refreshVideoAds();
+    }
     ui->folded = (flags & FLAG_FOLDED) != 0;
     ui->ungroupPinned = (flags & FLAG_UNGROUP_PINNED) != 0;
     ui->flagSplit = (flags & FLAG_SPLIT) != 0;
@@ -2660,7 +2674,13 @@ extern "C" void gl_row(U k, Bytes name, size_t n, Bytes url, size_t m) {
         bool before = ui->settingsState.transparency;
         bool oldLinks = ui->settingsState.glanceLinks;
         bool oldYouTubeLight = ui->settingsState.youtubeLight;
+        const bool twitch = ui->settingsState.twitchAds && adblockOn();
+        const bool ads = ui->settingsState.youtubeAds && adblockOn();
+        const auto allowed = ui->settingsState.allowlist;
         parseSettingsJson(urlUtf8);
+        if (twitch != (ui->settingsState.twitchAds && adblockOn()) ||
+            ads != (ui->settingsState.youtubeAds && adblockOn()) || allowed != ui->settingsState.allowlist)
+            refreshVideoAds();
         if (oldYouTubeLight != ui->settingsState.youtubeLight)
             refreshYouTubeLight();
         if (ui->web && oldLinks != ui->settingsState.glanceLinks)

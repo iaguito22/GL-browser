@@ -67,6 +67,8 @@ pub struct Settings {
     bg_points: Vec<u64> = [] // pairs of x,y in thousandths
     keep_tabs: u64 = 1
     youtube_light: bool = false
+    youtube_ads: bool = false
+    twitch_ads: bool = false
     glance_links: bool = true
     save_settings: bool = true
     restore_tabs: bool = true
@@ -585,6 +587,12 @@ pub fn apply_setting_kv(mut s: Session, key: str, raw_val: str) -> bool {
             let n = std.num.parse_u64(v) ?? return false
             s.settings.keep_tabs = std.num.clamp(n, 0u64, 3u64)
         },
+        "youtube_ads" => {
+            s.settings.youtube_ads = parse_bool_val(v) ?? return false
+        },
+        "twitch_ads" => {
+            s.settings.twitch_ads = parse_bool_val(v) ?? return false
+        },
         "youtube_light" => {
             s.settings.youtube_light = parse_bool_val(v) ?? return false
         },
@@ -743,6 +751,8 @@ priv struct SettingsPatch {
     bg_points: Option<Vec<u64>> = .None
     keep_tabs: Option<u64> = .None
     youtube_light: Option<bool> = .None
+    youtube_ads: Option<bool> = .None
+    twitch_ads: Option<bool> = .None
     glance_links: Option<bool> = .None
     save_settings: Option<bool> = .None
     restore_tabs: Option<bool> = .None
@@ -826,6 +836,8 @@ pub fn apply_settings_json(mut s: Session, text: str) -> bool {
     if patch.bg_points is .Some(points) { s.settings.bg_points = move points }
     if patch.keep_tabs is .Some(v) { s.settings.keep_tabs = v }
     if patch.youtube_light is .Some(v) { s.settings.youtube_light = v }
+    if patch.youtube_ads is .Some(v) { s.settings.youtube_ads = v }
+    if patch.twitch_ads is .Some(v) { s.settings.twitch_ads = v }
     if patch.glance_links is .Some(v) { s.settings.glance_links = v }
     if patch.save_settings is .Some(v) { s.settings.save_settings = v }
     if patch.restore_tabs is .Some(v) { s.settings.restore_tabs = v }

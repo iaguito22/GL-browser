@@ -42,6 +42,8 @@ constexpr int ACT_SET_CLOSE = 201;
 constexpr int ACT_SET_AUTOREVEAL = 203;
 constexpr int ACT_SET_REDUCED = 204;
 constexpr int ACT_SET_ADBLOCK = 205;
+constexpr int ACT_TWITCH_ADS = 248;
+constexpr int ACT_YOUTUBE_ADS = 247;
 constexpr int ACT_SET_COSMETIC = 206;
 constexpr int ACT_SET_ALLOW_DEL = 208;
 constexpr int ACT_RELEASE_IDLE = 209;
@@ -1011,6 +1013,10 @@ static void drawSettingsPage(ID2D1DeviceContext *ctx) {
         drawSegButtons(3, tierNames, tierSubs, ui->settingsState.adblockLevel, ACT_SET_ADBLOCK, 46.f);
         y += 8.f;
 
+        drawRowToggle(T(L"Block Twitch ads (experimental)"), T(L"Hide banners and mute and hide ads during live breaks"),
+                      ui->settingsState.twitchAds, ACT_TWITCH_ADS);
+        drawRowToggle(T(L"Block YouTube ads"), T(L"Hide promoted posts and skip or speed up video ads"),
+                      ui->settingsState.youtubeAds, ACT_YOUTUBE_ADS);
         drawRowToggle(T(L"Hide ad gaps"), T(L"Remove the empty boxes that blocked ads leave"),
                       ui->settingsState.cosmeticFilter, ACT_SET_COSMETIC);
         drawRowToggle(T(L"Block unwanted redirects"), T(L"Stop pages from sending you elsewhere without a click"),

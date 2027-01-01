@@ -62,7 +62,7 @@ extern "C" bool gl_blocked_url(Bytes, size_t, U, bool);
 extern "C" U gl_cosmetic_css(unsigned char *, size_t);
 extern "C" U gl_night_shade_css(unsigned char *, size_t);
 
-constexpr const wchar_t *GL_VERSION = L"0.1.4";
+constexpr const wchar_t *GL_VERSION = L"0.1.5";
 constexpr float SIDE_W = 236.f;
 constexpr float SIDE_MIN = 8.f;
 constexpr float HORIZ_BAR_H = 40.f;
@@ -235,6 +235,8 @@ struct SettingsState {
     int keepTabs = 1;
     bool glanceLinks = true;
     bool youtubeLight = false;
+    bool youtubeAds = false;
+    bool twitchAds = false;
     bool saveSettings = true;
     bool restoreTabs = true;
     bool subpixelText = false;
@@ -314,6 +316,8 @@ static constexpr BoolSetting kBoolSettings[] = {
     {"compact_float_url", &SettingsState::compactFloatUrl},
     {"glance_links", &SettingsState::glanceLinks},
     {"youtube_light", &SettingsState::youtubeLight},
+    {"youtube_ads", &SettingsState::youtubeAds},
+    {"twitch_ads", &SettingsState::twitchAds},
     {"save_settings", &SettingsState::saveSettings},
     {"restore_tabs", &SettingsState::restoreTabs},
     {"subpixel_text", &SettingsState::subpixelText},

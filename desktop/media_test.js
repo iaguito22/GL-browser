@@ -128,3 +128,112 @@ watch.context.__glStopYouTubeLight();
 watch.fire('yt-navigate-finish');
 assert.ok(!hidden && !below.previousElementSibling && !doc.adoptedStyleSheets.length);
 console.log('ok  YouTube light mode, per-video reveal and cleanup');
+
+{
+    const ads = fs.readFileSync(path.join(__dirname, 'youtube_ads.js'), 'utf8');
+    const media = {muted: false, playbackRate: 1.5};
+    let showing = false, skip, tick, clicks = 0;
+    const player = {querySelector: selector => selector.startsWith('video') ? media : skip};
+    let onChange;
+    const listeners = new Map();
+    const doc = {adoptedStyleSheets: [], querySelector: () => showing ? player : null,
+        getElementById: () => player,
+        addEventListener: (key, fn) => listeners.set(key, fn),
+        removeEventListener: key => listeners.delete(key)};
+    const win = {};
+    const sandbox = {window: win, top: win, URLSearchParams, location: new URL('https://www.youtube.com/'),
+        MutationObserver: class {
+            constructor(fn) { this.fn = fn; }
+            observe() { onChange = this.fn; }
+            disconnect() { onChange = null; }
+        },
+        document: doc, CSSStyleSheet: class { replaceSync() {} },
+        setInterval(fn) { tick = fn; return 1; }, clearInterval() { tick = null; }};
+    vm.runInNewContext(ads, sandbox);
+    vm.runInNewContext(ads, sandbox);
+    assert.equal(doc.adoptedStyleSheets.length, 1);
+    assert.equal(media.playbackRate, 1.5);
+    showing = true;
+    onChange();
+    assert.equal(media.playbackRate, 16);
+    assert.equal(media.muted, true);
+    media.playbackRate = 1;
+    media.muted = false;
+    listeners.get("playing")();
+    assert.deepEqual(media, {muted: true, playbackRate: 16});
+    skip = {getClientRects: () => [1], click() { clicks++; }};
+    tick();
+    assert.equal(clicks, 1);
+    showing = false;
+    tick();
+    assert.deepEqual(media, {muted: false, playbackRate: 1.5});
+    showing = true;
+    skip = null;
+    tick();
+    sandbox.location.search = '?v=main';
+    win.ytInitialPlayerResponse = {videoDetails: {videoId: 'main', lengthSeconds: '240'}};
+    Object.assign(media, {readyState: 4, duration: 240.2, currentTime: 3,
+        seekable: {length: 1, end: () => media.duration}});
+    tick();
+    assert.equal(media.currentTime, 3);
+    media.duration = 20;
+    sandbox.location.search = '?v=other';
+    tick();
+    assert.equal(media.currentTime, 3);
+    sandbox.location.search = '?v=main';
+    tick();
+    assert.equal(media.currentTime, 19.9);
+    win.__glStopYouTubeAds();
+    assert.equal(media.muted, false);
+    assert.equal(media.playbackRate, 1.5);
+    assert.equal(doc.adoptedStyleSheets.length, 0);
+    assert.equal(tick, null);
+    assert.equal(onChange, null);
+    assert.equal(listeners.size, 0);
+    console.log('ok  YouTube ads, skip, playback restoration and cleanup');
+}
+
+{
+    const code = fs.readFileSync(path.join(__dirname, 'twitch_ads.js'), 'utf8');
+    const win = {};
+    let changed, tick, ad = false;
+    const element = () => ({
+        setAttribute(name) { this[name] = true; },
+        removeAttribute(name) { delete this[name]; }
+    });
+    let video = {...element(), muted: false};
+    const player = {...element(), querySelector: () => video,
+        querySelectorAll: () => [{getClientRects: () => ad ? [1] : []}]};
+    const doc = {adoptedStyleSheets: [], querySelector: () => player};
+    const sandbox = {window: win, top: win, location: new URL('https://example.org'),
+        document: doc, CSSStyleSheet: class { replaceSync() {} },
+        MutationObserver: class {
+            constructor(fn) { this.fn = fn; }
+            observe() { changed = this.fn; }
+            disconnect() { changed = null; }
+        },
+        setInterval(fn) { tick = fn; return 1; }, clearInterval() { tick = null; }};
+    vm.runInNewContext(code, sandbox);
+    assert.equal(doc.adoptedStyleSheets.length, 0);
+    sandbox.location = new URL('https://www.twitch.tv/channel');
+    vm.runInNewContext(code, sandbox);
+    vm.runInNewContext(code, sandbox);
+    assert.equal(doc.adoptedStyleSheets.length, 1);
+    assert.equal(video.muted, false);
+    ad = true;
+    changed();
+    assert.ok(video.muted && video['data-gl-muted-ad']);
+    const first = video;
+    video = {...element(), muted: true};
+    tick();
+    assert.equal(first.muted, false);
+    ad = false;
+    changed();
+    assert.ok(video.muted && !player['data-gl-ad-break']);
+    video.muted = false;
+    ad = true;
+    changed();
+    win.__glStopTwitchAds();
+    assert.ok(!video.muted && !tick && !changed && !doc.adoptedStyleSheets.length);
+    console.log('ok  Twitch domain isolation, ad breaks, video replacement and cleanup');
+}

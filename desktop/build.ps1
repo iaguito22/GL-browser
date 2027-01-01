@@ -3,6 +3,10 @@ Set-Location $PSScriptRoot
 . .\env.ps1
 $youtube = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot '..\shared\youtube.js')
 Set-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto youtubeScript = LR"GLJS(' + $youtube + ')GLJS";')
+$ads = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'youtube_ads.js')
+Add-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto youtubeAdsScript = LR"GLJS(' + $ads + ')GLJS";')
+$ads = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'twitch_ads.js')
+Add-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto twitchAdsScript = LR"GLJS(' + $ads + ')GLJS";')
 $light = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'youtube_light.js')
 Add-Content -Encoding UTF8 -Path youtube.generated.hpp -Value ('static constexpr auto youtubeLightScript = LR"GLJS(' + $light + ')GLJS";')
 $float = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'float_video.js')

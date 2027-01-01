@@ -501,3 +501,22 @@ test "gradient positions, link preference and warm tab limit round trip" {
     apply(mut s, 37, 0, "keep_tabs=0")
     assert s.settings.keep_tabs == 0 && valid(s)
 }
+
+test "YouTube ad blocking is opt-in and independent of appearance" {
+    let s = fresh()
+    assert !s.settings.youtube_ads
+    apply(mut s, 37, 0, "youtube_ads=true")
+    apply(mut s, 37, 0, "reset_appearance=1")
+    assert s.settings.youtube_ads
+    apply(mut s, 37, 0, "{\"youtube_ads\":false}")
+    assert !s.settings.youtube_ads && valid(s)
+}
+test "Twitch ad blocking is opt-in and independent of appearance" {
+    let s = fresh()
+    assert !s.settings.twitch_ads
+    apply(mut s, 37, 0, "twitch_ads=true")
+    apply(mut s, 37, 0, "reset_appearance=1")
+    assert s.settings.twitch_ads
+    apply(mut s, 37, 0, "{\"twitch_ads\":false}")
+    assert !s.settings.twitch_ads && valid(s)
+}

@@ -928,6 +928,27 @@ static void attachPageMenu(ICoreWebView2 *v) {
 
 #include "floating.hpp"
 
+static void applyVideoAds(ICoreWebView2 *v) {
+    if (!v)
+        return;
+    const auto host = clean(sourceOf(v));
+    if (host == L"twitch.tv") {
+        v->ExecuteScript(adblockOn() && ui->settingsState.twitchAds && !isAllowlisted(host)
+                             ? twitchAdsScript : L"window.__glStopTwitchAds?.()", nullptr);
+        return;
+    }
+    if (host != L"youtube.com" && host != L"m.youtube.com")
+        return;
+    v->ExecuteScript(adblockOn() && ui->settingsState.youtubeAds && !isAllowlisted(host)
+                         ? youtubeAdsScript : L"window.__glStopYouTubeAds?.()", nullptr);
+}
+
+static void refreshVideoAds() {
+    applyVideoAds(ui->web.Get());
+    applyVideoAds(ui->splitWeb.Get());
+    applyVideoAds(ui->peekWeb.Get());
+}
+
 static void applyYouTubeLight(ICoreWebView2 *v) {
     if (!v || clean(sourceOf(v)) != L"youtube.com")
         return;
@@ -999,6 +1020,8 @@ static void configureWebView(ICoreWebView2 *v, ICoreWebView2Controller *c, bool 
     attachEarlyYouTube(v);
     EventRegistrationToken t;
     v->add_ContentLoading(routed<ICoreWebView2ContentLoadingEventHandler>([](auto *view, auto *) -> HRESULT {
+        if (ui->settingsState.youtubeAds || ui->settingsState.twitchAds)
+            applyVideoAds(view);
         if (ui->settingsState.youtubeLight)
             applyYouTubeLight(view);
         return S_OK;
@@ -1701,6 +1724,7 @@ static bool wakeView(U tab) {
     if (ui->floater.tab == tab)
         floatIn();
     applyYouTubeLight(ui->web.Get());
+    applyVideoAds(ui->web.Get());
     applyNightShade(ui->web.Get(), sourceOf(ui->web.Get()));
     layoutPanelOnly();
     updateView();
